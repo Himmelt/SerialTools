@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>SerialTools 串口调试助手</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">SerialTools</div>
+    <div id="status" class="status off">未连接</div>
+    <div class="spacer"></div>
+    <div class="counters">
+      <span>RX <b id="rxBytes">0</b></span>
+      <span>TX <b id="txBytes">0</b></span>
+    </div>
+    <button id="btnToggle" class="primary">打开连接</button>
+  </header>
+
+  <main id="layout">
+    <!-- 左侧：接收 / 发送 -->
+    <section id="left">
+      <div class="toolbar">
+        <label><input type="checkbox" id="optHex" /> HEX 显示</label>
+        <label><input type="checkbox" id="optTs" /> 时间戳</label>
+        <label><input type="checkbox" id="optFrame" /> 自动断帧</label>
+        <label>编码
+          <select id="optEnc">
+            <option value="utf-8">UTF-8</option>
+            <option value="gbk">GB2312 / GBK</option>
+            <option value="utf-16le">UNICODE</option>
+            <option value="ascii">ASCII</option>
+            <option value="big5">BIG5</option>
+            <option value="shift_jis">Shift_JIS</option>
+          </select>
+        </label>
+        <label>断帧间隔
+          <input type="number" id="optGap" value="30" min="1" max="5000" /> ms
+        </label>
+        <div class="spacer"></div>
+        <input type="text" id="search" placeholder="搜索 (Ctrl+F)" />
+        <button id="btnClear">清空</button>
+        <button id="btnSaveLog">保存日志</button>
+      </div>
+
+      <div id="log" tabindex="0"></div>
+
+      <div class="sendbar">
+        <textarea id="sendText" rows="3" placeholder="在此输入要发送的数据；HEX 模式下用空格分隔，如：AA 55 01 02"></textarea>
+        <div class="sendopts">
+          <label><input type="checkbox" id="sendHex" /> HEX 发送</label>
+          <label>结尾
+            <select id="sendEol">
+              <option value="">无</option>
+              <option value="\r\n">\r\n</option>
+              <option value="\n">\n</option>
+              <option value="\r">\r</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="timerOn" /> 定时发送</label>
+          <input type="number" id="timerMs" value="1000" min="10" />
+          <span>ms</span>
+          <div class="spacer"></div>
+          <button id="btnSend" class="primary">发送 (Ctrl+Enter)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧：连接设置 / 扩展命令 -->
+    <aside id="right">
+      <div class="panel">
+        <div class="tabs">
+          <button class="tab active" data-tab="serial">串口</button>
+          <button class="tab" data-tab="net">网络</button>
+        </div>
+
+        <div class="tabbody" id="tab-serial">
+          <div class="row">
+            <span>端口</span>
+            <select id="sPort"></select>
+            <button id="btnRefresh" title="刷新端口">刷新</button>
+          </div>
+          <div class="row">
+            <span>波特率</span>
+            <select id="sBaud">
+              <option>1200</option><option>2400</option><option>4800</option><option>9600</option>
+              <option>19200</option><option>38400</option><option>57600</option><option>115200</option>
+              <option>230400</option><option>460800</option><option>921600</option>
+              <option value="custom">自定义…</option>
+            </select>
+            <input type="number" id="sBaudCustom" placeholder="自定义" hidden />
+          </div>
+          <div class="row">
+            <span>数据位</span>
+            <select id="sData"><option>8</option><option>7</option><option>6</option><option>5</option></select>
+            <span>校验</span>
+            <select id="sParity">
+              <option value="none">无</option>
+              <option value="odd">奇</option>
+              <option value="even">偶</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>停止位</span>
+            <select id="sStop"><option>1</option><option>2</option></select>
+            <span>流控</span>
+            <select id="sFlow">
+              <option value="none">无</option>
+              <option value="hardware">硬件 CTS/RTS</option>
+              <option value="software">软件 XON/XOFF</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="tabbody" id="tab-net" hidden>
+          <div class="row">
+            <span>模式</span>
+            <select id="nMode">
+              <option value="tcp-client">TCP 客户端</option>
+              <option value="tcp-server">TCP 服务端</option>
+              <option value="udp">UDP</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>主机</span>
+            <input type="text" id="nHost" value="127.0.0.1" />
+          </div>
+          <div class="row">
+            <span>端口</span>
+            <input type="number" id="nPort" value="8080" />
+          </div>
+          <div class="row" id="rowLocal">
+            <span>本地端口</span>
+            <input type="number" id="nLocal" value="0" />
+          </div>
+        </div>
+      </div>
+
+      <div class="panel grow">
+        <div class="panelhead">
+          <span>扩展命令</span>
+          <select id="cmdGroupFilter"></select>
+          <div class="spacer"></div>
+          <button id="btnCmdAdd">新增</button>
+          <button id="btnCmdSendAll" class="primary">一键发送</button>
+        </div>
+        <div id="cmdList"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 通用弹窗 -->
+  <div id="modal" class="modal" hidden>
+    <div class="modalbox">
+      <h3 id="modalTitle"></h3>
+      <div id="modalBody"></div>
+      <div class="modalfoot">
+        <div class="spacer"></div>
+        <button id="modalCancel">取消</button>
+        <button id="modalOk" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
