@@ -1,0 +1,104 @@
+import type { LineDir } from './types';
+
+/** 严格解析 HEX：只允许空白 / 逗号 / 0x 前缀，非法字符直接报错（回归 M4）。 */
+export function parseHex(input: string): number[] {
+  const out: number[] = [];
+  let i = 0;
+  const s = input;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ',' || c === '-') {
+      i++;
+      continue;
+    }
+    let digits = '';
+    if (c === '0' && (s[i + 1] === 'x' || s[i + 1] === 'X')) {
+      i += 2;
+      while (i < s.length && /[0-9a-fA-F]/.test(s[i]) && digits.length < 2) digits += s[i++];
+      if (!digits) throw new Error(`第 ${i} 处 "0x" 后缺少十六进制数字`);
+    } else {
+      while (i < s.length && /[0-9a-fA-F]/.test(s[i]) && digits.length < 2) digits += s[i++];
+    }
+    if (!digits) throw new Error(`含非法字符 "${s[i] ?? c}"，HEX 只允许 0-9 / A-F，可用空格或逗号分隔`);
+    if (digits.length === 1 && /[0-9a-fA-F]/.test(s[i] ?? '')) {
+      throw new Error(`"${digits}${s[i]}" 不是合法的字节，HEX 每字节需两位`);
+    }
+    out.push(parseInt(digits, 16));
+  }
+  return out;
+}
+
+export function toHex(bytes: number[] | Uint8Array): string {
+  const arr = Array.from(bytes as ArrayLike<number>);
+  if (!arr.length) return '';
+  return arr.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+}
+
+const decoders = new Map<string, (b: Uint8Array) => string>();
+
+export function decodeBytes(bytes: Uint8Array, enc: string): string {
+  let dec = decoders.get(enc);
+  if (!dec) {
+    if (enc === 'ascii') {
+      dec = (b: Uint8Array) => Array.from(b, (x) => (x < 0x80 ? String.fromCharCode(x) : '·')).join('');
+    } else {
+      let td: TextDecoder;
+      try {
+        td = new TextDecoder(enc);
+      } catch {
+        td = new TextDecoder('utf-8');
+      }
+      dec = (b: Uint8Array) => td.decode(b);
+    }
+    decoders.set(enc, dec);
+  }
+  return dec(bytes);
+}
+
+export function eolText(eol: string): string {
+  if (eol === '\\r\\n') return '\r\n';
+  if (eol === '\\n') return '\n';
+  if (eol === '\\r') return '\r';
+  return '';
+}
+
+export function fmtTs(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number, w = 2) => String(n).padStart(w, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+}
+
+export function itemKey(it: { hex: boolean; text: string; eol?: string }): string {
+  return `${it.hex ? 'H' : 'T'}:${it.text}|${it.eol ?? ''}`;
+}
+
+/* ---------------- 颜色工具：主题色派生 ---------------- */
+
+function hexToRgb(h: string): [number, number, number] {
+  const n = parseInt(h.replace('#', ''), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function scaleColor(hex: string, f: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * f)));
+  return `rgb(${c(r)}, ${c(g)}, ${c(b)})`;
+}
+
+export function rgba(hex: string, a: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+export function onAccent(hex: string): string {
+  const [r, g, b] = hexToRgb(hex);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62 ? '#111827' : '#ffffff';
+}
+
+export function uid(prefix = 'id'): string {
+  return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function lineDirLabel(dir: LineDir): string {
+  return dir.toUpperCase();
+}

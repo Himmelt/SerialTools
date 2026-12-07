@@ -2,6 +2,9 @@
 target/
 src-tauri/target/
 src-tauri/gen/
+dist/
+ui-react/node_modules/
+ui-react/dist/
 
 # 日志
 *.log

@@ -1,0 +1,113 @@
+/* 设计令牌：主题色 / 圆角 / 外观由配置页写入 html 的内联变量，这里只提供默认值与三套风格差异 */
+
+:root {
+  --font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+
+  --accent: #5b4be0;
+  --accent-hover: #4a3bcb;
+  --on-accent: #ffffff;
+  --ring: rgba(91, 75, 224, 0.28);
+
+  --radius: 14px;
+  --radius-ctl: 10px;
+  --radius-sm: 8px;
+
+  --gap: 12px;
+  --left-w: 304px;
+  --right-w: 324px;
+  --side-w: 196px;
+  --side-w-collapsed: 60px;
+  --rail-w: 44px;
+  --titlebar-h: 40px;
+}
+
+/* ---------------- 外观：浅色（默认） ---------------- */
+html[data-theme="light"] {
+  --bg: #f4f5f9;
+  --panel: #ffffff;
+  --panel-2: #fafbfd;
+  --ctl: #f1f3f7;
+  --ctl-hover: #e7eaf1;
+  --hover: #f5f6fa;
+  --text: #1c2130;
+  --dim: #6b7385;
+  --dim-2: #9aa2b1;
+  --hairline: #e6e9ef;
+  --track: #d5d9e2;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --err: #dc2626;
+  --rx: #0f766e;
+  --sys: #6b7385;
+  --tint-rx: rgba(15, 118, 110, 0.08);
+  --tint-tx: rgba(91, 75, 224, 0.08);
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 8px 24px rgba(16, 24, 40, 0.06);
+  --shadow-pop: 0 12px 32px rgba(16, 24, 40, 0.16);
+}
+
+/* ---------------- 外观：暗色 ---------------- */
+html[data-theme="dark"] {
+  --bg: #12141a;
+  --panel: #1a1d25;
+  --panel-2: #1f232c;
+  --ctl: #262b36;
+  --ctl-hover: #303643;
+  --hover: #232833;
+  --text: #e3e7ef;
+  --dim: #8b94a6;
+  --dim-2: #6a7385;
+  --hairline: #2b313d;
+  --track: #3a4252;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --err: #ef4444;
+  --rx: #2dd4bf;
+  --sys: #8b94a6;
+  --tint-rx: rgba(45, 212, 191, 0.12);
+  --tint-tx: rgba(129, 140, 248, 0.14);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+/* ---------------- 风格 V1 极简白：无描边、靠阴影分层、日志用文字色 ---------------- */
+html[data-style="v1"] {
+  --gap: 12px;
+  --card-border: 1px solid transparent;
+  --ln-radius: 0px;
+  --ln-pad: 2px 8px;
+  --tag-bg: transparent;
+  --tag-color: var(--dim);
+  --row-tint: transparent;
+  --btn-pill: 0;
+  --ctl-h: 32px;
+}
+
+/* ---------------- 风格 V2 柔和靛紫：圆润、留白多、日志整行淡色底 ---------------- */
+html[data-style="v2"] {
+  --gap: 14px;
+  --card-border: 1px solid transparent;
+  --ln-radius: 8px;
+  --ln-pad: 3px 10px;
+  --tag-bg: transparent;
+  --tag-color: var(--dim);
+  --row-tint: 1;
+  --btn-pill: 1;
+  --ctl-h: 34px;
+}
+
+/* ---------------- 风格 V3 石墨高对比：细描边、紧凑、方向标签为实底方块 ---------------- */
+html[data-style="v3"] {
+  --gap: 8px;
+  --card-border: 1px solid var(--hairline);
+  --shadow-card: none;
+  --ln-radius: 4px;
+  --ln-pad: 1px 6px;
+  --tag-bg: var(--ctl);
+  --tag-color: var(--text);
+  --row-tint: transparent;
+  --btn-pill: 0;
+  --ctl-h: 28px;
+  --left-w: 288px;
+  --right-w: 304px;
+}

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.serialtools.app",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui-react/dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -16,11 +16,12 @@
         "height": 780,
         "minWidth": 900,
         "minHeight": 600,
-        "resizable": true
+        "resizable": true,
+        "decorations": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

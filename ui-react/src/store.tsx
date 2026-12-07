@@ -1,0 +1,699 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  api,
+  onConnClosed,
+  onConnOpened,
+  onConnWaiting,
+  onRx,
+  type PortItem,
+} from './ipc';
+import {
+  DEFAULT_SETTINGS,
+  type HistoryItem,
+  type LineDir,
+  type Preset,
+  type SendItem,
+  type Session,
+  type SessionParams,
+  type Settings,
+  type Tab,
+} from './types';
+import { decodeBytes, eolText, itemKey, parseHex, toHex, uid } from './utils';
+
+const MAX_LINES = 3000;
+const HIST_LIMIT = 20;
+
+interface QueuedChunk {
+  id: string;
+  ts: number;
+  bytes: number;
+  text: string;
+  hexText: string;
+}
+
+interface LastLine {
+  ts: number;
+  dir: LineDir;
+  lineId: number;
+}
+
+export interface Store {
+  ready: boolean;
+  settings: Settings;
+  updateSettings: (patch: Partial<Settings>) => void;
+  sessions: Session[];
+  activeId: string;
+  active: Session | undefined;
+  page: 'session' | 'config';
+  setPage: (p: 'session' | 'config') => void;
+  setActive: (id: string) => void;
+  addSession: () => void;
+  closeSession: (id: string) => Promise<void>;
+  patchSession: (id: string, patch: Partial<Session> | ((s: Session) => Session)) => void;
+  patchParams: (id: string, tab: Tab, patch: Record<string, unknown>) => void;
+  ports: PortItem[];
+  refreshPorts: () => void;
+  connect: (id: string) => Promise<void>;
+  disconnect: (id: string) => Promise<void>;
+  sendItem: (sid: string, item: SendItem) => Promise<boolean>;
+  sendDraft: (sid: string) => Promise<boolean>;
+  clearLog: (sid: string) => void;
+  setPaused: (sid: string, on: boolean) => void;
+  history: HistoryItem[];
+  clearHistory: () => void;
+  addPreset: (p: Omit<Preset, 'id'>) => void;
+  removePreset: (id: string) => void;
+  togglePresetChecked: (id: string, checked: boolean) => void;
+  loops: string[];
+  toggleLoop: (sid: string, item: SendItem) => void;
+  toastMsg: string | null;
+  toast: (msg: string) => void;
+}
+
+const Ctx = createContext<Store | null>(null);
+
+function defaultParams(): SessionParams {
+  return {
+    serial: { port: '', baud: '115200', dataBits: '8', parity: 'none', stopBits: '1', flow: 'none' },
+    net: { mode: 'tcp-client', host: '127.0.0.1', port: 502, localPort: 0, replyToSource: false },
+  };
+}
+
+function makeSession(name: string, tab: Tab, params?: SessionParams): Session {
+  return {
+    id: uid('s'),
+    name,
+    tab,
+    params: params ?? defaultParams(),
+    status: 'idle',
+    label: '',
+    rx: 0,
+    tx: 0,
+    lines: [],
+    pendingCount: 0,
+    recv: { hex: false, ts: true, frame: true, gapMs: 30, encoding: 'utf-8', paused: false },
+    send: { hex: false, eol: '\\r\\n', loopMs: 1000, timer: false },
+    draft: '',
+  };
+}
+
+export function StoreProvider({ children }: { children: React.ReactNode }) {
+  const [ready, setReady] = useState(false);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [activeId, setActiveId] = useState('');
+  const [page, setPage] = useState<'session' | 'config'>('session');
+  const [ports, setPorts] = useState<PortItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [loops, setLoops] = useState<string[]>([]);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const sessionsRef = useRef<Session[]>([]);
+  sessionsRef.current = sessions;
+  const settingsRef = useRef<Settings>(settings);
+  settingsRef.current = settings;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+
+  const queueRef = useRef<QueuedChunk[]>([]);
+  const pendingRef = useRef<Map<string, QueuedChunk[]>>(new Map());
+  const lastLineRef = useRef<Map<string, LastLine>>(new Map());
+  const lineSeq = useRef(0);
+  const rafRef = useRef(0);
+  const sendingRef = useRef<Set<string>>(new Set());
+  const loopsRef = useRef<Map<string, { id: number; sid: string; item: SendItem }>>(new Map());
+  const timersRef = useRef<Map<string, { id: number; ms: number }>>(new Map());
+  const toastTimer = useRef(0);
+  const legacyCommands = useRef<unknown[]>([]);
+
+  const toast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), 2200);
+  }, []);
+
+  /* ---------------- 日志 ---------------- */
+
+  const pushLine = useCallback((sid: string, dir: LineDir, text: string, hexText: string) => {
+    const id = ++lineSeq.current;
+    lastLineRef.current.set(sid, { ts: Date.now(), dir, lineId: id });
+    setSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== sid) return s;
+        const lines = [...s.lines, { id, dir, ts: Date.now(), text, hexText }];
+        return { ...s, lines: lines.length > MAX_LINES ? lines.slice(lines.length - MAX_LINES) : lines };
+      })
+    );
+  }, []);
+
+  const sys = useCallback(
+    (sid: string, msg: string) => pushLine(sid, 'sys', msg, ''),
+    [pushLine]
+  );
+
+  const flush = useCallback(() => {
+    rafRef.current = 0;
+    const q = queueRef.current;
+    queueRef.current = [];
+    if (!q.length) return;
+
+    const byId = new Map<string, QueuedChunk[]>();
+    for (const it of q) {
+      const arr = byId.get(it.id);
+      if (arr) arr.push(it);
+      else byId.set(it.id, [it]);
+    }
+
+    setSessions((prev) =>
+      prev.map((s) => {
+        const items = byId.get(s.id);
+        if (!items) return s;
+        const bytes = items.reduce((n, it) => n + it.bytes, 0);
+
+        if (s.recv.paused) {
+          const pend = pendingRef.current.get(s.id) ?? [];
+          pend.push(...items);
+          pendingRef.current.set(s.id, pend);
+          return { ...s, rx: s.rx + bytes, pendingCount: pend.length };
+        }
+
+        let lines = s.lines;
+        let last = lastLineRef.current.get(s.id);
+        for (const it of items) {
+          const canContinue =
+            last &&
+            last.dir === 'rx' &&
+            lines.length > 0 &&
+            lines[lines.length - 1].id === last.lineId &&
+            (!s.recv.frame || it.ts - last.ts <= s.recv.gapMs);
+          if (canContinue && last) {
+            if (lines === s.lines) lines = s.lines.slice();
+            const idx = lines.length - 1;
+            const t = lines[idx];
+            lines[idx] = {
+              ...t,
+              text: t.text + it.text,
+              hexText: t.hexText ? `${t.hexText} ${it.hexText}` : it.hexText,
+            };
+            last.ts = it.ts;
+            continue;
+          }
+          if (lines === s.lines) lines = s.lines.slice();
+          const id = ++lineSeq.current;
+          lines.push({ id, dir: 'rx', ts: it.ts, text: it.text, hexText: it.hexText });
+          last = { ts: it.ts, dir: 'rx', lineId: id };
+          lastLineRef.current.set(s.id, last);
+        }
+        if (lines.length > MAX_LINES) lines = lines.slice(lines.length - MAX_LINES);
+        return { ...s, lines, rx: s.rx + bytes };
+      })
+    );
+  }, []);
+
+  const schedule = useCallback(() => {
+    if (rafRef.current) return;
+    rafRef.current = window.requestAnimationFrame(flush);
+  }, [flush]);
+
+  const setPaused = useCallback(
+    (sid: string, on: boolean) => {
+      setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, recv: { ...s.recv, paused: on } } : s)));
+      if (!on) {
+        const pend = pendingRef.current.get(sid);
+        if (pend && pend.length) {
+          queueRef.current.push(...pend);
+          pendingRef.current.delete(sid);
+          setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, pendingCount: 0 } : s)));
+          schedule();
+        }
+      }
+    },
+    [schedule]
+  );
+
+  const clearLog = useCallback((sid: string) => {
+    lastLineRef.current.delete(sid);
+    pendingRef.current.delete(sid);
+    setSessions((prev) =>
+      prev.map((s) => (s.id === sid ? { ...s, lines: [], rx: 0, tx: 0, pendingCount: 0 } : s))
+    );
+  }, []);
+
+  /* ---------------- 会话 ---------------- */
+
+  const patchSession = useCallback(
+    (id: string, patch: Partial<Session> | ((s: Session) => Session)) => {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === id ? (typeof patch === 'function' ? patch(s) : { ...s, ...patch }) : s))
+      );
+    },
+    []
+  );
+
+  const patchParams = useCallback((id: string, tab: Tab, patch: Record<string, unknown>) => {
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === id ? { ...s, params: { ...s.params, [tab]: { ...s.params[tab], ...patch } } } : s
+      )
+    );
+  }, []);
+
+  const stopLoopsOf = useCallback((sid: string) => {
+    for (const [k, v] of [...loopsRef.current]) {
+      if (v.sid === sid) {
+        window.clearInterval(v.id);
+        loopsRef.current.delete(k);
+      }
+    }
+    setLoops([...loopsRef.current.keys()]);
+    const t = timersRef.current.get(sid);
+    if (t) {
+      window.clearInterval(t.id);
+      timersRef.current.delete(sid);
+    }
+  }, []);
+
+  const disconnect = useCallback(
+    async (id: string) => {
+      stopLoopsOf(id);
+      try {
+        await api.closeConn(id);
+      } catch {
+        /* 关闭失败不影响界面状态 */
+      }
+      patchSession(id, (s) => ({
+        ...s,
+        status: 'idle',
+        label: '',
+        send: { ...s.send, timer: false },
+      }));
+      sys(id, '已关闭连接');
+    },
+    [patchSession, stopLoopsOf, sys]
+  );
+
+  const connect = useCallback(
+    async (id: string) => {
+      const s = sessionsRef.current.find((x) => x.id === id);
+      if (!s) return;
+      try {
+        let info;
+        if (s.tab === 'serial') {
+          const p = s.params.serial;
+          if (!p.port) throw new Error('请先选择串口');
+          info = await api.openSerial(id, {
+            port: p.port,
+            baud: Number(p.baud),
+            dataBits: Number(p.dataBits),
+            parity: p.parity,
+            stopBits: Number(p.stopBits),
+            flow: p.flow,
+          });
+        } else {
+          info = await api.openNet(id, { ...s.params.net });
+        }
+        patchSession(id, { status: info.waiting ? 'waiting' : 'connected', label: info.label });
+        sys(id, `已打开：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`);
+      } catch (e) {
+        sys(id, `打开失败：${String(e)}`);
+        toast(String(e));
+      }
+    },
+    [patchSession, sys, toast]
+  );
+
+  const addSession = useCallback(() => {
+    const n = sessionsRef.current.length + 1;
+    const s = makeSession(`接口 ${n}`, 'serial');
+    setSessions((prev) => [...prev, s]);
+    setActiveId(s.id);
+    setPage('session');
+  }, []);
+
+  const closeSession = useCallback(
+    async (id: string) => {
+      stopLoopsOf(id);
+      try {
+        await api.dropSession(id);
+      } catch {
+        /* 忽略 */
+      }
+      lastLineRef.current.delete(id);
+      pendingRef.current.delete(id);
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        if (activeIdRef.current === id) setActiveId(next[0]?.id ?? '');
+        return next;
+      });
+    },
+    [stopLoopsOf]
+  );
+
+  const setActive = useCallback((id: string) => {
+    setActiveId(id);
+    setPage('session');
+  }, []);
+
+  /* ---------------- 发送 / 历史 / 循环 ---------------- */
+
+  const record = useCallback((item: SendItem) => {
+    const key = itemKey(item);
+    setHistory((prev) => {
+      const next = [{ ...item, key, ts: Date.now() }, ...prev.filter((h) => h.key !== key)];
+      return next.length > HIST_LIMIT ? next.slice(0, HIST_LIMIT) : next;
+    });
+  }, []);
+
+  const sendItem = useCallback(
+    async (sid: string, item: SendItem): Promise<boolean> => {
+      const s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s) return false;
+      if (s.status === 'idle') {
+        sys(sid, '尚未建立连接');
+        return false;
+      }
+      if (s.status === 'waiting') {
+        sys(sid, '尚未有客户端接入');
+        return false;
+      }
+      if (sendingRef.current.has(sid)) {
+        sys(sid, '上一次发送尚未完成');
+        return false;
+      }
+
+      let bytes: number[];
+      try {
+        bytes = item.hex
+          ? parseHex(item.text)
+          : await api.encodeText(item.text + eolText(item.eol), s.recv.encoding);
+      } catch (e) {
+        sys(sid, `发送内容有误：${String(e)}`);
+        return false;
+      }
+      if (!bytes.length) {
+        sys(sid, '没有可发送的内容');
+        return false;
+      }
+
+      sendingRef.current.add(sid);
+      try {
+        await api.send(sid, bytes);
+        const shown = item.hex ? item.text : item.text + eolText(item.eol);
+        pushLine(sid, 'tx', shown, toHex(bytes));
+        setSessions((prev) => prev.map((x) => (x.id === sid ? { ...x, tx: x.tx + bytes.length } : x)));
+        record(item);
+        return true;
+      } catch (e) {
+        sys(sid, `发送失败：${String(e)}`);
+        return false;
+      } finally {
+        sendingRef.current.delete(sid);
+      }
+    },
+    [pushLine, record, sys]
+  );
+
+  const sendDraft = useCallback(
+    async (sid: string) => {
+      const s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s) return false;
+      const text = s.draft;
+      if (!text.trim()) return false;
+      return sendItem(sid, { text, hex: s.send.hex, eol: s.send.hex ? '' : s.send.eol });
+    },
+    [sendItem]
+  );
+
+  const toggleLoop = useCallback(
+    (sid: string, item: SendItem) => {
+      const key = `${sid}|${itemKey(item)}`;
+      const cur = loopsRef.current.get(key);
+      if (cur) {
+        window.clearInterval(cur.id);
+        loopsRef.current.delete(key);
+        setLoops([...loopsRef.current.keys()]);
+        return;
+      }
+      const s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s || s.status === 'idle') {
+        sys(sid, '尚未建立连接，循环未启动');
+        return;
+      }
+      const id = window.setInterval(() => {
+        const now = sessionsRef.current.find((x) => x.id === sid);
+        if (!now || now.status === 'idle') {
+          window.clearInterval(id);
+          loopsRef.current.delete(key);
+          setLoops([...loopsRef.current.keys()]);
+          return;
+        }
+        void sendItem(sid, item);
+      }, s.send.loopMs);
+      loopsRef.current.set(key, { id, sid, item });
+      setLoops([...loopsRef.current.keys()]);
+    },
+    [sendItem, sys]
+  );
+
+  /* 定时发送：跟随会话状态与循环间隔 */
+  useEffect(() => {
+    for (const s of sessions) {
+      const want = s.send.timer && s.status !== 'idle';
+      const cur = timersRef.current.get(s.id);
+      if (want && (!cur || cur.ms !== s.send.loopMs)) {
+        if (cur) window.clearInterval(cur.id);
+        const id = window.setInterval(() => {
+          void sendDraft(s.id);
+        }, s.send.loopMs);
+        timersRef.current.set(s.id, { id, ms: s.send.loopMs });
+      } else if (!want && cur) {
+        window.clearInterval(cur.id);
+        timersRef.current.delete(s.id);
+      }
+    }
+    for (const [sid, t] of [...timersRef.current]) {
+      if (!sessions.some((s) => s.id === sid)) {
+        window.clearInterval(t.id);
+        timersRef.current.delete(sid);
+      }
+    }
+  }, [sessions, sendDraft]);
+
+  /* ---------------- 配置持久化 ---------------- */
+
+  const persist = useCallback((next: Settings) => {
+    void api
+      .saveConfig({ commands: legacyCommands.current, settings: next })
+      .catch(() => undefined);
+  }, []);
+
+  const updateSettings = useCallback(
+    (patch: Partial<Settings>) => {
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        persist(next);
+        return next;
+      });
+    },
+    [persist]
+  );
+
+  /* 选项卡变化后写回配置（防抖），退出前再刷一次 */
+  useEffect(() => {
+    if (!ready) return;
+    const t = window.setTimeout(() => {
+      const snap = sessionsRef.current.map((s) => ({
+        name: s.name,
+        tab: s.tab,
+        params: s.params,
+      }));
+      const idx = Math.max(0, sessionsRef.current.findIndex((s) => s.id === activeIdRef.current));
+      const cur = settingsRef.current;
+      const same = JSON.stringify(cur.sessions) === JSON.stringify(snap) && cur.activeIndex === idx;
+      if (same) return;
+      const next = { ...cur, sessions: snap, activeIndex: idx };
+      setSettings(next);
+      persist(next);
+    }, 500);
+    return () => window.clearTimeout(t);
+  }, [sessions, activeId, ready, persist]);
+
+  /* ---------------- 主题 / 外观应用到 DOM ---------------- */
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const dark = settings.theme === 'dark';
+    root.setAttribute('data-theme', settings.theme);
+    root.setAttribute('data-style', settings.style);
+    root.style.setProperty('--accent', settings.accent);
+    root.style.setProperty('--accent-hover', dark ? shade(settings.accent, 1.15) : shade(settings.accent, 0.88));
+    root.style.setProperty('--on-accent', onAccent(settings.accent));
+    root.style.setProperty('--ring', rgba(settings.accent, dark ? 0.4 : 0.28));
+    root.style.setProperty('--tint-tx', rgba(settings.accent, dark ? 0.14 : 0.08));
+    const r = settings.radius;
+    root.style.setProperty('--radius', `${r}px`);
+    root.style.setProperty('--radius-ctl', `${Math.round(r * 0.7)}px`);
+    root.style.setProperty('--radius-sm', `${Math.round(r * 0.55)}px`);
+  }, [settings.style, settings.theme, settings.accent, settings.radius]);
+
+  /* ---------------- 启动：读配置、恢复选项卡、订阅事件 ---------------- */
+
+  const refreshPorts = useCallback(() => {
+    void api
+      .listPorts()
+      .then((list) => {
+        setPorts(list);
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.tab === 'serial' && !s.params.serial.port && list[0]
+              ? { ...s, params: { ...s.params, serial: { ...s.params.serial, port: list[0].name } } }
+              : s
+          )
+        );
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const unlisteners: Array<() => void> = [];
+
+    void (async () => {
+      try {
+        const cfg = await api.getConfig();
+        if (!alive) return;
+        legacyCommands.current = cfg.commands ?? [];
+        const merged: Settings = { ...DEFAULT_SETTINGS, ...(cfg.settings ?? {}) };
+        setSettings(merged);
+
+        const restored = (merged.sessions ?? []).map((x) => makeSession(x.name, x.tab, x.params));
+        const list = restored.length ? restored : [makeSession('COM1', 'serial')];
+        setSessions(list);
+        const idx = Math.min(Math.max(merged.activeIndex ?? 0, 0), list.length - 1);
+        setActiveId(list[idx].id);
+      } catch {
+        const s = makeSession('COM1', 'serial');
+        setSessions([s]);
+        setActiveId(s.id);
+      }
+
+      const subs = await Promise.all([
+        onRx((p) => {
+          const s = sessionsRef.current.find((x) => x.id === p.id);
+          if (!s) return;
+          const bytes = Uint8Array.from(p.data);
+          queueRef.current.push({
+            id: p.id,
+            ts: p.ts,
+            bytes: bytes.length,
+            text: decodeBytes(bytes, s.recv.encoding),
+            hexText: toHex(bytes),
+          });
+          schedule();
+        }),
+        onConnOpened((p) => {
+          patchSession(p.id, { status: 'connected', label: p.label });
+          sys(p.id, `已连接：${p.label}`);
+        }),
+        onConnWaiting((p) => {
+          patchSession(p.id, { status: 'waiting', label: p.label });
+          sys(p.id, `客户端已断开，回到监听中：${p.label}`);
+        }),
+        onConnClosed((p) => {
+          stopLoopsOf(p.id);
+          patchSession(p.id, (s) => ({ ...s, status: 'idle', label: '', send: { ...s.send, timer: false } }));
+          sys(p.id, `连接已关闭：${p.reason}`);
+        }),
+      ]);
+      unlisteners.push(...subs);
+
+      if (alive) {
+        setReady(true);
+        refreshPorts();
+      }
+    })();
+
+    return () => {
+      alive = false;
+      unlisteners.forEach((u) => u());
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, [patchSession, refreshPorts, schedule, stopLoopsOf, sys]);
+
+  const active = useMemo(
+    () => sessions.find((s) => s.id === activeId) ?? sessions[0],
+    [sessions, activeId]
+  );
+
+  const value: Store = {
+    ready,
+    settings,
+    updateSettings,
+    sessions,
+    activeId: active?.id ?? '',
+    active,
+    page,
+    setPage,
+    setActive,
+    addSession,
+    closeSession,
+    patchSession,
+    patchParams,
+    ports,
+    refreshPorts,
+    connect,
+    disconnect,
+    sendItem,
+    sendDraft,
+    clearLog,
+    setPaused,
+    history,
+    clearHistory: () => setHistory([]),
+    addPreset: (p) =>
+      updateSettings({ presets: [...settingsRef.current.presets, { ...p, id: uid('p') }] }),
+    removePreset: (id) =>
+      updateSettings({ presets: settingsRef.current.presets.filter((x) => x.id !== id) }),
+    togglePresetChecked: (id, checked) =>
+      updateSettings({
+        presets: settingsRef.current.presets.map((x) => (x.id === id ? { ...x, checked } : x)),
+      }),
+    loops,
+    toggleLoop,
+    toastMsg,
+    toast,
+  };
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useStore(): Store {
+  const v = useContext(Ctx);
+  if (!v) throw new Error('useStore 必须在 StoreProvider 内使用');
+  return v;
+}
+
+/* 主题色派生（放在这里避免 store 与 utils 循环依赖） */
+function shade(hex: string, f: number): string {
+  const n = parseInt(hex.replace('#', ''), 16);
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * f)));
+  return `rgb(${c((n >> 16) & 255)}, ${c((n >> 8) & 255)}, ${c(n & 255)})`;
+}
+function rgba(hex: string, a: number): string {
+  const n = parseInt(hex.replace('#', ''), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+function onAccent(hex: string): string {
+  const n = parseInt(hex.replace('#', ''), 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62 ? '#111827' : '#ffffff';
+}
