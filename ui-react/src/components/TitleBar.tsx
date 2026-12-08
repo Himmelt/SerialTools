@@ -27,20 +27,14 @@ const SHORTCUT_ROWS: ShortcutRow[] = [
   { label: '停止循环 / 定时发送', combos: [['Esc']] },
   { label: '发送内容', combos: [['Ctrl', 'Enter']] },
   { label: '打开 / 关闭配置页', combos: [['Ctrl', ',']] },
-  { label: '切换侧边栏', combos: [['Ctrl', '\\']] },
+  { label: '切换右侧栏', combos: [['Ctrl', '\\']] },
   { label: '日志字号', combos: [['Ctrl', '滚轮']] },
   { label: '重命名选项卡', combos: [['双击']] },
 ];
 
 export function TitleBar() {
-  const { active, settings, updateSettings } = useStore();
+  const { settings, updateSettings } = useStore();
   const [scOpen, setScOpen] = useState(false);
-  const status = active?.status ?? 'idle';
-  const text = !active || status === 'idle'
-    ? '未连接'
-    : status === 'waiting'
-      ? `监听中 · ${active.label}`
-      : `已连接 · ${active.label}`;
 
   return (
     <div className="titlebar" data-tauri-drag-region>
@@ -49,26 +43,26 @@ export function TitleBar() {
           <LogoMark />
         </span>
         <span className="title">SerialTools</span>
-        <span className="sub">串口 / 网络调试</span>
       </div>
-      <div
-        className={`pill ${status === 'connected' ? 'on' : status === 'waiting' ? 'busy' : ''}`}
-        data-tauri-drag-region
+      <button
+        type="button"
+        className={`tb-btn ${settings.sideCollapsed ? 'on' : ''}`}
+        title={settings.sideCollapsed ? '展开左侧栏' : '收起左侧栏'}
+        onClick={() => updateSettings({ sideCollapsed: !settings.sideCollapsed })}
       >
-        <i />
-        <span>{text}</span>
-      </div>
+        ◧
+      </button>
       <div className="spacer" data-tauri-drag-region />
       <button type="button" className="tb-btn" title="快捷键指引" onClick={() => setScOpen(true)}>
         ⌨
       </button>
       <button
         type="button"
-        className={`tb-btn ${settings.sideCollapsed ? 'on' : ''}`}
-        title={settings.sideCollapsed ? '展开侧边栏' : '收起侧边栏（Ctrl+\）'}
-        onClick={() => updateSettings({ sideCollapsed: !settings.sideCollapsed })}
+        className={`tb-btn ${settings.rightCollapsed ? 'on' : ''}`}
+        title={settings.rightCollapsed ? '展开右侧栏（Ctrl+\）' : '收起右侧栏（Ctrl+\）'}
+        onClick={() => updateSettings({ rightCollapsed: !settings.rightCollapsed })}
       >
-        ◧
+        ◨
       </button>
       <button
         type="button"

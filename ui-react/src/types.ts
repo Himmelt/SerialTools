@@ -30,10 +30,12 @@ export interface LogLine {
   id: number;
   dir: LineDir;
   ts: number;
-  /** 文本解码结果 */
+  /** 文本解码结果（TX 不含结尾符，结尾符单独存 eol） */
   text: string;
-  /** 十六进制表示（不含时间戳/方向） */
+  /** 十六进制表示（TX 不含结尾字节） */
   hexText: string;
+  /** TX 行的结尾符原文（\r\n / \n / \r），用于显示为 CR/LF 标签 */
+  eol?: string;
 }
 
 export interface RecvOptions {
@@ -45,8 +47,6 @@ export interface RecvOptions {
   paused: boolean;
   /** 自动换行；关闭时超长行水平滚动 */
   wrap: boolean;
-  /** 用 [CR]/[LF] 等标签显示不可见字符 */
-  invis: boolean;
 }
 
 export interface SendOptions {
@@ -218,7 +218,13 @@ export interface Settings extends Density {
   logMaxLines: number;
   /** 日志区字号（px） */
   logFontSize: number;
-  /** 不可见字符标签的文字色 / 背景色 */
+  /** 收发共用：用 CR/LF 等标签显示不可见字符 */
+  invis: boolean;
+  /** 方向标签 TX / RX / SYS 的文字色 */
+  tagTxFg: string;
+  tagRxFg: string;
+  tagSysFg: string;
+  /** 不可见字符标签（LF/CR/TAB…）的文字色 / 背景色 */
   invisTagFg: string;
   invisTagBg: string;
   sendHeight: number;
@@ -235,7 +241,7 @@ export const PANE = {
   leftMin: 220,
   midMin: 260,
   rightMin: 200,
-  rightCollapsed: 44,
+  rightCollapsed: 0,
   /** 日志区 / 发送框 / 预设区的最小高度 */
   logMinH: 140,
   sendMinH: 110,
@@ -256,6 +262,10 @@ export const DEFAULT_SETTINGS: Settings = {
   presetRatio: 0.55,
   logMaxLines: 3000,
   logFontSize: 12.5,
+  invis: false,
+  tagTxFg: '#5b4be0',
+  tagRxFg: '#0f766e',
+  tagSysFg: '#6b7385',
   invisTagFg: '#f59e0b',
   invisTagBg: '#3b2f14',
   sendHeight: 170,

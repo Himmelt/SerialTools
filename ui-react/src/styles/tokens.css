@@ -24,6 +24,10 @@
   --card-border: 1px solid var(--hairline);
   --tag-bg: var(--ctl);
   --tag-color: var(--text);
+  /* 日志方向标签文字色（配置页可覆盖） */
+  --tag-tx: #5b4be0;
+  --tag-rx: #0f766e;
+  --tag-sys: #6b7385;
   --ln-bg-rx: transparent;
   --ln-bg-tx: transparent;
   --btn-pill: 0;
@@ -33,7 +37,6 @@
   --right-w: 324px;
   --side-w: 196px;
   --side-w-collapsed: 60px;
-  --rail-w: 44px;
   /* 各栏最小宽度：拖动分界线时夹紧，避免被挤没 */
   --side-min: 140px;
   --left-min: 220px;

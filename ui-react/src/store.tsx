@@ -109,6 +109,8 @@ interface LogFileState {
 /** 把 UI 行数组换算成文件增量：行与行之间用 \r\n 收尾，最后一行保持悬空等续写 */
 function fileDelta(lines: LogLine[], st: LogFileState | null): { delta: string; st: LogFileState } {
   const prefix = (l: LogLine) => `${fmtTs(l.ts)}\t${l.dir.toUpperCase()}\t`;
+  /* 落盘保留结尾符：界面把 eol 单独渲染成标签，文件里仍是真实换行 */
+  const plain = (l: LogLine) => `${l.text}${l.eol ?? ''}`;
   if (!lines.length) {
     return { delta: st?.pending ? '\r\n' : '', st: { id: 0, written: 0, pending: false } };
   }
@@ -116,19 +118,20 @@ function fileDelta(lines: LogLine[], st: LogFileState | null): { delta: string; 
   if (idx === -1) {
     // 首次写入或清屏后重记：先收掉上一条悬空行，再全量写入（最后一行悬空）
     let delta = st?.pending ? '\r\n' : '';
-    for (let i = 0; i < lines.length - 1; i++) delta += `${prefix(lines[i])}${lines[i].text}\r\n`;
+    for (let i = 0; i < lines.length - 1; i++) delta += `${prefix(lines[i])}${plain(lines[i])}\r\n`;
     const last = lines[lines.length - 1];
-    delta += `${prefix(last)}${last.text}`;
-    return { delta, st: { id: last.id, written: last.text.length, pending: true } };
+    delta += `${prefix(last)}${plain(last)}`;
+    return { delta, st: { id: last.id, written: plain(last).length, pending: true } };
   }
   let delta = '';
   const prev = lines[idx];
-  if (prev.text.length > st!.written) delta += prev.text.slice(st!.written);
+  const prevText = plain(prev);
+  if (prevText.length > st!.written) delta += prevText.slice(st!.written);
   for (let i = idx + 1; i < lines.length; i++) {
-    delta += `\r\n${prefix(lines[i])}${lines[i].text}`;
+    delta += `\r\n${prefix(lines[i])}${plain(lines[i])}`;
   }
   const last = lines[lines.length - 1];
-  return { delta, st: { id: last.id, written: last.text.length, pending: true } };
+  return { delta, st: { id: last.id, written: plain(last).length, pending: true } };
 }
 
 function makeSession(name: string, tab: Tab, params?: SessionParams, customName?: string): Session {
@@ -149,7 +152,7 @@ function makeSession(name: string, tab: Tab, params?: SessionParams, customName?
     tx: 0,
     lines: [],
     pendingCount: 0,
-    recv: { hex: false, ts: true, frame: true, gapMs: 30, encoding: 'utf-8', paused: false, wrap: true, invis: false },
+    recv: { hex: false, ts: true, frame: true, gapMs: 30, encoding: 'utf-8', paused: false, wrap: true },
     send: { hex: false, eol: '\\r\\n', loopMs: 1000, timer: false },
     draft: '',
   };
@@ -201,18 +204,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   /* ---------------- 日志 ---------------- */
 
-  const pushLine = useCallback((sid: string, dir: LineDir, text: string, hexText: string) => {
-    const id = ++lineSeq.current;
-    lastLineRef.current.set(sid, { ts: Date.now(), dir, lineId: id });
-    setSessions((prev) =>
-      prev.map((s) => {
-        if (s.id !== sid) return s;
-        const cap = settingsRef.current.logMaxLines;
-        const lines = [...s.lines, { id, dir, ts: Date.now(), text, hexText }];
-        return { ...s, lines: lines.length > cap ? lines.slice(lines.length - cap) : lines };
-      })
-    );
-  }, []);
+  const pushLine = useCallback(
+    (sid: string, dir: LineDir, text: string, hexText: string, eol?: string) => {
+      const id = ++lineSeq.current;
+      lastLineRef.current.set(sid, { ts: Date.now(), dir, lineId: id });
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== sid) return s;
+          const cap = settingsRef.current.logMaxLines;
+          const lines = [...s.lines, { id, dir, ts: Date.now(), text, hexText, eol }];
+          return { ...s, lines: lines.length > cap ? lines.slice(lines.length - cap) : lines };
+        })
+      );
+    },
+    []
+  );
 
   const sys = useCallback(
     (sid: string, msg: string) => pushLine(sid, 'sys', msg, ''),
@@ -466,15 +472,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
-      let bytes: number[];
+      const eol = eolText(item.eol);
+      let dataBytes: number[];
       try {
-        bytes = item.hex
+        dataBytes = item.hex
           ? parseHex(item.text)
-          : await api.encodeText(item.text + eolText(item.eol), s.recv.encoding);
+          : await api.encodeText(item.text, s.recv.encoding);
       } catch (e) {
         sys(sid, `发送内容有误：${String(e)}`);
         return false;
       }
+      /* 结尾字节照常发出；日志里单独存 eol，正文与 hexText 都不含它 */
+      const bytes = [...dataBytes, ...Array.from(eol, (ch) => ch.charCodeAt(0))];
       if (!bytes.length) {
         sys(sid, '没有可发送的内容');
         return false;
@@ -483,8 +492,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       sendingRef.current.add(sid);
       try {
         await api.send(sid, bytes);
-        const shown = item.hex ? item.text : item.text + eolText(item.eol);
-        pushLine(sid, 'tx', shown, toHex(bytes));
+        const shown = item.hex ? toHex(dataBytes) : item.text;
+        pushLine(sid, 'tx', shown, toHex(dataBytes), eol || undefined);
         setSessions((prev) => prev.map((x) => (x.id === sid ? { ...x, tx: x.tx + bytes.length } : x)));
         record(item);
         return true;
@@ -504,7 +513,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!s) return false;
       const text = s.draft;
       if (!text.trim()) return false;
-      return sendItem(sid, { text, hex: s.send.hex, eol: s.send.hex ? '' : s.send.eol });
+      return sendItem(sid, { text, hex: s.send.hex, eol: s.send.eol });
     },
     [sendItem]
   );
@@ -622,6 +631,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     root.style.setProperty('--on-accent', onAccent(s.accent));
     root.style.setProperty('--ring', rgba(s.accent, dark ? 0.4 : 0.28));
     root.style.setProperty('--tint-tx', rgba(s.accent, dark ? 0.14 : 0.08));
+
+    /* 日志方向标签配色（配置页独立设置） */
+    root.style.setProperty('--tag-tx', s.tagTxFg);
+    root.style.setProperty('--tag-rx', s.tagRxFg);
+    root.style.setProperty('--tag-sys', s.tagSysFg);
 
     const r = s.radius;
     root.style.setProperty('--radius', `${r}px`);

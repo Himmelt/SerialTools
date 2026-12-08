@@ -10,20 +10,20 @@ function body(line: LogLine, hex: boolean): string {
   return hex ? line.hexText : line.text;
 }
 
-/** 不可见字符 → 可读标签（[CR]/[LF]/[TAB]/[NUL]/[ESC]/[BEL]/[0xHH]） */
+/** 不可见字符 → 可读标签（CR/LF/TAB/NUL/ESC/BEL/0xHH） */
 function invisParts(text: string): Array<{ tag: boolean; text: string }> {
   const out: Array<{ tag: boolean; text: string }> = [];
   let buf = '';
   for (const ch of text) {
     const code = ch.codePointAt(0)!;
     let tag: string | null = null;
-    if (ch === '\r') tag = '[CR]';
-    else if (ch === '\n') tag = '[LF]';
-    else if (ch === '\t') tag = '[TAB]';
-    else if (code === 0) tag = '[NUL]';
-    else if (code === 0x1b) tag = '[ESC]';
-    else if (code === 7) tag = '[BEL]';
-    else if (code < 0x20 || code === 0x7f) tag = `[0x${code.toString(16).padStart(2, '0').toUpperCase()}]`;
+    if (ch === '\r') tag = 'CR';
+    else if (ch === '\n') tag = 'LF';
+    else if (ch === '\t') tag = 'TAB';
+    else if (code === 0) tag = 'NUL';
+    else if (code === 0x1b) tag = 'ESC';
+    else if (code === 7) tag = 'BEL';
+    else if (code < 0x20 || code === 0x7f) tag = `0x${code.toString(16).padStart(2, '0').toUpperCase()}`;
     if (tag) {
       if (buf) out.push({ tag: false, text: buf });
       buf = '';
@@ -56,16 +56,55 @@ function highlight(text: string, re: RegExp | null): ReactNode {
 
 export function LogPanel() {
   const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toast } = useStore();
+  const invis = settings.invis;
   const [query, setQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const [useRegex, setUseRegex] = useState(false);
   const [filterOn, setFilterOn] = useState(false);
   const [height, setHeight] = useState(settings.sendHeight);
+  const [ctx, setCtx] = useState<{ x: number; y: number; text: string } | null>(null);
   const logsRef = useRef<HTMLDivElement | null>(null);
+  const ctxRef = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
 
   useEffect(() => setHeight(settings.sendHeight), [settings.sendHeight]);
+
+  /* 右键菜单：点击别处 / 滚动 / Esc 关闭 */
+  useEffect(() => {
+    if (!ctx) return;
+    const close = () => setCtx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctx]);
+
+  const copySelection = async () => {
+    const text = ctx?.text;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制选中内容');
+    } catch {
+      /* WebView 剪贴板 API 不可用时用 execCommand 兜底 */
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      toast('已复制选中内容');
+    }
+    setCtx(null);
+  };
 
   const lines = active?.lines ?? [];
 
@@ -137,7 +176,7 @@ export function LogPanel() {
   }, [lines.length, active?.id]);
 
   const visible = useMemo(() => {
-    const all = lines.map((l, i) => ({ line: l, num: i + 1 }));
+    const all = lines.map((line) => ({ line }));
     if (q && filterOn && searchRe) {
       return all.filter(({ line }) => matchLine(body(line, !!active?.recv.hex)));
     }
@@ -308,6 +347,14 @@ export function LogPanel() {
         </button>
         <button
           type="button"
+          className={`ibtn ${invis ? 'on' : ''}`}
+          title="显示不可见字符（收发共用：CR/LF/TAB 等）"
+          onClick={() => updateSettings({ invis: !invis })}
+        >
+          <span className="invis-glyph">¶</span>
+        </button>
+        <button
+          type="button"
           className={`ibtn ${active.recv.ts ? 'on' : ''}`}
           title="显示时间戳"
           onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, ts: !s2.recv.ts } }))}
@@ -346,15 +393,21 @@ export function LogPanel() {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const sel = window.getSelection();
+          const text = sel?.toString() ?? '';
+          if (!text) return;
+          setCtx({ x: e.clientX, y: e.clientY, text });
+        }}
       >
-        {visible.map(({ line: l, num }) => (
+        {visible.map(({ line: l }) => (
           <div key={l.id} className={`ln ${l.dir}`}>
-            <span className="ln-num">{num}</span>
             <span className="ts">{active.recv.ts ? fmtTs(l.ts) : ''}</span>
             <span className="tag">{l.dir.toUpperCase()}</span>
             <span className="txt">
-              {active.recv.invis
-                ? invisParts(body(l, active.recv.hex)).map((seg, i) =>
+              {invis
+                ? [...invisParts(body(l, active.recv.hex)), ...invisParts(l.eol ?? '')].map((seg, i) =>
                     seg.tag ? (
                       <span
                         key={i}
@@ -367,11 +420,24 @@ export function LogPanel() {
                       <span key={i}>{highlight(seg.text, searchRe ?? null)}</span>
                     )
                   )
-                : highlight(body(l, active.recv.hex), searchRe ?? null)}
+                : highlight(body(l, active.recv.hex) + (l.eol ?? ''), searchRe ?? null)}
             </span>
           </div>
         ))}
       </div>
+
+      {ctx && (
+        <div
+          ref={ctxRef}
+          className="ctx-menu"
+          style={{ left: ctx.x, top: ctx.y }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button type="button" onClick={() => void copySelection()}>
+            复制
+          </button>
+        </div>
+      )}
 
       <div
         className="splitter"

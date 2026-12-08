@@ -54,12 +54,12 @@ function Shell() {
         setPage(page === 'config' ? 'session' : 'config');
       } else if (k === '\\') {
         e.preventDefault();
-        updateSettings({ sideCollapsed: !settings.sideCollapsed });
+        updateSettings({ rightCollapsed: !settings.rightCollapsed });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, addSession, clearLog, page, setPage, settings.sideCollapsed, updateSettings]);
+  }, [active, addSession, clearLog, page, setPage, settings.rightCollapsed, updateSettings]);
 
   /* Esc：停止当前会话的循环 / 定时发送（输入框内不拦截，那里 Esc 有别的语义） */
   useEffect(() => {
@@ -173,7 +173,7 @@ function Shell() {
             <div className="gutter" title="拖动调整左栏宽度" onPointerDown={startResize('left')} />
             <LogPanel />
             <div
-              className={`gutter ${settings.rightCollapsed ? 'disabled' : ''}`}
+              className={`gutter gutter-right ${settings.rightCollapsed ? 'disabled' : ''}`}
               title={settings.rightCollapsed ? undefined : '拖动调整右栏宽度'}
               onPointerDown={startResize('right')}
             />

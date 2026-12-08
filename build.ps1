@@ -52,7 +52,17 @@ $dist = Join-Path $root 'dist'
 if (-not (Test-Path -LiteralPath $dist)) { New-Item -ItemType Directory -Path $dist | Out-Null }
 
 $out = Join-Path $dist 'serialtools.exe'
-Copy-Item -LiteralPath $exe -Destination $out -Force
+try {
+    Copy-Item -LiteralPath $exe -Destination $out -Force
+}
+catch {
+    # 旧版正在运行时 exe 会被 Windows 锁定；改为输出带时间戳的副本，不当构建失败
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $alt = Join-Path $dist "serialtools-$stamp.exe"
+    Copy-Item -LiteralPath $exe -Destination $alt -Force
+    $out = $alt
+    Write-Host "NOTE: 原 exe 正在运行，已改为输出副本：$alt"
+}
 
 $size = [math]::Round((Get-Item -LiteralPath $out).Length / 1MB, 2)
 Write-Host "OUTPUT: $out ($size MB, $profile)"

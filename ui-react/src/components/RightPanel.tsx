@@ -173,33 +173,6 @@ export function RightPanel() {
         </button>
       </div>
 
-      <div className="rail">
-        <button
-          type="button"
-          className="icon-btn"
-          title="展开右侧栏"
-          onClick={() => updateSettings({ rightCollapsed: false })}
-        >
-          ◨
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          title="发送预设"
-          onClick={() => updateSettings({ rightCollapsed: false })}
-        >
-          ☰
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          title="历史发送"
-          onClick={() => updateSettings({ rightCollapsed: false })}
-        >
-          ↺
-        </button>
-      </div>
-
       <section
         className="card rcard"
         ref={topRef}

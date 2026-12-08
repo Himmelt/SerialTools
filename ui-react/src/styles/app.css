@@ -87,27 +87,24 @@ body {
   flex: 0 1 var(--side-w);
   min-width: var(--side-min);
   overflow: hidden;
-  transition: flex-basis 0.22s ease, min-width 0.22s ease, visibility 0s linear 0s;
+  transition: flex-basis 0.22s ease, min-width 0.22s ease;
 }
-.layout[data-side="collapsed"] > .side {
-  visibility: hidden;
-  transition: flex-basis 0.22s ease, min-width 0.22s ease, visibility 0s linear 0.22s;
-}
+/* 左侧收起为可见窄条：保留 60px 宽度与图标，仅隐藏文字 */
 /* 拖动分界线时关掉动画，避免手感和指针脱节 */
 .layout.dragging > .side,
 .layout.dragging > .gutter,
 .layout.dragging { transition: none !important; }
 .layout > .side + .gutter { transition: width 0.22s ease; }
-.layout[data-side="collapsed"] > .side + .gutter { width: 0; min-width: 0; }
 .layout { transition: padding 0.22s ease; }
-.layout[data-side="collapsed"] { padding-left: 0; }
 .layout > .left { flex: 0 1 var(--left-w); min-width: var(--left-min); }
 .layout > .mid { flex: 1 1 0%; min-width: var(--mid-min); }
 .layout > .right { flex: 0 1 var(--right-w); min-width: var(--right-min); }
 .layout > .page { flex: 1 1 auto; min-width: 0; }
 
 .layout[data-side="collapsed"] { --side-w: var(--side-w-collapsed); --side-min: var(--side-w-collapsed); }
-.layout[data-right="collapsed"] { --right-w: var(--rail-w); --right-min: var(--rail-w); }
+/* 右侧收起：完全隐藏，宽度交给中间日志区 */
+.layout[data-right="collapsed"] > .right { display: none; }
+.layout[data-right="collapsed"] > .gutter-right { display: none; }
 
 /* 竖向分界线：中间一个短握把，悬停/拖动时变成整条强调色细线 */
 .gutter {
@@ -446,37 +443,30 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 }
 .wrap-ab { font-size: 11px; font-weight: 600; font-family: var(--font); letter-spacing: -0.5px; }
 .wrap-glyph svg { margin: 1px 0 0 7px; }
-/* 不可见字符标签（颜色可在配置页指定） */
+/* 显示不可见字符按钮字形：段落符号 */
+.invis-glyph { font-size: 15px; line-height: 1; font-family: var(--font); }
+/* 不可见字符标签（颜色可在配置页指定）：属于收发正文，允许选中复制 */
 .invis-tag {
   display: inline-block;
   padding: 0 4px;
   border-radius: 4px;
   font-size: 0.86em;
   line-height: 1.4;
-  user-select: none;
+  user-select: text;
 }
 /* 关闭自动换行：超长行水平滚动 */
 .logs.nowrap .ln { white-space: pre; }
-/* 行号与内容之间的细分隔线（随字号缩放） */
 .logs {
   flex: 1; min-height: 0;
   font-family: var(--mono);
   background-color: var(--panel);
-  /* 行号与内容之间的分隔线：画在容器上，常显、贯穿整个日志区高度 */
-  background-image: linear-gradient(
-    to right,
-    transparent 0,
-    transparent calc(12px + 3.5ch),
-    var(--dim-2) calc(12px + 3.5ch),
-    var(--dim-2) calc(13.5px + 3.5ch),
-    transparent calc(13.5px + 3.5ch)
-  );
   border: var(--card-border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-card);
   padding: 8px;
   overflow: auto;
-  user-select: text;
+  /* 默认整块不可选，仅 .txt 正文开放选择（时间戳 / 方向标签不参与复制） */
+  user-select: none;
 }
 .ln {
   display: flex; align-items: baseline; gap: 8px;
@@ -487,30 +477,47 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   white-space: pre-wrap;
   word-break: break-all;
 }
-.ln-num {
-  flex: none;
-  min-width: 3.5ch;
-  text-align: right;
-  padding-right: 4px;
-  color: var(--dim-2);
-  user-select: none;
-  font-variant-numeric: tabular-nums;
-}
 .ln.rx { background: var(--ln-bg-rx, transparent); color: var(--text); }
 .ln.tx { background: var(--ln-bg-tx, transparent); }
 .ln.sys { color: var(--sys); }
 .ln.hide { display: none; }
-.ln .ts { color: var(--dim-2); flex: none; }
+.ln .ts { color: var(--dim-2); flex: none; user-select: none; }
 .ln .tag {
   flex: none; width: 2.8em; min-width: 30px; text-align: center;
+  user-select: none;
   font-size: 0.88em; font-weight: 600;
   border-radius: 4px; padding: 0 4px;
   background: var(--tag-bg); color: var(--tag-color);
 }
-.ln.rx .tag { color: var(--rx); }
-.ln.tx .tag { color: var(--accent); }
-.ln .txt { flex: 1; min-width: 0; }
+.ln.rx .tag { color: var(--tag-rx); }
+.ln.tx .tag { color: var(--tag-tx); }
+.ln.sys .tag { color: var(--tag-sys); }
+.ln .txt { flex: 1; min-width: 0; user-select: text; }
 .ln mark { background: var(--ring); color: inherit; border-radius: 3px; padding: 0 1px; }
+
+/* 日志正文右键菜单 */
+.ctx-menu {
+  position: fixed;
+  z-index: 80;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-ctl);
+  box-shadow: var(--shadow-pop);
+}
+.ctx-menu button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ctx-menu button:hover { background: var(--ctl-hover); }
 
 .splitter {
   height: 8px; flex: none;
@@ -536,18 +543,6 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 
 /* ---------------- 右栏：预设 / 历史 ---------------- */
 .right-top { display: flex; align-items: center; gap: 6px; padding: 0 2px; flex: none; }
-.right .rail { display: none; }
-.layout[data-right="collapsed"] .right .right-top,
-.layout[data-right="collapsed"] .right .rcard { display: none; }
-.layout[data-right="collapsed"] .right .rail {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 8px 0;
-  background: var(--panel);
-  border: var(--card-border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-card);
-  height: 100%;
-}
 
 .rcard { padding: 0; overflow: hidden; }
 .rhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px; flex: none; }
@@ -618,6 +613,7 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 }
 .swatch.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
 .color-input { width: 34px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-ctl); background: transparent; cursor: pointer; }
+.color-field { display: inline-flex; align-items: center; gap: 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   height: 24px; padding: 0 10px;

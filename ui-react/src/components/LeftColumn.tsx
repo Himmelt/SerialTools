@@ -195,7 +195,7 @@ export function ConnCard() {
 }
 
 export function RecvCard() {
-  const { active, patchSession, setPaused, settings, updateSettings } = useStore();
+  const { active, patchSession, setPaused } = useStore();
   if (!active) return null;
   const r = active.recv;
   const set = (patch: Partial<typeof r>) =>
@@ -212,7 +212,6 @@ export function RecvCard() {
         <Switch checked={r.frame} onChange={(v) => set({ frame: v })} label="自动断帧" />
         <Switch checked={r.paused} onChange={(v) => setPaused(active.id, v)} label="暂停显示" />
         <Switch checked={r.wrap} onChange={(v) => set({ wrap: v })} label="自动换行" />
-        <Switch checked={r.invis} onChange={(v) => set({ invis: v })} label="显示不可见字符" />
       </div>
       <div className="row">
         <span>编码</span>
@@ -223,18 +222,6 @@ export function RecvCard() {
         <Stepper value={r.gapMs} min={1} max={5000} onChange={(n) => set({ gapMs: n })} />
         <span className="unit">ms</span>
       </div>
-      <div className="row">
-        <span>行数上限</span>
-        <Stepper
-          value={settings.logMaxLines}
-          min={500}
-          max={50000}
-          step={100}
-          onChange={(n) => updateSettings({ logMaxLines: n })}
-        />
-        <span className="unit">行</span>
-      </div>
-      <div className="hint">日志超过上限后丢弃最早的行；导出内容同样受它限制。</div>
     </section>
   );
 }
@@ -273,7 +260,9 @@ export function SendCard() {
         <Stepper value={s.loopMs} min={10} max={60000} step={50} onChange={(n) => set({ loopMs: n })} />
         <span className="unit">ms</span>
       </div>
-      <div className="hint">循环间隔同时用于「定时发送」与右侧的「循环发送」。</div>
+      <div className="hint">
+        HEX 发送同样追加结尾字节（\r\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。
+      </div>
     </section>
   );
 }
@@ -316,6 +305,30 @@ function SliderRow({
         {value}
         {unit}
       </span>
+    </label>
+  );
+}
+
+/** 一个颜色选择项：色块 + 标签 */
+function ColorField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <label className="color-field">
+      <input
+        type="color"
+        className="color-input"
+        value={value}
+        title={label}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <span className="slider-lbl">{label}</span>
     </label>
   );
 }
@@ -438,24 +451,19 @@ export function ConfigPage() {
               </button>
             </div>
             <div className="hint">卡片、日志与弹窗的底色一并跟随。</div>
-            <div className="cfg-inline">
-              <span className="slider-lbl">不可见字符标签</span>
-              <input
-                type="color"
-                className="color-input"
-                value={settings.invisTagFg}
-                title="标签文字颜色"
-                onChange={(e) => set({ invisTagFg: e.target.value })}
-              />
-              <span className="unit">文字</span>
-              <input
-                type="color"
-                className="color-input"
-                value={settings.invisTagBg}
-                title="标签背景颜色"
-                onChange={(e) => set({ invisTagBg: e.target.value })}
-              />
-              <span className="unit">底色</span>
+          </section>
+
+          <section className="cfg-sec wide">
+            <h5>日志标签配色</h5>
+            <div className="sw-grid">
+              <ColorField label="TX 标签" value={settings.tagTxFg} onChange={(v) => set({ tagTxFg: v })} />
+              <ColorField label="RX 标签" value={settings.tagRxFg} onChange={(v) => set({ tagRxFg: v })} />
+              <ColorField label="SYS 标签" value={settings.tagSysFg} onChange={(v) => set({ tagSysFg: v })} />
+              <ColorField label="LF/CR 文字" value={settings.invisTagFg} onChange={(v) => set({ invisTagFg: v })} />
+              <ColorField label="LF/CR 底色" value={settings.invisTagBg} onChange={(v) => set({ invisTagBg: v })} />
+            </div>
+            <div className="hint">
+              TX/RX/SYS 控制方向标签文字色；LF/CR/TAB 等不可见字符标签使用「LF/CR 文字」与「LF/CR 底色」。
             </div>
           </section>
 
