@@ -43,6 +43,10 @@ export interface RecvOptions {
   gapMs: number;
   encoding: string;
   paused: boolean;
+  /** 自动换行；关闭时超长行水平滚动 */
+  wrap: boolean;
+  /** 用 [CR]/[LF] 等标签显示不可见字符 */
+  invis: boolean;
 }
 
 export interface SendOptions {
@@ -59,6 +63,8 @@ export interface Session {
   name: string;
   /** 双击选项卡改的名字；为空时回退到按端口/模式生成的标签 */
   customName?: string;
+  /** 录制中的目标文件路径（仅运行时状态，不持久化） */
+  recPath?: string;
   tab: Tab;
   params: SessionParams;
   status: ConnStatus;
@@ -208,6 +214,13 @@ export interface Settings extends Density {
   rightW: number;
   /** 右栏「发送预设」占比（0~1），余下给「历史发送」 */
   presetRatio: number;
+  /** 日志缓冲行数上限，超出丢弃最早的行 */
+  logMaxLines: number;
+  /** 日志区字号（px） */
+  logFontSize: number;
+  /** 不可见字符标签的文字色 / 背景色 */
+  invisTagFg: string;
+  invisTagBg: string;
   sendHeight: number;
   presets: Preset[];
   /** 重启后恢复的选项卡 */
@@ -241,6 +254,10 @@ export const DEFAULT_SETTINGS: Settings = {
   leftW: 304,
   rightW: 324,
   presetRatio: 0.55,
+  logMaxLines: 3000,
+  logFontSize: 12.5,
+  invisTagFg: '#f59e0b',
+  invisTagBg: '#3b2f14',
   sendHeight: 170,
   presets: [
     { id: 'p1', name: '查询版本', text: 'AT+VERSION?', hex: false, eol: '\\r\\n', checked: true },

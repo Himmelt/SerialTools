@@ -5,6 +5,10 @@ src-tauri/gen/
 dist/
 ui-react/node_modules/
 ui-react/dist/
+tools/icons/node_modules/
+tools/icons/build/
+tools/icons/candidates/
+tools/icons/preview/
 
 # 日志
 *.log

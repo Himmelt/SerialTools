@@ -80,6 +80,16 @@ struct AppState {
     sessions: Mutex<HashMap<String, SharedSession>>,
     config: Mutex<AppConfig>,
     config_path: Mutex<Option<PathBuf>>,
+    /// 每会话的落盘日志句柄：auto 为随连接自动记录的文件（重开串口时重建），
+    /// record 为「录制」产生的独立文件
+    logs: Mutex<HashMap<String, SessionLog>>,
+}
+
+#[derive(Default)]
+struct SessionLog {
+    auto: Option<std::fs::File>,
+    record: Option<std::fs::File>,
+    record_path: Option<PathBuf>,
 }
 
 fn session_of(state: &AppState, id: &str) -> SharedSession {
@@ -275,7 +285,23 @@ fn close_session(session: &SharedSession) {
 #[derive(Serialize)]
 struct PortItem {
     name: String,
+    /// 可读名称，如 USB-SERIAL CH340
     desc: String,
+    /// 悬停详情：VID/PID、厂商、序列号
+    detail: String,
+}
+
+/// 常见 USB 转串口芯片对照；系统没报产品名时兜底。
+fn usb_chip_name(vid: u16, pid: u16) -> Option<&'static str> {
+    Some(match (vid, pid) {
+        (0x1A86, 0x7523) => "CH340",
+        (0x1A86, 0x5523) => "CH341",
+        (0x1A86, 0x7522) => "CH9102",
+        (0x10C4, 0xEA60) => "CP210x",
+        (0x0403, 0x6001) => "FT232",
+        (0x067B, 0x2303) => "PL2303",
+        _ => return None,
+    })
 }
 
 #[tauri::command]
@@ -284,9 +310,22 @@ fn list_ports() -> Result<Vec<PortItem>, String> {
     Ok(ports
         .into_iter()
         .map(|p| {
+            let mut detail = String::new();
             let desc = match &p.port_type {
                 serialport::SerialPortType::UsbPort(u) => {
-                    format!("USB VID:{:04X} PID:{:04X}", u.vid, u.pid)
+                    detail = format!("USB VID:{:04X} PID:{:04X}", u.vid, u.pid);
+                    if let Some(m) = &u.manufacturer {
+                        detail.push_str(&format!(" · {m}"));
+                    }
+                    if let Some(sn) = &u.serial_number {
+                        detail.push_str(&format!(" · SN {sn}"));
+                    }
+                    // 优先用系统报的产品名（Windows 一般是 USB-SERIAL CH340 这类），
+                    // 其次查常见芯片对照表，最后才笼统标 USB 串口。
+                    u.product
+                        .clone()
+                        .or_else(|| usb_chip_name(u.vid, u.pid).map(str::to_string))
+                        .unwrap_or_else(|| "USB 串口".into())
                 }
                 serialport::SerialPortType::PciPort => "PCI".into(),
                 serialport::SerialPortType::BluetoothPort => "Bluetooth".into(),
@@ -295,6 +334,7 @@ fn list_ports() -> Result<Vec<PortItem>, String> {
             PortItem {
                 name: p.port_name,
                 desc,
+                detail,
             }
         })
         .collect())
@@ -684,6 +724,8 @@ fn drop_session(state: State<AppState>, id: String) {
     if let Some(session) = state.sessions.lock().unwrap().remove(&id) {
         close_session(&session);
     }
+    // 关掉该会话的落盘句柄；auto 文件保留在磁盘上，重新打开会重建
+    state.logs.lock().unwrap().remove(&id);
 }
 
 #[tauri::command]
@@ -808,12 +850,166 @@ fn save_log(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("写入 {} 失败: {}", path, e))
 }
 
+/// 上次导出所选目录：下次导出的重名检查以此为基准（没有则用文档目录）。
+static LAST_SAVE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn documents_dir() -> PathBuf {
+    let base = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&base).join("Documents")
+}
+
+/// 默认文件名在目标目录已存在时自动追加序号（-2、-3…），
+/// 避免时间戳相同的连续导出每次都弹「是否覆盖」。
+fn bump_duplicate_name(dir: &PathBuf, default_name: &str) -> String {
+    if !dir.join(default_name).exists() {
+        return default_name.to_string();
+    }
+    let stem = std::path::Path::new(default_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| default_name.to_string());
+    let ext = std::path::Path::new(default_name)
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned());
+    for n in 2..50 {
+        let candidate = match &ext {
+            Some(e) => format!("{stem}-{n}.{e}"),
+            None => format!("{stem}-{n}"),
+        };
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    default_name.to_string()
+}
+
+// ---------------------------------------------------------------- 日志落盘
+
+/// 每会话的自动记录目录：app_config_dir/logs。
+/// auto-{id}.log 跟随会话实例（重开串口时截断重建）；录制文件按次独立命名。
+fn logs_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("logs");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// 打开串口/网络时调用：截断重建该会话的自动记录文件。返回文件路径。
+#[tauri::command]
+fn log_reset(app: AppHandle, state: State<AppState>, id: String) -> Result<String, String> {
+    let dir = logs_dir(&app)?;
+    let path = dir.join(format!("auto-{id}.log"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let mut logs = state.logs.lock().unwrap();
+    let entry = logs.entry(id).or_default();
+    entry.auto = Some(file);
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 追加一段日志文本（已含时间戳前缀与换行）到 auto 与录制文件。
+#[tauri::command]
+fn log_append(state: State<AppState>, id: String, text: String) -> Result<(), String> {
+    let mut logs = state.logs.lock().unwrap();
+    let entry = logs.entry(id).or_default();
+    use std::io::Write;
+    if let Some(f) = entry.auto.as_mut() {
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    if let Some(f) = entry.record.as_mut() {
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 开始录制：新建一个独立文件，后续追加的内容同时写进去。返回文件路径。
+#[tauri::command]
+fn log_record_start(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    stamp: String,
+) -> Result<String, String> {
+    let dir = logs_dir(&app)?;
+    let safe_stamp = stamp.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', ' '], "-");
+    let path = dir.join(format!("record-{safe_stamp}-{id}.log"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let mut logs = state.logs.lock().unwrap();
+    let entry = logs.entry(id).or_default();
+    entry.record = Some(file);
+    entry.record_path = Some(path.clone());
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 停止录制：关闭文件，返回录制文件路径。
+#[tauri::command]
+fn log_record_stop(state: State<AppState>, id: String) -> Result<Option<String>, String> {
+    let mut logs = state.logs.lock().unwrap();
+    let entry = logs.entry(id).or_default();
+    let _ = entry.record.take();
+    Ok(entry
+        .record_path
+        .take()
+        .map(|p| p.to_string_lossy().into_owned()))
+}
+
+/// 导出 = 把该会话的自动记录文件复制到目标路径（连接期间持续写入，复制的是当前完整内容）。
+#[tauri::command]
+fn log_export_copy(app: AppHandle, state: State<AppState>, id: String, dest: String) -> Result<u64, String> {
+    let has_auto = {
+        let logs = state.logs.lock().unwrap();
+        logs.get(&id).map(|e| e.auto.is_some()).unwrap_or(false)
+    };
+    if !has_auto {
+        return Err("该会话还没有打开过连接，暂无记录可导出".into());
+    }
+    let dir = logs_dir(&app)?;
+    let src = dir.join(format!("auto-{id}.log"));
+    std::fs::copy(&src, &dest).map_err(|e| format!("复制失败：{e}"))
+}
+
+/// 用系统文件关联打开会话的自动记录日志（相当于资源管理器里双击它）。
+#[tauri::command]
+fn log_reveal(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    let has_auto = {
+        let logs = state.logs.lock().unwrap();
+        logs.get(&id).map(|e| e.auto.is_some()).unwrap_or(false)
+    };
+    if !has_auto {
+        return Err("该会话还没有打开过连接，暂无记录".into());
+    }
+    let dir = logs_dir(&app)?;
+    let path = dir.join(format!("auto-{id}.log"));
+    if !path.exists() {
+        return Err("记录文件不存在".into());
+    }
+    #[cfg(windows)]
+    webview2::shell_open(&path.to_string_lossy(), true);
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 /// 弹出“另存为”对话框（系统自带覆盖确认）。用户取消时返回 None。
 #[tauri::command]
 async fn pick_save_path(app: AppHandle, default_name: String) -> Result<Option<String>, String> {
+    let start_dir = LAST_SAVE_DIR.lock().unwrap().clone().unwrap_or_else(documents_dir);
+    let default_name = bump_duplicate_name(&start_dir, &default_name);
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
+            .add_filter("日志文件", &["log"])
             .add_filter("文本文件", &["txt"])
             .add_filter("所有文件", &["*"])
             .set_file_name(default_name)
@@ -823,12 +1019,13 @@ async fn pick_save_path(app: AppHandle, default_name: String) -> Result<Option<S
     .map_err(|e| e.to_string())?;
 
     match picked {
-        Some(p) => Ok(Some(
-            p.into_path()
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .into_owned(),
-        )),
+        Some(p) => {
+            let path = p.into_path().map_err(|e| e.to_string())?;
+            if let Some(parent) = path.parent() {
+                *LAST_SAVE_DIR.lock().unwrap() = Some(parent.to_path_buf());
+            }
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
         None => Ok(None),
     }
 }
@@ -879,6 +1076,24 @@ fn fit_and_center(w: &tauri::WebviewWindow) {
     let x = origin.x + (screen.width.saturating_sub(size.width) / 2) as i32;
     let y = origin.y + (screen.height.saturating_sub(size.height) / 2) as i32;
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+/// 正在连接/监听中的会话数（info 在打开后置位、close 后清空）。
+fn open_session_count(app: &AppHandle) -> usize {
+    let state = app.state::<AppState>();
+    let count = state
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|s| s.lock().unwrap().info.is_some())
+        .count();
+    count
+}
+
+#[tauri::command]
+fn force_exit(app: AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -1013,19 +1228,39 @@ mod webview2 {
         choice == IDYES
     }
 
-    fn open_download_page() {
+    /// 用系统关联程序打开文件 / URL；没有关联时退回记事本（仅对文件有意义）。
+    pub fn shell_open(target: &str, fallback_notepad: bool) {
         let verb = wide("open");
-        let url = wide(&download_url());
-        unsafe {
-            let _ = ShellExecuteW(
+        let file = wide(target);
+        let h = unsafe {
+            ShellExecuteW(
                 std::ptr::null_mut(),
                 verb.as_ptr(),
-                url.as_ptr(),
+                file.as_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
                 SW_SHOWNORMAL,
-            );
+            )
+        };
+        // ShellExecuteW 返回值 > 32 才算成功；没有关联程序时退回 notepad
+        if (h as isize) <= 32 && fallback_notepad {
+            let exe = wide("notepad.exe");
+            let param = wide(target);
+            unsafe {
+                let _ = ShellExecuteW(
+                    std::ptr::null_mut(),
+                    verb.as_ptr(),
+                    exe.as_ptr(),
+                    param.as_ptr(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
         }
+    }
+
+    fn open_download_page() {
+        shell_open(&download_url(), false);
     }
 
     /// 启动前确认运行时可用；缺失时提示并引导下载，返回 false 让调用方退出。
@@ -1062,10 +1297,22 @@ fn main() {
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            // 标题栏 ✕、Alt+F4、任务栏关闭都会走到 CloseRequested；
+            // 有接口还在连接/监听时拦下，交给前端弹确认框。
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let open = open_session_count(window.app_handle());
+                if open > 0 {
+                    api.prevent_close();
+                    let _ = window.emit("close-confirm", open);
+                }
+            }
+        })
         .manage(AppState {
             sessions: Mutex::new(HashMap::new()),
             config: Mutex::new(AppConfig::default()),
             config_path: Mutex::new(None),
+            logs: Mutex::new(HashMap::new()),
         })
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
@@ -1098,9 +1345,16 @@ fn main() {
             pick_save_path,
             encode_text,
             default_log_path,
+            log_reset,
+            log_append,
+            log_record_start,
+            log_record_stop,
+            log_export_copy,
+            log_reveal,
             win_minimize,
             win_toggle_maximize,
-            win_close
+            win_close,
+            force_exit
         ])
         .run(tauri::generate_context!());
 

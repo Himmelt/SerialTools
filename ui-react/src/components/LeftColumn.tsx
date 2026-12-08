@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useStore } from '../store';
-import { DENSITY_KEYS, STYLE_PRESETS, type Density, type NetMode } from '../types';
-import { Select, Stepper, Switch } from './ui';
+import { DENSITY_KEYS, STYLE_PRESETS, type NetMode, type Settings } from '../types';
+import { Select, Stepper, Switch, type Option } from './ui';
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
@@ -18,7 +18,11 @@ export function ConnCard() {
   const net = params.net;
   const isUdp = tab === 'net' && net.mode === 'udp';
 
-  const portOptions = ports.map((p) => ({ value: p.name, label: p.desc ? `${p.name} · ${p.desc}` : p.name }));
+  const portOptions = ports.map((p): Option => ({
+    value: p.name,
+    label: p.desc ? `${p.name} (${p.desc})` : p.name,
+    title: p.detail,
+  }));
   if (serial.port && !portOptions.some((o) => o.value === serial.port)) {
     portOptions.unshift({ value: serial.port, label: serial.port });
   }
@@ -191,7 +195,7 @@ export function ConnCard() {
 }
 
 export function RecvCard() {
-  const { active, patchSession, setPaused } = useStore();
+  const { active, patchSession, setPaused, settings, updateSettings } = useStore();
   if (!active) return null;
   const r = active.recv;
   const set = (patch: Partial<typeof r>) =>
@@ -207,6 +211,8 @@ export function RecvCard() {
         <Switch checked={r.ts} onChange={(v) => set({ ts: v })} label="时间戳" />
         <Switch checked={r.frame} onChange={(v) => set({ frame: v })} label="自动断帧" />
         <Switch checked={r.paused} onChange={(v) => setPaused(active.id, v)} label="暂停显示" />
+        <Switch checked={r.wrap} onChange={(v) => set({ wrap: v })} label="自动换行" />
+        <Switch checked={r.invis} onChange={(v) => set({ invis: v })} label="显示不可见字符" />
       </div>
       <div className="row">
         <span>编码</span>
@@ -217,6 +223,18 @@ export function RecvCard() {
         <Stepper value={r.gapMs} min={1} max={5000} onChange={(n) => set({ gapMs: n })} />
         <span className="unit">ms</span>
       </div>
+      <div className="row">
+        <span>行数上限</span>
+        <Stepper
+          value={settings.logMaxLines}
+          min={500}
+          max={50000}
+          step={100}
+          onChange={(n) => updateSettings({ logMaxLines: n })}
+        />
+        <span className="unit">行</span>
+      </div>
+      <div className="hint">日志超过上限后丢弃最早的行；导出内容同样受它限制。</div>
     </section>
   );
 }
@@ -270,6 +288,7 @@ function SliderRow({
   value,
   min,
   max,
+  step = 1,
   unit = '',
   onChange,
 }: {
@@ -277,6 +296,7 @@ function SliderRow({
   value: number;
   min: number;
   max: number;
+  step?: number;
   unit?: string;
   onChange: (n: number) => void;
 }) {
@@ -288,7 +308,7 @@ function SliderRow({
         className="slider"
         min={min}
         max={max}
-        step={1}
+        step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
       />
@@ -307,7 +327,7 @@ export function ConfigPage() {
   /* 当前参数与哪个预设完全一致；改过任一项就是自定义 */
   const activePreset = STYLE_PRESETS.find((p) => DENSITY_KEYS.every((k) => settings[k] === p.values[k]))?.id;
 
-  const set = (patch: Partial<Density>) => updateSettings(patch);
+  const set = (patch: Partial<Settings>) => updateSettings(patch);
 
   return (
     <section className="card cfg-card">
@@ -418,6 +438,25 @@ export function ConfigPage() {
               </button>
             </div>
             <div className="hint">卡片、日志与弹窗的底色一并跟随。</div>
+            <div className="cfg-inline">
+              <span className="slider-lbl">不可见字符标签</span>
+              <input
+                type="color"
+                className="color-input"
+                value={settings.invisTagFg}
+                title="标签文字颜色"
+                onChange={(e) => set({ invisTagFg: e.target.value })}
+              />
+              <span className="unit">文字</span>
+              <input
+                type="color"
+                className="color-input"
+                value={settings.invisTagBg}
+                title="标签背景颜色"
+                onChange={(e) => set({ invisTagBg: e.target.value })}
+              />
+              <span className="unit">底色</span>
+            </div>
           </section>
 
           <section className="cfg-sec wide">
@@ -429,6 +468,15 @@ export function ConfigPage() {
               <SliderRow label="表单行距" value={settings.rowGap} min={4} max={18} unit="px" onChange={(n) => set({ rowGap: n })} />
               <SliderRow label="日志行圆角" value={settings.logRadius} min={0} max={12} unit="px" onChange={(n) => set({ logRadius: n })} />
               <SliderRow label="日志行内距" value={settings.logPadY} min={0} max={6} unit="px" onChange={(n) => set({ logPadY: n })} />
+              <SliderRow
+                label="日志字号"
+                value={settings.logFontSize}
+                min={10}
+                max={20}
+                step={0.5}
+                unit="px"
+                onChange={(n) => set({ logFontSize: n })}
+              />
             </div>
           </section>
 

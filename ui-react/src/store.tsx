@@ -25,10 +25,10 @@ import {
   type SessionParams,
   type Settings,
   type Tab,
+  type LogLine,
 } from './types';
-import { decodeBytes, eolText, itemKey, parseHex, toHex, uid } from './utils';
+import { decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
 
-const MAX_LINES = 3000;
 const HIST_LIMIT = 20;
 
 interface QueuedChunk {
@@ -67,6 +67,7 @@ export interface Store {
   sendDraft: (sid: string) => Promise<boolean>;
   clearLog: (sid: string) => void;
   setPaused: (sid: string, on: boolean) => void;
+  stopLoops: () => void;
   history: HistoryItem[];
   clearHistory: () => void;
   addPreset: (p: Omit<Preset, 'id'>) => void;
@@ -94,6 +95,42 @@ function defaultParams(): SessionParams {
   };
 }
 
+/* ---------------- 日志落盘（每会话一个自动记录文件 + 可选录制） ---------------- */
+
+interface LogFileState {
+  /** 文件里已写到哪一行（行 id） */
+  id: number;
+  /** 该行已写入的字符数（续写增量用） */
+  written: number;
+  /** 文件最后一行还没写换行符（等续写） */
+  pending: boolean;
+}
+
+/** 把 UI 行数组换算成文件增量：行与行之间用 \r\n 收尾，最后一行保持悬空等续写 */
+function fileDelta(lines: LogLine[], st: LogFileState | null): { delta: string; st: LogFileState } {
+  const prefix = (l: LogLine) => `${fmtTs(l.ts)}\t${l.dir.toUpperCase()}\t`;
+  if (!lines.length) {
+    return { delta: st?.pending ? '\r\n' : '', st: { id: 0, written: 0, pending: false } };
+  }
+  const idx = st ? lines.findIndex((l) => l.id === st.id) : -1;
+  if (idx === -1) {
+    // 首次写入或清屏后重记：先收掉上一条悬空行，再全量写入（最后一行悬空）
+    let delta = st?.pending ? '\r\n' : '';
+    for (let i = 0; i < lines.length - 1; i++) delta += `${prefix(lines[i])}${lines[i].text}\r\n`;
+    const last = lines[lines.length - 1];
+    delta += `${prefix(last)}${last.text}`;
+    return { delta, st: { id: last.id, written: last.text.length, pending: true } };
+  }
+  let delta = '';
+  const prev = lines[idx];
+  if (prev.text.length > st!.written) delta += prev.text.slice(st!.written);
+  for (let i = idx + 1; i < lines.length; i++) {
+    delta += `\r\n${prefix(lines[i])}${lines[i].text}`;
+  }
+  const last = lines[lines.length - 1];
+  return { delta, st: { id: last.id, written: last.text.length, pending: true } };
+}
+
 function makeSession(name: string, tab: Tab, params?: SessionParams, customName?: string): Session {
   /* 旧配置里没有 localHost 等新字段，逐层补默认值，避免受控输入变成 undefined */
   const d = defaultParams();
@@ -112,7 +149,7 @@ function makeSession(name: string, tab: Tab, params?: SessionParams, customName?
     tx: 0,
     lines: [],
     pendingCount: 0,
-    recv: { hex: false, ts: true, frame: true, gapMs: 30, encoding: 'utf-8', paused: false },
+    recv: { hex: false, ts: true, frame: true, gapMs: 30, encoding: 'utf-8', paused: false, wrap: true, invis: false },
     send: { hex: false, eol: '\\r\\n', loopMs: 1000, timer: false },
     draft: '',
   };
@@ -146,7 +183,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const timersRef = useRef<Map<string, { id: number; ms: number }>>(new Map());
   const toastTimer = useRef(0);
   const persistTimer = useRef(0);
+  const fileLogState = useRef<Map<string, LogFileState>>(new Map());
+  const logChain = useRef<Map<string, Promise<unknown>>>(new Map());
   const legacyCommands = useRef<unknown[]>([]);
+
+  const enqueueLogOp = useCallback((sid: string, op: () => Promise<unknown>) => {
+    const prev = logChain.current.get(sid) ?? Promise.resolve();
+    const next = prev.then(op).catch(() => undefined);
+    logChain.current.set(sid, next);
+  }, []);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -162,8 +207,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setSessions((prev) =>
       prev.map((s) => {
         if (s.id !== sid) return s;
+        const cap = settingsRef.current.logMaxLines;
         const lines = [...s.lines, { id, dir, ts: Date.now(), text, hexText }];
-        return { ...s, lines: lines.length > MAX_LINES ? lines.slice(lines.length - MAX_LINES) : lines };
+        return { ...s, lines: lines.length > cap ? lines.slice(lines.length - cap) : lines };
       })
     );
   }, []);
@@ -172,6 +218,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (sid: string, msg: string) => pushLine(sid, 'sys', msg, ''),
     [pushLine]
   );
+
+  /* 每次会话状态提交后，把新增/续写的日志行同步写入落盘文件 */
+  useEffect(() => {
+    for (const s of sessions) {
+      const st = fileLogState.current.get(s.id) ?? null;
+      const { delta, st: next } = fileDelta(s.lines, st);
+      fileLogState.current.set(s.id, next);
+      if (delta) {
+        const text = delta;
+        enqueueLogOp(s.id, () => api.logAppend(s.id, text));
+      }
+    }
+  }, [sessions, enqueueLogOp]);
 
   const flush = useCallback(() => {
     rafRef.current = 0;
@@ -226,7 +285,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           last = { ts: it.ts, dir: 'rx', lineId: id };
           lastLineRef.current.set(s.id, last);
         }
-        if (lines.length > MAX_LINES) lines = lines.slice(lines.length - MAX_LINES);
+        const cap = settingsRef.current.logMaxLines;
+        if (lines.length > cap) lines = lines.slice(lines.length - cap);
         return { ...s, lines, rx: s.rx + bytes };
       })
     );
@@ -335,13 +395,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           info = await api.openNet(id, { ...s.params.net });
         }
         patchSession(id, { status: info.waiting ? 'waiting' : 'connected', label: info.label });
+        /* 重开串口：清空重建该会话的自动记录文件（必须在第一条日志写入前排队） */
+        enqueueLogOp(id, () => api.logReset(id));
         sys(id, `已打开：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`);
       } catch (e) {
         sys(id, `打开失败：${String(e)}`);
         toast(String(e));
       }
     },
-    [patchSession, sys, toast]
+    [enqueueLogOp, patchSession, sys, toast]
   );
 
   const addSession = useCallback(() => {
@@ -362,6 +424,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       lastLineRef.current.delete(id);
       pendingRef.current.delete(id);
+      fileLogState.current.delete(id);
       setSessions((prev) => {
         const next = prev.filter((s) => s.id !== id);
         if (activeIdRef.current === id) setActiveId(next[0]?.id ?? '');
@@ -693,6 +756,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     sendDraft,
     clearLog,
     setPaused,
+    stopLoops: () => stopLoopsOf(activeIdRef.current),
     history,
     clearHistory: () => setHistory([]),
     addPreset: (p) =>

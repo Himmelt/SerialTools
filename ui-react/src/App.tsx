@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ConnCard, ConfigPage, RecvCard, SendCard } from './components/LeftColumn';
 import { LogPanel } from './components/LogPanel';
 import { RightPanel } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { ConfirmDialog } from './components/ui';
+import { api } from './ipc';
 import { StoreProvider, useStore } from './store';
 import { PANE } from './types';
 
@@ -19,9 +21,57 @@ const limit: Record<ResizeKind, number> = {
 };
 
 function Shell() {
-  const { page, settings, updateSettings, toastMsg, ready } = useStore();
+  const { page, settings, updateSettings, toastMsg, ready, active, addSession, clearLog, setPage, stopLoops } =
+    useStore();
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<{ side: number; left: number; right: number } | null>(null);
+  /* 关闭拦截：有接口在连接/监听时，后端拦下关闭请求并通知这里弹确认框 */
+  const [closeAsk, setCloseAsk] = useState<number | null>(null);
+
+  useEffect(() => {
+    const p = api.onCloseConfirm((count) => setCloseAsk(count));
+    return () => {
+      void p.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  /* 全局快捷键（Ctrl+P 在 LogPanel 内处理，Ctrl+Enter 在发送框内处理） */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'n') {
+        e.preventDefault();
+        addSession();
+      } else if (k === 'f') {
+        e.preventDefault();
+        document.querySelector<HTMLInputElement>('.col.mid .toolbar .input')?.focus();
+      } else if (k === 'l') {
+        e.preventDefault();
+        if (active) clearLog(active.id);
+      } else if (k === ',') {
+        e.preventDefault();
+        setPage(page === 'config' ? 'session' : 'config');
+      } else if (k === '\\') {
+        e.preventDefault();
+        updateSettings({ sideCollapsed: !settings.sideCollapsed });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, addSession, clearLog, page, setPage, settings.sideCollapsed, updateSettings]);
+
+  /* Esc：停止当前会话的循环 / 定时发送（输入框内不拦截，那里 Esc 有别的语义） */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const el = document.activeElement;
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return;
+      stopLoops();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [stopLoops]);
 
   const sideW = settings.sideCollapsed ? PANE.sideCollapsed : draft?.side ?? settings.sideW;
   const leftW = draft?.left ?? settings.leftW;
@@ -133,6 +183,21 @@ function Shell() {
       </div>
       {!ready && <div className="toast">正在加载配置…</div>}
       {toastMsg && <div className="toast">{toastMsg}</div>}
+      <ConfirmDialog
+        open={closeAsk !== null}
+        title={closeAsk === 1 ? '有 1 个接口仍在连接中' : `有 ${closeAsk ?? 0} 个接口仍在连接/监听中`}
+        description={
+          '退出会断开所有连接；正在录制的会话会停止，已写入的部分不会丢失。\n\n确定关闭并退出吗？'
+        }
+        confirmText="关闭并退出"
+        cancelText="取消"
+        danger
+        onCancel={() => setCloseAsk(null)}
+        onConfirm={() => {
+          setCloseAsk(null);
+          void api.forceExit();
+        }}
+      />
     </div>
   );
 }

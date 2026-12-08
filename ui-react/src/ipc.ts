@@ -4,7 +4,10 @@ import type { NetParams, Settings } from './types';
 
 export interface PortItem {
   name: string;
+  /** 可读名称，如 USB-SERIAL CH340 */
   desc: string;
+  /** 悬停详情：VID/PID、厂商、序列号 */
+  detail: string;
 }
 
 export interface ConnInfo {
@@ -57,9 +60,17 @@ export const api = {
   pickSavePath: (defaultName: string) => invoke<string | null>('pick_save_path', { defaultName }),
   encodeText: (text: string, enc: string) => invoke<number[]>('encode_text', { text, enc }),
   defaultLogPath: () => invoke<string>('default_log_path'),
+  logReset: (id: string) => invoke<string>('log_reset', { id }),
+  logAppend: (id: string, text: string) => invoke<void>('log_append', { id, text }),
+  logRecordStart: (id: string, stamp: string) => invoke<string>('log_record_start', { id, stamp }),
+  logRecordStop: (id: string) => invoke<string | null>('log_record_stop', { id }),
+  logExportCopy: (id: string, dest: string) => invoke<number>('log_export_copy', { id, dest }),
+  logReveal: (id: string) => invoke<void>('log_reveal', { id }),
   winMinimize: () => invoke<void>('win_minimize'),
   winToggleMaximize: () => invoke<boolean>('win_toggle_maximize'),
   winClose: () => invoke<void>('win_close'),
+  forceExit: () => invoke<void>('force_exit'),
+  onCloseConfirm: (fn: (count: number) => void) => listen<number>('close-confirm', (e) => fn(e.payload)),
 };
 
 export function onRx(fn: (p: RxPayload) => void): Promise<UnlistenFn> {
