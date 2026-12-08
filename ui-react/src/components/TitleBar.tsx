@@ -17,17 +17,14 @@ export function TitleBar() {
         <span className="title">SerialTools</span>
         <span className="sub">串口 / 网络调试</span>
       </div>
-      <div className={`pill ${status === 'connected' ? 'on' : status === 'waiting' ? 'busy' : ''}`}>
+      <div
+        className={`pill ${status === 'connected' ? 'on' : status === 'waiting' ? 'busy' : ''}`}
+        data-tauri-drag-region
+      >
         <i />
         <span>{text}</span>
       </div>
       <div className="spacer" data-tauri-drag-region />
-      <div className="stat">
-        RX <b>{active?.rx ?? 0}</b>
-      </div>
-      <div className="stat">
-        TX <b>{active?.tx ?? 0}</b>
-      </div>
       <button
         type="button"
         className="tb-btn"

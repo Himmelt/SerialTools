@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../store';
-import type { NetMode, StyleId } from '../types';
+import { DENSITY_KEYS, STYLE_PRESETS, type Density, type NetMode } from '../types';
 import { Select, Stepper, Switch } from './ui';
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
@@ -41,15 +41,17 @@ export function ConnCard() {
         <div className="pane">
           <div className="row">
             <span>端口</span>
-            <Select
-              value={serial.port}
-              onChange={(v) => patchParams(active.id, 'serial', { port: v })}
-              options={portOptions}
-              placeholder="未检测到串口"
-            />
-            <button type="button" className="btn sm ghost" onClick={refreshPorts}>
-              刷新
-            </button>
+            <div className="ctl-row">
+              <Select
+                value={serial.port}
+                onChange={(v) => patchParams(active.id, 'serial', { port: v })}
+                options={portOptions}
+                placeholder="未检测到串口"
+              />
+              <button type="button" className="btn sm" onClick={refreshPorts}>
+                刷新
+              </button>
+            </div>
           </div>
           <div className="row">
             <span>波特率</span>
@@ -114,7 +116,7 @@ export function ConnCard() {
             />
           </div>
           <div className="row">
-            <span>主机</span>
+            <span>{net.mode === 'tcp-server' ? '监听地址' : '远端 IP'}</span>
             <input
               className="input"
               value={net.host}
@@ -131,8 +133,18 @@ export function ConnCard() {
               onChange={(n) => patchParams(active.id, 'net', { port: n })}
             />
           </div>
-          {isUdp && (
+
+          {net.mode !== 'tcp-server' && (
             <>
+              <div className="row">
+                <span>本地 IP</span>
+                <input
+                  className="input"
+                  value={net.localHost}
+                  placeholder="留空自动"
+                  onChange={(e) => patchParams(active.id, 'net', { localHost: e.target.value })}
+                />
+              </div>
               <div className="row">
                 <span>本地端口</span>
                 <Stepper
@@ -141,18 +153,27 @@ export function ConnCard() {
                   max={65535}
                   onChange={(n) => patchParams(active.id, 'net', { localPort: n })}
                 />
+                <span className="unit">0 = 自动</span>
               </div>
-              <Switch
-                checked={net.replyToSource}
-                onChange={(v) => patchParams(active.id, 'net', { replyToSource: v })}
-                label="回复最近来源"
-              />
             </>
+          )}
+
+          {isUdp && (
+            <Switch
+              checked={net.replyToSource}
+              onChange={(v) => patchParams(active.id, 'net', { replyToSource: v })}
+              label="回复最近来源"
+            />
           )}
           {net.mode === 'tcp-server' && !net.host.trim() && (
             <div className="hint">未填主机时监听所有网卡（0.0.0.0）</div>
           )}
-          {isUdp && <div className="hint">本地端口填 0 由系统分配，连接后会显示实际端口</div>}
+          {isUdp && (
+            <div className="hint">本地 IP 留空按远端地址族自动选择，本地端口填 0 由系统分配。</div>
+          )}
+          {net.mode === 'tcp-client' && (
+            <div className="hint">本地 IP / 端口用于指定出口地址，留空或 0 表示由系统自动选择。</div>
+          )}
         </div>
       )}
 
@@ -240,105 +261,187 @@ export function SendCard() {
 }
 
 const ACCENTS = ['#2563eb', '#5b4be0', '#0f766e', '#e11d74', '#ea580c', '#334155'];
-const RADII = [0, 6, 10, 14, 18];
-const STYLES: Array<{ id: StyleId; name: string; desc: string }> = [
-  { id: 'v1', name: '极简白', desc: '无描边、阴影分层，日志用文字色区分方向' },
-  { id: 'v2', name: '柔和靛紫', desc: '圆润留白，日志整行淡色底，胶囊按钮' },
-  { id: 'v3', name: '石墨高对比', desc: '细描边、紧凑，方向标签为实底方块' },
-];
+const RADII = [0, 6, 10, 14, 20];
+const RADIUS_MAX = 24;
+
+/** 一行「标签 + 滑块 + 数值」，密度参数共用 */
+function SliderRow({
+  label,
+  value,
+  min,
+  max,
+  unit = '',
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  unit?: string;
+  onChange: (n: number) => void;
+}) {
+  return (
+    <label className="slider-row">
+      <span className="slider-lbl">{label}</span>
+      <input
+        type="range"
+        className="slider"
+        min={min}
+        max={max}
+        step={1}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <span className="unit slider-val">
+        {value}
+        {unit}
+      </span>
+    </label>
+  );
+}
 
 export function ConfigPage() {
   const { settings, updateSettings } = useStore();
   const [colorText, setColorText] = useState(settings.accent);
 
+  /* 当前参数与哪个预设完全一致；改过任一项就是自定义 */
+  const activePreset = STYLE_PRESETS.find((p) => DENSITY_KEYS.every((k) => settings[k] === p.values[k]))?.id;
+
+  const set = (patch: Partial<Density>) => updateSettings(patch);
+
   return (
-    <section className="card grow">
+    <section className="card cfg-card">
       <div className="card-h">
         <h4>配置</h4>
+        <span className="card-sub">改动即时生效，并写入配置文件</span>
       </div>
-      <div className="cfg">
-        <div className="cfg-row">
-          <span>风格</span>
-          <div className="style-cards">
-            {STYLES.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                className={`style-card ${settings.style === st.id ? 'on' : ''}`}
-                onClick={() => updateSettings({ style: st.id })}
-              >
-                <b>{st.name}</b>
-                <span>{st.desc}</span>
-              </button>
-            ))}
-          </div>
-        </div>
 
-        <div className="cfg-row">
-          <span>主题色</span>
-          <div className="swatches">
-            {ACCENTS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={`swatch ${settings.accent.toLowerCase() === c ? 'on' : ''}`}
-                style={{ background: c }}
-                title={c}
-                onClick={() => {
-                  setColorText(c);
-                  updateSettings({ accent: c });
+      <div className="cfg">
+        <div className="cfg-grid">
+          <section className="cfg-sec wide">
+            <h5>风格预设</h5>
+            <div className="style-cards">
+              {STYLE_PRESETS.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  className={`style-card ${activePreset === st.id ? 'on' : ''}`}
+                  onClick={() => updateSettings({ ...st.values })}
+                >
+                  <b>{st.name}</b>
+                  <span>{st.desc}</span>
+                </button>
+              ))}
+            </div>
+            <div className="hint">
+              预设只是把下面这批参数一次写好；手动调整任意一项后会显示为「自定义」。
+              当前：{activePreset ? STYLE_PRESETS.find((p) => p.id === activePreset)?.name : '自定义'}
+            </div>
+          </section>
+
+          <section className="cfg-sec">
+            <h5>主题色</h5>
+            <div className="swatches">
+              {ACCENTS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`swatch ${settings.accent.toLowerCase() === c ? 'on' : ''}`}
+                  style={{ background: c }}
+                  title={c}
+                  onClick={() => {
+                    setColorText(c);
+                    updateSettings({ accent: c });
+                  }}
+                />
+              ))}
+            </div>
+            <div className="cfg-inline">
+              <input
+                type="color"
+                className="color-input"
+                value={settings.accent}
+                onChange={(e) => {
+                  setColorText(e.target.value);
+                  updateSettings({ accent: e.target.value });
                 }}
               />
-            ))}
-          </div>
-          <input
-            type="color"
-            className="color-input"
-            value={settings.accent}
-            onChange={(e) => {
-              setColorText(e.target.value);
-              updateSettings({ accent: e.target.value });
-            }}
-          />
-        </div>
-        <div className="hint">当前主题色 {colorText}</div>
+              <span className="unit">{colorText}</span>
+            </div>
+          </section>
 
-        <div className="cfg-row">
-          <span>圆角</span>
-          <Stepper value={settings.radius} min={0} max={24} onChange={(n) => updateSettings({ radius: n })} />
-          <span className="unit">px</span>
-        </div>
-        <div className="chips">
-          {RADII.map((r) => (
-            <button
-              key={r}
-              type="button"
-              className={`chip ${settings.radius === r ? 'on' : ''}`}
-              onClick={() => updateSettings({ radius: r })}
-            >
-              {r}px
-            </button>
-          ))}
-        </div>
+          <section className="cfg-sec">
+            <h5>圆角</h5>
+            <div className="radius-wrap">
+              <input
+                type="range"
+                className="slider"
+                min={0}
+                max={RADIUS_MAX}
+                step={1}
+                value={settings.radius}
+                aria-label="圆角半径"
+                onChange={(e) => updateSettings({ radius: Number(e.target.value) })}
+              />
+              <span className="unit radius-val">{settings.radius}px</span>
+            </div>
+            <div className="chips">
+              {RADII.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  className={`chip ${settings.radius === r ? 'on' : ''}`}
+                  onClick={() => updateSettings({ radius: r })}
+                >
+                  {r}px
+                </button>
+              ))}
+            </div>
+          </section>
 
-        <div className="cfg-row">
-          <span>外观</span>
-          <div className="seg">
-            <button
-              type="button"
-              className={settings.theme === 'light' ? 'on' : ''}
-              onClick={() => updateSettings({ theme: 'light' })}
-            >
-              浅色
-            </button>
-            <button
-              type="button"
-              className={settings.theme === 'dark' ? 'on' : ''}
-              onClick={() => updateSettings({ theme: 'dark' })}
-            >
-              暗色
-            </button>
-          </div>
+          <section className="cfg-sec">
+            <h5>外观</h5>
+            <div className="seg">
+              <button
+                type="button"
+                className={settings.theme === 'light' ? 'on' : ''}
+                onClick={() => updateSettings({ theme: 'light' })}
+              >
+                浅色
+              </button>
+              <button
+                type="button"
+                className={settings.theme === 'dark' ? 'on' : ''}
+                onClick={() => updateSettings({ theme: 'dark' })}
+              >
+                暗色
+              </button>
+            </div>
+            <div className="hint">卡片、日志与弹窗的底色一并跟随。</div>
+          </section>
+
+          <section className="cfg-sec wide">
+            <h5>间距与密度</h5>
+            <div className="cfg-grid dense">
+              <SliderRow label="控件高度" value={settings.ctlH} min={24} max={40} unit="px" onChange={(n) => set({ ctlH: n })} />
+              <SliderRow label="卡片间距" value={settings.gap} min={4} max={20} unit="px" onChange={(n) => set({ gap: n })} />
+              <SliderRow label="分栏间距" value={settings.paneGap} min={4} max={14} unit="px" onChange={(n) => set({ paneGap: n })} />
+              <SliderRow label="表单行距" value={settings.rowGap} min={4} max={18} unit="px" onChange={(n) => set({ rowGap: n })} />
+              <SliderRow label="日志行圆角" value={settings.logRadius} min={0} max={12} unit="px" onChange={(n) => set({ logRadius: n })} />
+              <SliderRow label="日志行内距" value={settings.logPadY} min={0} max={6} unit="px" onChange={(n) => set({ logPadY: n })} />
+            </div>
+          </section>
+
+          <section className="cfg-sec wide">
+            <h5>细节</h5>
+            <div className="sw-grid">
+              <Switch checked={settings.cardBorder} onChange={(v) => set({ cardBorder: v })} label="卡片描边" />
+              <Switch checked={settings.cardShadow} onChange={(v) => set({ cardShadow: v })} label="卡片阴影" />
+              <Switch checked={settings.logTint} onChange={(v) => set({ logTint: v })} label="日志整行淡色底" />
+              <Switch checked={settings.tagSolid} onChange={(v) => set({ tagSolid: v })} label="方向标签实底" />
+              <Switch checked={settings.pillButtons} onChange={(v) => set({ pillButtons: v })} label="胶囊按钮" />
+            </div>
+          </section>
         </div>
 
         <div className="cfg-actions">
@@ -347,7 +450,7 @@ export function ConfigPage() {
             className="btn sm ghost"
             onClick={() => {
               setColorText('#5b4be0');
-              updateSettings({ style: 'v2', accent: '#5b4be0', radius: 14, theme: 'light' });
+              updateSettings({ ...STYLE_PRESETS[2].values, accent: '#5b4be0', radius: 14, theme: 'light' });
             }}
           >
             恢复默认

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -384,6 +384,10 @@ struct NetConfig {
     mode: String,
     host: String,
     port: u16,
+    /// 本地绑定地址；空表示由系统决定（0.0.0.0 / ::）
+    #[serde(default)]
+    local_host: String,
+    /// 本地端口；0 表示由系统自动分配
     #[serde(default)]
     local_port: u16,
     /// UDP：把数据发回最近一次收到包的来源，而不是配置里的对端
@@ -418,6 +422,50 @@ fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
         .map_err(|e| format!("解析地址失败: {}", e))?
         .next()
         .ok_or_else(|| "无法解析地址".to_string())
+}
+
+/// 本地绑定地址：留空则按远端地址族取 0.0.0.0 / ::，端口 0 表示由系统分配。
+fn local_bind_addr(remote: &SocketAddr, host: &str, port: u16) -> Result<SocketAddr, String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Ok(if remote.is_ipv4() {
+            SocketAddr::from(([0, 0, 0, 0], port))
+        } else {
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))
+        });
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if ip.is_ipv4() != remote.is_ipv4() {
+            return Err(format!("本地地址 {} 与远端地址族不一致", host));
+        }
+        return Ok(SocketAddr::new(ip, port));
+    }
+    (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("解析本地地址 {} 失败: {}", host, e))?
+        .find(|a| a.is_ipv4() == remote.is_ipv4())
+        .ok_or_else(|| format!("本地地址 {} 与远端地址族不一致", host))
+}
+
+/// TCP 连接：指定了本地 IP 或端口时先 bind 再 connect，否则交给系统选源地址。
+fn connect_tcp(remote: SocketAddr, local_host: &str, local_port: u16) -> Result<TcpStream, String> {
+    if local_host.trim().is_empty() && local_port == 0 {
+        return TcpStream::connect_timeout(&remote, Duration::from_secs(5))
+            .map_err(|e| format!("连接 {} 失败: {}", remote, e));
+    }
+
+    let bind = local_bind_addr(&remote, local_host, local_port)?;
+    let sock = socket2::Socket::new(
+        socket2::Domain::for_address(remote),
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+    .map_err(|e| format!("创建套接字失败: {}", e))?;
+    sock.bind(&bind.into())
+        .map_err(|e| format!("绑定本地地址 {} 失败: {}", bind, e))?;
+    sock.connect_timeout(&remote.into(), Duration::from_secs(5))
+        .map_err(|e| format!("连接 {} 失败: {}", remote, e))?;
+    Ok(sock.into())
 }
 
 fn spawn_accept(
@@ -513,8 +561,7 @@ fn open_net_core(
     match cfg.mode.as_str() {
         "tcp-client" => {
             let addr = resolve(&cfg.host, cfg.port)?;
-            let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-                .map_err(|e| format!("连接 {} 失败: {}", addr, e))?;
+            let stream = connect_tcp(addr, &cfg.local_host, cfg.local_port)?;
             let _ = stream.set_nodelay(true);
             let _ = stream.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
             let _ = stream.set_write_timeout(Some(SEND_TIMEOUT));
@@ -568,8 +615,13 @@ fn open_net_core(
         }
         "udp" => {
             let peer = resolve(&cfg.host, cfg.port)?;
-            let sock = UdpSocket::bind(("0.0.0.0", cfg.local_port))
-                .map_err(|e| format!("绑定本地端口 {} 失败: {}", cfg.local_port, e))?;
+            let bind_host = if cfg.local_host.trim().is_empty() {
+                if peer.is_ipv4() { "0.0.0.0" } else { "::" }.to_string()
+            } else {
+                cfg.local_host.trim().to_string()
+            };
+            let sock = UdpSocket::bind((bind_host.as_str(), cfg.local_port))
+                .map_err(|e| format!("绑定本地地址 {}:{} 失败: {}", bind_host, cfg.local_port, e))?;
             sock.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
                 .map_err(|e| e.to_string())?;
             let local = sock.local_addr().ok().map(|a| a.to_string());
@@ -657,10 +709,16 @@ fn send_core(session: &SharedSession, data: Vec<u8>) -> Result<usize, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = match writer.try_lock() {
-            Ok(mut w) => w
-                .write_all(&data)
-                .and_then(|_| w.flush())
-                .map(|_| len),
+            Ok(mut w) => match w.write_all(&data) {
+                Ok(()) => {
+                    // 串口在 Windows 上对 COM 句柄调 FlushFileBuffers 会返回
+                    // ERROR_INVALID_FUNCTION(1)，但数据已经交给驱动了。没有缓冲层，
+                    // flush 只是尽力而为，不能因此把一次成功的发送判成失败。
+                    let _ = w.flush();
+                    Ok(len)
+                }
+                Err(e) => Err(e),
+            },
             Err(_) => Err(std::io::Error::new(
                 ErrorKind::WouldBlock,
                 "上一次发送尚未完成",
@@ -796,6 +854,33 @@ fn main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("main")
 }
 
+/// 窗口比屏幕还大时先收缩，再居中。
+/// 配置里的 `center: true` 只保证位置居中，尺寸超出屏幕时上下会被裁掉。
+fn fit_and_center(w: &tauri::WebviewWindow) {
+    let monitor = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten());
+    let Some(mon) = monitor else { return };
+    let screen = mon.size();
+    let scale = mon.scale_factor();
+    let Ok(mut size) = w.outer_size() else { return };
+
+    /* 留出任务栏和一圈边距，但不低于窗口最小尺寸 */
+    let max_w = screen.width.saturating_sub((80.0 * scale) as u32).max(900);
+    let max_h = screen.height.saturating_sub((120.0 * scale) as u32).max(600);
+    if size.width > max_w || size.height > max_h {
+        size = tauri::PhysicalSize::new(size.width.min(max_w), size.height.min(max_h));
+        let _ = w.set_size(size);
+    }
+
+    let origin = mon.position();
+    let x = origin.x + (screen.width.saturating_sub(size.width) / 2) as i32;
+    let y = origin.y + (screen.height.saturating_sub(size.height) / 2) as i32;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
 #[tauri::command]
 fn win_minimize(app: AppHandle) {
     if let Some(w) = main_window(&app) {
@@ -820,10 +905,162 @@ fn win_close(app: AppHandle) {
     }
 }
 
+// ---------------------------------------------------------------- WebView2 运行时
+
+/// Windows 上没有 WebView2 运行时的话，Tauri 连窗口都创建不出来，而 release 版
+/// 没有控制台，进程会静默退出。这里在启动前先检测，缺了就弹系统对话框引导安装。
+///
+/// 只用了三个 Win32 导出函数，不引入 windows crate（它会给 release 编译增加不少时间）。
+#[cfg(windows)]
+mod webview2 {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+
+    const MB_YESNO: u32 = 0x0000_0004;
+    const MB_ICONWARNING: u32 = 0x0000_0030;
+    const MB_SETFOREGROUND: u32 = 0x0001_0000;
+    const IDYES: i32 = 6;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: Handle, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(buffer: *mut u16, len: i32) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: Handle,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> Handle;
+    }
+
+    /// 微软官方下载页实测可用的语言区域，其余区域回退英文。
+    const LOCALES: &[&str] = &[
+        "ar-sa", "bg-bg", "cs-cz", "da-dk", "de-de", "el-gr", "en-us", "es-es", "et-ee", "fi-fi",
+        "fr-fr", "he-il", "hi-in", "hr-hr", "hu-hu", "id-id", "it-it", "ja-jp", "ko-kr", "lt-lt",
+        "lv-lv", "ms-my", "nb-no", "nl-nl", "pl-pl", "pt-br", "pt-pt", "ro-ro", "ru-ru", "sk-sk",
+        "sl-si", "sr-latn-rs", "sv-se", "th-th", "tr-tr", "uk-ua", "vi-vn", "zh-cn", "zh-tw",
+    ];
+
+    const TITLE_MISSING: &str = "SerialTools · 缺少 WebView2 运行时";
+    const TEXT_MISSING: &str = "SerialTools 需要 Microsoft Edge WebView2 运行时才能启动，但当前系统未检测到它。\n\n\
+是否打开微软官方下载页面？下载并安装 WebView2 运行时后，重新启动本程序即可正常使用。";
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// 系统区域设置（用户默认区域），例如 `zh-CN`。
+    fn system_locale() -> String {
+        let mut buffer = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+        if len > 1 {
+            String::from_utf16_lossy(&buffer[..len as usize - 1])
+        } else {
+            String::new()
+        }
+    }
+
+    /// 把区域设置映射成官方下载页里对应的语言路径。
+    pub fn url_for_locale(locale: &str) -> String {
+        let locale = locale.to_lowercase().replace('_', "-");
+        let resolved = if LOCALES.contains(&locale.as_str()) {
+            locale
+        } else {
+            // 形如 zh-Hans-CN：去掉脚本子标签再匹配一次。
+            let parts: Vec<&str> = locale.split('-').collect();
+            let without_script = if parts.len() == 3 {
+                format!("{}-{}", parts[0], parts[2])
+            } else {
+                String::new()
+            };
+            if LOCALES.contains(&without_script.as_str()) {
+                without_script
+            } else {
+                "en-us".to_string()
+            }
+        };
+        format!("https://developer.microsoft.com/{resolved}/microsoft-edge/webview2/#download-section")
+    }
+
+    fn download_url() -> String {
+        url_for_locale(&system_locale())
+    }
+
+    /// 弹「是 / 否」对话框，返回是否点了「是」。
+    fn prompt(message: &str) -> bool {
+        let text = wide(message);
+        let caption = wide(TITLE_MISSING);
+        let choice = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                caption.as_ptr(),
+                MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
+        };
+        choice == IDYES
+    }
+
+    fn open_download_page() {
+        let verb = wide("open");
+        let url = wide(&download_url());
+        unsafe {
+            let _ = ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    /// 启动前确认运行时可用；缺失时提示并引导下载，返回 false 让调用方退出。
+    pub fn ensure_runtime() -> bool {
+        if tauri::webview_version().is_ok() {
+            return true;
+        }
+        if prompt(TEXT_MISSING) {
+            open_download_page();
+        }
+        false
+    }
+
+    /// 运行时在但窗口仍创建失败时，把错误原文和下载页一起给出来。
+    pub fn report_startup_failure(detail: &str) {
+        let message = format!(
+            "SerialTools 启动失败：\n\n{detail}\n\n\
+如果问题与 WebView2 运行时有关，可安装后重试。下载页：\n{url}\n\n是否打开该页面？",
+            url = download_url()
+        );
+        if prompt(&message) {
+            open_download_page();
+        }
+    }
+}
+
 // ---------------------------------------------------------------- main
 
 fn main() {
-    tauri::Builder::default()
+    #[cfg(windows)]
+    if !webview2::ensure_runtime() {
+        std::process::exit(1);
+    }
+
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             sessions: Mutex::new(HashMap::new()),
@@ -841,6 +1078,10 @@ fn main() {
             let state = app.state::<AppState>();
             *state.config.lock().unwrap() = cfg;
             *state.config_path.lock().unwrap() = Some(path);
+
+            if let Some(w) = app.get_webview_window("main") {
+                fit_and_center(&w);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -861,8 +1102,15 @@ fn main() {
             win_toggle_maximize,
             win_close
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 Tauri 应用失败");
+        .run(tauri::generate_context!());
+
+    if let Err(error) = result {
+        #[cfg(windows)]
+        webview2::report_startup_failure(&error.to_string());
+        #[cfg(not(windows))]
+        eprintln!("启动 Tauri 应用失败：{error}");
+        std::process::exit(1);
+    }
 }
 
 // ---------------------------------------------------------------- 环回自测
@@ -889,6 +1137,7 @@ mod tests {
             mode: mode.into(),
             host: host.into(),
             port,
+            local_host: String::new(),
             local_port: 0,
             reply_to_source: false,
         }
@@ -1067,9 +1316,109 @@ mod tests {
         close_session(&session2);
     }
 
+    /// Windows 的 COM 句柄不支持 FlushFileBuffers（ERROR_INVALID_FUNCTION = 1）。
+    /// 回归：写入成功、仅 flush 失败时，发送必须算成功。
+    struct FlushBroken {
+        written: Vec<u8>,
+    }
+
+    impl Write for FlushBroken {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(1))
+        }
+    }
+
     #[test]
-    fn send_rejected_while_server_waiting() {
+    fn flush_failure_is_not_a_send_failure() {
         let session = new_session();
+        let store = Arc::new(Mutex::new(FlushBroken { written: Vec::new() }));
+        {
+            let mut s = session.lock().unwrap();
+            s.writer = Some(Arc::new(Mutex::new(
+                Box::new(StoreProbe(store.clone())) as Box<dyn Write + Send>
+            )));
+            s.info = Some(ConnInfo {
+                kind: "serial".into(),
+                label: "test".into(),
+                waiting: false,
+                local: None,
+            });
+        }
+
+        assert_eq!(send_core(&session, b"AT\r\n".to_vec()).unwrap(), 4);
+        assert_eq!(
+            store.lock().unwrap().written.as_slice(),
+            b"AT\r\n".as_slice()
+        );
+    }
+
+    /// 把写入落到外部缓冲区，便于断言实际发出的字节
+    struct StoreProbe(Arc<Mutex<FlushBroken>>);
+
+    impl Write for StoreProbe {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.lock().unwrap().flush()
+        }
+    }
+
+    #[test]
+    fn tcp_client_binds_requested_local_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // 先占一个端口再释放，确保它当前空闲
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let local_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let session = new_session();
+        let (notifier, _rx) = test_notifier();
+        let mut cfg = net_cfg("tcp-client", "127.0.0.1", port);
+        cfg.local_host = "127.0.0.1".into();
+        cfg.local_port = local_port;
+        let info = open_net_core(&session, notifier, cfg).unwrap();
+
+        assert!(
+            info.local.as_deref().unwrap_or("").ends_with(&format!(":{}", local_port)),
+            "本地端口应为 {}，实际 {:?}",
+            local_port,
+            info.local
+        );
+        // 对端确实看到了来自该端口的连接
+        let (_, peer) = listener.accept().unwrap();
+        assert_eq!(peer.port(), local_port);
+
+        close_session(&session);
+    }
+
+    #[test]
+    fn local_bind_addr_defaults_by_family() {
+        let v4: SocketAddr = "1.2.3.4:80".parse().unwrap();
+        let v6: SocketAddr = "[::1]:80".parse().unwrap();
+        assert_eq!(
+            local_bind_addr(&v4, "", 0).unwrap(),
+            "0.0.0.0:0".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            local_bind_addr(&v6, "", 0).unwrap(),
+            "[::]:0".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            local_bind_addr(&v4, "127.0.0.1", 5000).unwrap(),
+            "127.0.0.1:5000".parse::<SocketAddr>().unwrap()
+        );
+        // 地址族不一致必须报错，而不是悄悄连上
+        assert!(local_bind_addr(&v4, "::1", 0).is_err());
+    }
+
+    #[test]
+    fn send_rejected_while_server_waiting() {        let session = new_session();
         let (notifier, _rx) = test_notifier();
         open_net_core(&session, notifier, net_cfg("tcp-server", "127.0.0.1", 0)).unwrap();
         let err = send_core(&session, b"x".to_vec()).unwrap_err();
@@ -1117,6 +1466,17 @@ mod tests {
         assert_eq!(&buf, b"pong");
 
         close_session(&b);
+    }
+
+    #[test]
+    fn webview2_download_url_follows_locale() {
+        let u = |l: &str| webview2::url_for_locale(l);
+        assert!(u("zh-CN").contains("/zh-cn/microsoft-edge/webview2/"));
+        assert!(u("zh_CN").contains("/zh-cn/"));          // 下划线写法
+        assert!(u("zh-Hans-CN").contains("/zh-cn/"));     // 三段的脚本子标签
+        assert!(u("en-US").contains("/en-us/"));
+        assert!(u("xx-YY").contains("/en-us/"));          // 未知区域回退英文
+        assert!(u("").ends_with("#download-section"));
     }
 
     #[test]

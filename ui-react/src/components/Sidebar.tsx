@@ -4,6 +4,8 @@ import type { Session, Tab } from '../types';
 import { ConfirmDialog } from './ui';
 
 export function displayName(s: Session): string {
+  const custom = s.customName?.trim();
+  if (custom) return custom;
   if (s.tab === 'serial') return s.params.serial.port || s.name;
   const p = s.params.net;
   if (p.mode === 'udp') return `UDP :${p.port}`;
@@ -22,11 +24,26 @@ export function Sidebar() {
     setActive,
     addSession,
     closeSession,
+    patchSession,
     settings,
     updateSettings,
     toast,
   } = useStore();
   const [pending, setPending] = useState<Session | null>(null);
+  const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
+
+  const startRename = (s: Session) => {
+    if (settings.sideCollapsed) return; // 收起态只显示图标，没有放输入框的地方
+    setEditing({ id: s.id, value: displayName(s) });
+  };
+
+  const commitRename = () => {
+    if (!editing) return;
+    const v = editing.value.trim();
+    /* 清空则回到按端口/模式自动生成的标签 */
+    patchSession(editing.id, { customName: v || undefined });
+    setEditing(null);
+  };
 
   const requestClose = (s: Session) => {
     if (sessions.length <= 1) {
@@ -56,31 +73,60 @@ export function Sidebar() {
       </div>
 
       <div className="sess-list">
-        {sessions.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            className={`sess ${s.id === activeId && page === 'session' ? 'on' : ''} ${
-              s.status === 'connected' ? 'live' : s.status === 'waiting' ? 'wait' : ''
-            }`}
-            title={displayName(s)}
-            onClick={() => setActive(s.id)}
-          >
-            <span className="ico">{ICON[s.tab]}</span>
-            <span className="name">{displayName(s)}</span>
-            <span className="dot" />
-            <span
-              className="x"
-              title="关闭选项卡"
-              onClick={(e) => {
-                e.stopPropagation();
-                requestClose(s);
-              }}
+        {sessions.map((s) => {
+          if (editing?.id === s.id) {
+            return (
+              <div key={s.id} className="sess editing">
+                <span className="ico">{ICON[s.tab]}</span>
+                <input
+                  className="sess-input"
+                  autoFocus
+                  value={editing.value}
+                  maxLength={24}
+                  onChange={(e) => setEditing({ id: s.id, value: e.target.value })}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditing(null);
+                    }
+                  }}
+                />
+              </div>
+            );
+          }
+          return (
+            <button
+              key={s.id}
+              type="button"
+              className={`sess ${s.id === activeId && page === 'session' ? 'on' : ''} ${
+                s.status === 'connected' ? 'live' : s.status === 'waiting' ? 'wait' : ''
+              }`}
+              title={`${displayName(s)}（双击改名）`}
+              onClick={() => setActive(s.id)}
+              onDoubleClick={() => startRename(s)}
             >
-              ×
-            </span>
-          </button>
-        ))}
+              <span className="ico">{ICON[s.tab]}</span>
+              <span className="name">{displayName(s)}</span>
+              <span className="dot" />
+              <span
+                className="x"
+                title="关闭选项卡"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  requestClose(s);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                ×
+              </span>
+            </button>
+          );
+        })}
         <button type="button" className="sess add" title="新建接口会话" onClick={addSession}>
           +
         </button>

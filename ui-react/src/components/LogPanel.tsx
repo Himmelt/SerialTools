@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../ipc';
 import { useStore } from '../store';
-import type { LogLine } from '../types';
+import { PANE, type LogLine } from '../types';
 import { fmtTs } from '../utils';
 
 function body(line: LogLine, hex: boolean): string {
@@ -59,29 +59,41 @@ export function LogPanel() {
     }
   };
 
-  const startDrag = (e: React.MouseEvent) => {
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const logs = logsRef.current;
+    if (!logs) return;
     e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('drag');
+
     const startY = e.clientY;
     const startH = height;
-    const max = Math.max(96, window.innerHeight - 320);
-    const onMove = (ev: MouseEvent) => {
-      const next = Math.round(Math.min(Math.max(startH - (ev.clientY - startY), 96), max));
+    /* 日志区 + 发送框的可分配总高，夹紧后两边都留得住最小高度 */
+    const total = logs.offsetHeight + height;
+    const max = Math.max(PANE.sendMinH, total - PANE.logMinH);
+    let next = startH;
+
+    const onMove = (ev: PointerEvent) => {
+      next = Math.round(Math.min(max, Math.max(PANE.sendMinH, startH - (ev.clientY - startY))));
       setHeight(next);
     };
-    const onUp = (ev: MouseEvent) => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      const next = Math.round(Math.min(Math.max(startH - (ev.clientY - startY), 96), max));
+    const onUp = (ev: PointerEvent) => {
+      handle.releasePointerCapture(ev.pointerId);
+      handle.classList.remove('drag');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
       updateSettings({ sendHeight: next });
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   if (!active) return null;
 
   return (
-    <div className="col">
+    <div className="col mid">
       <div className="toolbar">
         <input
           className="input"
@@ -121,7 +133,7 @@ export function LogPanel() {
       <div
         className="splitter"
         title="上下拖动调节发送框高度；双击恢复默认"
-        onMouseDown={startDrag}
+        onPointerDown={startDrag}
         onDoubleClick={() => updateSettings({ sendHeight: 170 })}
       />
 
@@ -139,8 +151,13 @@ export function LogPanel() {
           }}
         />
         <div className="sendopts">
-          <span>Ctrl+Enter 发送</span>
+          <span className="io-stats" title={`${active.name} 收发字节数`}>
+            RX <b>{active.rx}</b>
+            <i>·</i>
+            TX <b>{active.tx}</b>
+          </span>
           <div className="spacer" />
+          <span>Ctrl+Enter 发送</span>
           <button type="button" className="btn primary" onClick={() => void sendDraft(active.id)}>
             发送
           </button>

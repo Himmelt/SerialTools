@@ -24,16 +24,41 @@ export function Select({
   return (
     <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled}>
       <SelectPrimitive.Trigger className="select-trigger" type="button">
-        <SelectPrimitive.Value className="v" placeholder={placeholder} />
-        <SelectPrimitive.Icon className="chev">▾</SelectPrimitive.Icon>
+        {/* Radix 的 Value 会丢掉 className，所以用外层 span 承担 flex 布局 */}
+        <span className="v">
+          <SelectPrimitive.Value placeholder={placeholder} />
+        </span>
+        <SelectPrimitive.Icon className="chev" asChild>
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+            <path
+              d="M2.75 4.5 6 7.75 9.25 4.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
         <SelectPrimitive.Content className="select-content" position="popper" sideOffset={4}>
           <SelectPrimitive.Viewport>
             {options.map((o) => (
               <SelectPrimitive.Item key={o.value} value={o.value} className="select-item">
-                <SelectPrimitive.ItemIndicator className="tick">✓</SelectPrimitive.ItemIndicator>
                 <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemIndicator className="tick">
+                  <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                    <path
+                      d="M2.5 6.25 5 8.75 9.5 3.75"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </SelectPrimitive.ItemIndicator>
               </SelectPrimitive.Item>
             ))}
           </SelectPrimitive.Viewport>

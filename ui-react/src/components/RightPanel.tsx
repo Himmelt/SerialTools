@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useStore } from '../store';
-import type { HistoryItem, Preset, SendItem } from '../types';
+import { PANE, type HistoryItem, type Preset, type SendItem } from '../types';
 import { fmtTs, itemKey } from '../utils';
 import { ConfirmDialog, Switch } from './ui';
 
@@ -90,6 +90,11 @@ export function RightPanel() {
   const [hex, setHex] = useState(false);
   const [deleting, setDeleting] = useState<Preset | null>(null);
   const [sendingAll, setSendingAll] = useState(false);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
+  const topRef = useRef<HTMLElement | null>(null);
+  const botRef = useRef<HTMLElement | null>(null);
+
+  const ratio = dragRatio ?? settings.presetRatio;
 
   const sid = active?.id ?? '';
   const presets = settings.presets;
@@ -116,6 +121,41 @@ export function RightPanel() {
     } finally {
       setSendingAll(false);
     }
+  };
+
+  /* 预设区 / 历史区之间的横线：按比例分配高度，两边都保留最小高度 */
+  const startPresetDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const top = topRef.current;
+    const bot = botRef.current;
+    if (!top || !bot) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('drag');
+
+    const startY = e.clientY;
+    const topH = top.offsetHeight;
+    const total = topH + bot.offsetHeight;
+    if (total <= 0) return;
+    const minR = Math.min(0.9, PANE.presetMinH / total);
+    const maxR = Math.max(minR, 1 - PANE.presetMinH / total);
+    let next = ratio;
+
+    const onMove = (ev: PointerEvent) => {
+      next = Math.min(maxR, Math.max(minR, (topH + (ev.clientY - startY)) / total));
+      setDragRatio(next);
+    };
+    const onUp = (ev: PointerEvent) => {
+      handle.releasePointerCapture(ev.pointerId);
+      handle.classList.remove('drag');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      updateSettings({ presetRatio: Number(next.toFixed(4)) });
+      setDragRatio(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   return (
@@ -160,7 +200,11 @@ export function RightPanel() {
         </button>
       </div>
 
-      <section className="card rcard" style={{ flex: 1.25 }}>
+      <section
+        className="card rcard"
+        ref={topRef}
+        style={{ flex: ratio, minHeight: PANE.presetMinH }}
+      >
         <div className="rhead">
           <span className="ico">☰</span>
           <h4>发送预设</h4>
@@ -226,7 +270,18 @@ export function RightPanel() {
         </div>
       </section>
 
-      <section className="card rcard" style={{ flex: 1 }}>
+      <div
+        className="splitter"
+        title="上下拖动调节预设 / 历史区域高度；双击恢复默认"
+        onPointerDown={startPresetDrag}
+        onDoubleClick={() => updateSettings({ presetRatio: 0.55 })}
+      />
+
+      <section
+        className="card rcard"
+        ref={botRef}
+        style={{ flex: 1 - ratio, minHeight: PANE.presetMinH }}
+      >
         <div className="rhead">
           <span className="ico">↺</span>
           <h4>历史发送</h4>

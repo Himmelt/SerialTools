@@ -15,6 +15,9 @@ export interface NetParams {
   mode: NetMode;
   host: string;
   port: number;
+  /** 本地绑定 IP，留空表示由系统选择 */
+  localHost: string;
+  /** 本地端口，0 表示由系统自动分配 */
   localPort: number;
   replyToSource: boolean;
 }
@@ -54,6 +57,8 @@ export type ConnStatus = 'idle' | 'waiting' | 'connected';
 export interface Session {
   id: string;
   name: string;
+  /** 双击选项卡改的名字；为空时回退到按端口/模式生成的标签 */
+  customName?: string;
   tab: Tab;
   params: SessionParams;
   status: ConnStatus;
@@ -87,27 +92,155 @@ export interface HistoryItem extends SendItem {
 export type StyleId = 'v1' | 'v2' | 'v3';
 export type ThemeMode = 'light' | 'dark';
 
-export interface Settings {
-  style: StyleId;
+/** 密度与细节：这些才是真正驱动外观的参数，风格预设只是把它们一次写好 */
+export interface Density {
+  /** 控件高度 */
+  ctlH: number;
+  /** 卡片/行间距 */
+  gap: number;
+  /** 分栏间距 */
+  paneGap: number;
+  /** 表单行距 */
+  rowGap: number;
+  /** 日志行圆角 */
+  logRadius: number;
+  /** 日志行纵向内边距 */
+  logPadY: number;
+  /** 卡片描边 */
+  cardBorder: boolean;
+  /** 卡片阴影 */
+  cardShadow: boolean;
+  /** 日志整行淡色底 */
+  logTint: boolean;
+  /** 方向标签实底 */
+  tagSolid: boolean;
+  /** 胶囊按钮 */
+  pillButtons: boolean;
+}
+
+export const DENSITY_KEYS = [
+  'ctlH',
+  'gap',
+  'paneGap',
+  'rowGap',
+  'logRadius',
+  'logPadY',
+  'cardBorder',
+  'cardShadow',
+  'logTint',
+  'tagSolid',
+  'pillButtons',
+] as const;
+
+export interface StylePreset {
+  id: StyleId;
+  name: string;
+  desc: string;
+  values: Density;
+}
+
+export const STYLE_PRESETS: StylePreset[] = [
+  {
+    id: 'v1',
+    name: '极简白',
+    desc: '无描边、靠阴影分层，日志用文字色区分方向',
+    values: {
+      ctlH: 32,
+      gap: 12,
+      paneGap: 8,
+      rowGap: 9,
+      logRadius: 0,
+      logPadY: 2,
+      cardBorder: false,
+      cardShadow: true,
+      logTint: false,
+      tagSolid: false,
+      pillButtons: false,
+    },
+  },
+  {
+    id: 'v2',
+    name: '柔和靛紫',
+    desc: '圆润留白，日志整行淡色底，胶囊按钮',
+    values: {
+      ctlH: 34,
+      gap: 14,
+      paneGap: 8,
+      rowGap: 11,
+      logRadius: 8,
+      logPadY: 3,
+      cardBorder: false,
+      cardShadow: true,
+      logTint: true,
+      tagSolid: false,
+      pillButtons: true,
+    },
+  },
+  {
+    id: 'v3',
+    name: '石墨高对比',
+    desc: '细描边、紧凑，方向标签为实底方块',
+    values: {
+      ctlH: 28,
+      gap: 8,
+      paneGap: 6,
+      rowGap: 7,
+      logRadius: 4,
+      logPadY: 1,
+      cardBorder: true,
+      cardShadow: false,
+      logTint: false,
+      tagSolid: true,
+      pillButtons: false,
+    },
+  },
+];
+
+export interface Settings extends Density {
   accent: string;
   radius: number;
   theme: ThemeMode;
   sideCollapsed: boolean;
   rightCollapsed: boolean;
+  /** 各栏宽度（px），由分界线拖动得到 */
+  sideW: number;
+  leftW: number;
+  rightW: number;
+  /** 右栏「发送预设」占比（0~1），余下给「历史发送」 */
+  presetRatio: number;
   sendHeight: number;
   presets: Preset[];
   /** 重启后恢复的选项卡 */
-  sessions: Array<{ name: string; tab: Tab; params: SessionParams }>;
+  sessions: Array<{ name: string; tab: Tab; params: SessionParams; customName?: string }>;
   activeIndex: number;
 }
 
+/** 分栏尺寸上下限：拖动时统一按这里夹紧，避免某一块被挤没 */
+export const PANE = {
+  sideMin: 140,
+  sideCollapsed: 60,
+  leftMin: 220,
+  midMin: 260,
+  rightMin: 200,
+  rightCollapsed: 44,
+  /** 日志区 / 发送框 / 预设区的最小高度 */
+  logMinH: 140,
+  sendMinH: 110,
+  presetMinH: 140,
+} as const;
+
 export const DEFAULT_SETTINGS: Settings = {
-  style: 'v2',
+  /* 默认即「石墨高对比」预设 */
+  ...STYLE_PRESETS[2].values,
   accent: '#5b4be0',
   radius: 14,
   theme: 'light',
   sideCollapsed: false,
   rightCollapsed: false,
+  sideW: 196,
+  leftW: 304,
+  rightW: 324,
+  presetRatio: 0.55,
   sendHeight: 170,
   presets: [
     { id: 'p1', name: '查询版本', text: 'AT+VERSION?', hex: false, eol: '\\r\\n', checked: true },

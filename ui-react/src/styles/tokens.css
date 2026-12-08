@@ -1,4 +1,5 @@
-/* 设计令牌：主题色 / 圆角 / 外观由配置页写入 html 的内联变量，这里只提供默认值与三套风格差异 */
+/* 设计令牌：主题色 / 圆角 / 密度 / 细节都由配置页写入 html 的内联变量，
+   这里只提供默认值（默认 = 「石墨高对比」预设）与浅色、暗色两套配色 */
 
 :root {
   --font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -13,12 +14,32 @@
   --radius-ctl: 10px;
   --radius-sm: 8px;
 
-  --gap: 12px;
+  /* 密度与细节（默认取石墨高对比） */
+  --ctl-h: 28px;
+  --gap: 8px;
+  --gap-pane: 6px;
+  --row-gap: 7px;
+  --ln-radius: 4px;
+  --ln-pad: 1px 8px;
+  --card-border: 1px solid var(--hairline);
+  --tag-bg: var(--ctl);
+  --tag-color: var(--text);
+  --ln-bg-rx: transparent;
+  --ln-bg-tx: transparent;
+  --btn-pill: 0;
+
+  /* 分栏 */
   --left-w: 304px;
   --right-w: 324px;
   --side-w: 196px;
   --side-w-collapsed: 60px;
   --rail-w: 44px;
+  /* 各栏最小宽度：拖动分界线时夹紧，避免被挤没 */
+  --side-min: 140px;
+  --left-min: 220px;
+  --mid-min: 260px;
+  --right-min: 200px;
+
   --titlebar-h: 40px;
 }
 
@@ -70,44 +91,7 @@ html[data-theme="dark"] {
   --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.5);
 }
 
-/* ---------------- 风格 V1 极简白：无描边、靠阴影分层、日志用文字色 ---------------- */
-html[data-style="v1"] {
-  --gap: 12px;
-  --card-border: 1px solid transparent;
-  --ln-radius: 0px;
-  --ln-pad: 2px 8px;
-  --tag-bg: transparent;
-  --tag-color: var(--dim);
-  --row-tint: transparent;
-  --btn-pill: 0;
-  --ctl-h: 32px;
-}
-
-/* ---------------- 风格 V2 柔和靛紫：圆润、留白多、日志整行淡色底 ---------------- */
-html[data-style="v2"] {
-  --gap: 14px;
-  --card-border: 1px solid transparent;
-  --ln-radius: 8px;
-  --ln-pad: 3px 10px;
-  --tag-bg: transparent;
-  --tag-color: var(--dim);
-  --row-tint: 1;
-  --btn-pill: 1;
-  --ctl-h: 34px;
-}
-
-/* ---------------- 风格 V3 石墨高对比：细描边、紧凑、方向标签为实底方块 ---------------- */
-html[data-style="v3"] {
-  --gap: 8px;
-  --card-border: 1px solid var(--hairline);
+/* 关闭卡片阴影：主题给的是完整阴影值，只能整体置空 */
+html[data-shadow="off"] {
   --shadow-card: none;
-  --ln-radius: 4px;
-  --ln-pad: 1px 6px;
-  --tag-bg: var(--ctl);
-  --tag-color: var(--text);
-  --row-tint: transparent;
-  --btn-pill: 0;
-  --ctl-h: 28px;
-  --left-w: 288px;
-  --right-w: 304px;
 }

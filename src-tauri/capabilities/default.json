@@ -3,5 +3,8 @@
   "identifier": "default",
   "description": "主窗口权限：仅核心默认能力（事件、窗口等）",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging"
+  ]
 }

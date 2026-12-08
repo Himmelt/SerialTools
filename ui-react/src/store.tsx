@@ -83,16 +83,29 @@ const Ctx = createContext<Store | null>(null);
 function defaultParams(): SessionParams {
   return {
     serial: { port: '', baud: '115200', dataBits: '8', parity: 'none', stopBits: '1', flow: 'none' },
-    net: { mode: 'tcp-client', host: '127.0.0.1', port: 502, localPort: 0, replyToSource: false },
+    net: {
+      mode: 'tcp-client',
+      host: '127.0.0.1',
+      port: 502,
+      localHost: '',
+      localPort: 0,
+      replyToSource: false,
+    },
   };
 }
 
-function makeSession(name: string, tab: Tab, params?: SessionParams): Session {
+function makeSession(name: string, tab: Tab, params?: SessionParams, customName?: string): Session {
+  /* 旧配置里没有 localHost 等新字段，逐层补默认值，避免受控输入变成 undefined */
+  const d = defaultParams();
+  const merged: SessionParams = params
+    ? { serial: { ...d.serial, ...params.serial }, net: { ...d.net, ...params.net } }
+    : d;
   return {
     id: uid('s'),
     name,
+    customName,
     tab,
-    params: params ?? defaultParams(),
+    params: merged,
     status: 'idle',
     label: '',
     rx: 0,
@@ -132,6 +145,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const loopsRef = useRef<Map<string, { id: number; sid: string; item: SendItem }>>(new Map());
   const timersRef = useRef<Map<string, { id: number; ms: number }>>(new Map());
   const toastTimer = useRef(0);
+  const persistTimer = useRef(0);
   const legacyCommands = useRef<unknown[]>([]);
 
   const toast = useCallback((msg: string) => {
@@ -490,9 +504,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   /* ---------------- 配置持久化 ---------------- */
 
   const persist = useCallback((next: Settings) => {
-    void api
-      .saveConfig({ commands: legacyCommands.current, settings: next })
-      .catch(() => undefined);
+    /* 拖动滑块会连续触发，攒一下再落盘 */
+    window.clearTimeout(persistTimer.current);
+    persistTimer.current = window.setTimeout(() => {
+      void api
+        .saveConfig({ commands: legacyCommands.current, settings: next })
+        .catch(() => undefined);
+    }, 300);
   }, []);
 
   const updateSettings = useCallback(
@@ -512,6 +530,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const t = window.setTimeout(() => {
       const snap = sessionsRef.current.map((s) => ({
         name: s.name,
+        customName: s.customName,
         tab: s.tab,
         params: s.params,
       }));
@@ -530,19 +549,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const root = document.documentElement;
-    const dark = settings.theme === 'dark';
-    root.setAttribute('data-theme', settings.theme);
-    root.setAttribute('data-style', settings.style);
-    root.style.setProperty('--accent', settings.accent);
-    root.style.setProperty('--accent-hover', dark ? shade(settings.accent, 1.15) : shade(settings.accent, 0.88));
-    root.style.setProperty('--on-accent', onAccent(settings.accent));
-    root.style.setProperty('--ring', rgba(settings.accent, dark ? 0.4 : 0.28));
-    root.style.setProperty('--tint-tx', rgba(settings.accent, dark ? 0.14 : 0.08));
-    const r = settings.radius;
+    const s = settings;
+    const dark = s.theme === 'dark';
+    root.setAttribute('data-theme', s.theme);
+    root.setAttribute('data-shadow', s.cardShadow ? 'on' : 'off');
+
+    root.style.setProperty('--accent', s.accent);
+    root.style.setProperty('--accent-hover', dark ? shade(s.accent, 1.15) : shade(s.accent, 0.88));
+    root.style.setProperty('--on-accent', onAccent(s.accent));
+    root.style.setProperty('--ring', rgba(s.accent, dark ? 0.4 : 0.28));
+    root.style.setProperty('--tint-tx', rgba(s.accent, dark ? 0.14 : 0.08));
+
+    const r = s.radius;
     root.style.setProperty('--radius', `${r}px`);
     root.style.setProperty('--radius-ctl', `${Math.round(r * 0.7)}px`);
     root.style.setProperty('--radius-sm', `${Math.round(r * 0.55)}px`);
-  }, [settings.style, settings.theme, settings.accent, settings.radius]);
+
+    /* 密度与细节：全部来自设置项，风格预设只是写同一批值 */
+    root.style.setProperty('--ctl-h', `${s.ctlH}px`);
+    root.style.setProperty('--gap', `${s.gap}px`);
+    root.style.setProperty('--gap-pane', `${s.paneGap}px`);
+    root.style.setProperty('--row-gap', `${s.rowGap}px`);
+    root.style.setProperty('--ln-radius', `${s.logRadius}px`);
+    root.style.setProperty('--ln-pad', `${s.logPadY}px 8px`);
+    root.style.setProperty('--card-border', s.cardBorder ? '1px solid var(--hairline)' : '1px solid transparent');
+    root.style.setProperty('--tag-bg', s.tagSolid ? 'var(--ctl)' : 'transparent');
+    root.style.setProperty('--tag-color', s.tagSolid ? 'var(--text)' : 'var(--dim)');
+    root.style.setProperty('--ln-bg-rx', s.logTint ? 'var(--tint-rx)' : 'transparent');
+    root.style.setProperty('--ln-bg-tx', s.logTint ? 'var(--tint-tx)' : 'transparent');
+    root.style.setProperty('--btn-pill', s.pillButtons ? '1' : '0');
+  }, [settings]);
 
   /* ---------------- 启动：读配置、恢复选项卡、订阅事件 ---------------- */
 
@@ -574,7 +610,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const merged: Settings = { ...DEFAULT_SETTINGS, ...(cfg.settings ?? {}) };
         setSettings(merged);
 
-        const restored = (merged.sessions ?? []).map((x) => makeSession(x.name, x.tab, x.params));
+        const restored = (merged.sessions ?? []).map((x) =>
+          makeSession(x.name, x.tab, x.params, x.customName)
+        );
         const list = restored.length ? restored : [makeSession('COM1', 'serial')];
         setSessions(list);
         const idx = Math.min(Math.max(merged.activeIndex ?? 0, 0), list.length - 1);
