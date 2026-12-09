@@ -885,14 +885,46 @@ fn bump_duplicate_name(dir: &PathBuf, default_name: &str) -> String {
 
 // ---------------------------------------------------------------- 日志落盘
 
-/// 每会话的自动记录目录：app_config_dir/logs。
-/// auto-{id}.log 跟随会话实例（重开串口时截断重建）；录制文件按次独立命名。
-fn logs_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| e.to_string())?
-        .join("logs");
+/// 应用数据根目录：Windows 下固定用 %APPDATA%\SerialTools，
+/// 避免 Tauri 按 bundle identifier 生成 org.soraworld.serialtools 目录。
+fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        if let Ok(base) = std::env::var("APPDATA") {
+            return Ok(PathBuf::from(base).join("SerialTools"));
+        }
+    }
+    app.path().app_config_dir().map_err(|e| e.to_string())
+}
+
+/// 读取设置里的目录；留空时用 fallback（应用数据目录 logs）。
+fn configured_dir(state: &AppState, key: &str, fallback: PathBuf) -> PathBuf {
+    let value = state
+        .config
+        .lock()
+        .unwrap()
+        .settings
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if value.is_empty() { fallback } else { PathBuf::from(value) }
+}
+
+/// 每会话自动记录日志的目录，可由设置里的 logDir 覆盖。
+/// auto-{id}.log 跟随会话实例（重开串口时截断重建）。
+fn logs_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
+    let fallback = app_data_dir(app)?.join("logs");
+    let dir = configured_dir(state, "logDir", fallback);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// 录制文件目录，可由设置里的 recordDir 覆盖；默认与自动记录日志同目录。
+fn record_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
+    let fallback = app_data_dir(app)?.join("logs");
+    let dir = configured_dir(state, "recordDir", fallback);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -900,7 +932,7 @@ fn logs_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// 打开串口/网络时调用：截断重建该会话的自动记录文件。返回文件路径。
 #[tauri::command]
 fn log_reset(app: AppHandle, state: State<AppState>, id: String) -> Result<String, String> {
-    let dir = logs_dir(&app)?;
+    let dir = logs_dir(&app, &state)?;
     let path = dir.join(format!("auto-{id}.log"));
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -937,7 +969,7 @@ fn log_record_start(
     id: String,
     stamp: String,
 ) -> Result<String, String> {
-    let dir = logs_dir(&app)?;
+    let dir = record_dir(&app, &state)?;
     let safe_stamp = stamp.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', ' '], "-");
     let path = dir.join(format!("record-{safe_stamp}-{id}.log"));
     let file = std::fs::OpenOptions::new()
@@ -974,7 +1006,7 @@ fn log_export_copy(app: AppHandle, state: State<AppState>, id: String, dest: Str
     if !has_auto {
         return Err("该会话还没有打开过连接，暂无记录可导出".into());
     }
-    let dir = logs_dir(&app)?;
+    let dir = logs_dir(&app, &state)?;
     let src = dir.join(format!("auto-{id}.log"));
     std::fs::copy(&src, &dest).map_err(|e| format!("复制失败：{e}"))
 }
@@ -989,7 +1021,7 @@ fn log_reveal(app: AppHandle, state: State<AppState>, id: String) -> Result<(), 
     if !has_auto {
         return Err("该会话还没有打开过连接，暂无记录".into());
     }
-    let dir = logs_dir(&app)?;
+    let dir = logs_dir(&app, &state)?;
     let path = dir.join(format!("auto-{id}.log"));
     if !path.exists() {
         return Err("记录文件不存在".into());
@@ -1024,6 +1056,36 @@ async fn pick_save_path(app: AppHandle, default_name: String) -> Result<Option<S
             if let Some(parent) = path.parent() {
                 *LAST_SAVE_DIR.lock().unwrap() = Some(parent.to_path_buf());
             }
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DefaultDirs {
+    log_dir: String,
+    record_dir: String,
+}
+
+/// 设置页展示用：计算默认日志/录制目录的真实路径。
+#[tauri::command]
+fn default_dirs(app: AppHandle) -> Result<DefaultDirs, String> {
+    let dir = app_data_dir(&app)?.join("logs");
+    let path = dir.to_string_lossy().into_owned();
+    Ok(DefaultDirs { log_dir: path.clone(), record_dir: path })
+}
+
+/// 选择目录（用于日志/录制路径设置），取消返回 None。
+#[tauri::command]
+async fn pick_dir(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?;
+    match picked {
+        Some(p) => {
+            let path = p.into_path().map_err(|e| e.to_string())?;
             Ok(Some(path.to_string_lossy().into_owned()))
         }
         None => Ok(None),
@@ -1315,9 +1377,21 @@ fn main() {
             logs: Mutex::new(HashMap::new()),
         })
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
+            let dir = app_data_dir(app.handle())?;
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("serialtools.json");
+            /* 旧版本配置在 %APPDATA%\com.serialtools.app，首次启动时迁移一次 */
+            if !path.exists() {
+                #[cfg(windows)]
+                if let Ok(base) = std::env::var("APPDATA") {
+                    let old = PathBuf::from(base)
+                        .join("com.serialtools.app")
+                        .join("serialtools.json");
+                    if old.exists() {
+                        let _ = std::fs::copy(&old, &path);
+                    }
+                }
+            }
             let cfg = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<AppConfig>(&s).ok())
@@ -1343,6 +1417,8 @@ fn main() {
             save_config,
             save_log,
             pick_save_path,
+            pick_dir,
+            default_dirs,
             encode_text,
             default_log_path,
             log_reset,

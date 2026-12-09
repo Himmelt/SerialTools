@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api } from '../ipc';
 import { useStore } from '../store';
+import { SHORTCUT_LABELS, type Settings, type ShortcutId } from '../types';
+import { comboParts } from '../utils';
 import { ShortcutsDialog, type ShortcutRow } from './ui';
 
 /** 应用图标标记：字母 S 走数字方波折线（与 src-tauri/icons/icon.svg 同一造型） */
@@ -19,22 +22,93 @@ function LogoMark() {
   );
 }
 
-const SHORTCUT_ROWS: ShortcutRow[] = [
-  { label: '新建接口会话', combos: [['Ctrl', 'N']] },
-  { label: '暂停 / 继续显示', combos: [['Ctrl', 'P']] },
-  { label: '聚焦搜索', combos: [['Ctrl', 'F']] },
-  { label: '清空日志', combos: [['Ctrl', 'L']] },
-  { label: '停止循环 / 定时发送', combos: [['Esc']] },
-  { label: '发送内容', combos: [['Ctrl', 'Enter']] },
-  { label: '打开 / 关闭配置页', combos: [['Ctrl', ',']] },
-  { label: '切换右侧栏', combos: [['Ctrl', '\\']] },
-  { label: '日志字号', combos: [['Ctrl', '滚轮']] },
-  { label: '重命名选项卡', combos: [['双击']] },
-];
+/** 标题栏图标：微软官方 Fluent / Office 365 SVG 原路径 */
+function OfficeIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg className="panel-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+/* panel_left_20_regular */
+const PanelLeftIcon = () => (
+  <OfficeIcon><path d="M15 4a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM8.5 15H15a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H8.5zM5 5a2 2 0 0 0-2 2v6c0 1.1.9 2 2 2h2.5V5z" /></OfficeIcon>
+);
+/* panel_right_20_regular */
+const PanelRightIcon = () => (
+  <OfficeIcon><path d="M18 6a3 3 0 0 0-3-3H5a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3zm-6.5-2v11H5a2 2 0 0 1-2-2V6c0-1.1.9-2 2-2zm1 0H15a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2.5z" /></OfficeIcon>
+);
+/* keyboard_20_regular */
+const KeyboardIcon = () => (
+  <OfficeIcon><path d="M5 12.5c0-.28.22-.5.5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5M11.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m3.75-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M5.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m2.25 1.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0m2.25.75A.75.75 0 1 0 10 9a.75.75 0 0 0 0 1.5m3.76-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M8.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5M2 5.5C2 4.67 2.67 4 3.5 4h13c.83 0 1.5.67 1.5 1.5v8c0 .83-.67 1.5-1.5 1.5h-13A1.5 1.5 0 0 1 2 13.5zM3.5 5a.5.5 0 0 0-.5.5v8c0 .28.22.5.5.5h13a.5.5 0 0 0 .5-.5v-8a.5.5 0 0 0-.5-.5z" /></OfficeIcon>
+);
+/* weather_sunny_20_regular */
+const SunIcon = () => (
+  <OfficeIcon><path d="M10 2c.28 0 .5.22.5.5v1a.5.5 0 0 1-1 0v-1c0-.28.22-.5.5-.5m0 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m0-1a3 3 0 1 1 0-6 3 3 0 0 1 0 6m7.5-2.5a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1zM10 16c.28 0 .5.22.5.5v1a.5.5 0 0 1-1 0v-1c0-.28.22-.5.5-.5m-6.5-5.5a.5.5 0 0 0 0-1H2.46a.5.5 0 0 0 0 1zm.65-6.35c.2-.2.5-.2.7 0l1 1a.5.5 0 1 1-.7.7l-1-1a.5.5 0 0 1 0-.7m.7 11.7a.5.5 0 0 1-.7-.7l1-1a.5.5 0 0 1 .7.7zm11-11.7a.5.5 0 0 0-.7 0l-1 1a.5.5 0 0 0 .7.7l1-1a.5.5 0 0 0 0-.7m-.7 11.7a.5.5 0 0 0 .7-.7l-1-1a.5.5 0 0 0-.7.7z" /></OfficeIcon>
+);
+/* dark_theme_20_regular */
+const MoonIcon = () => (
+  <OfficeIcon><path d="M10 3a7 7 0 1 1 0 14zm0-1a8 8 0 1 0 0 16 8 8 0 0 0 0-16" /></OfficeIcon>
+);
+/* 窗口控制：minimize / maximize / restore / dismiss */
+const MinimizeIcon = () => (
+  <OfficeIcon><path d="M4 10h12" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" /></OfficeIcon>
+);
+const MaximizeIcon = () => (
+  <OfficeIcon><path d="M3 5c0-1.1.9-2 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1z" /></OfficeIcon>
+);
+const RestoreIcon = () => (
+  <OfficeIcon>
+    <rect x="7" y="3" width="10" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth={1.4} />
+    <rect x="3" y="7" width="10" height="10" rx="1" fill="var(--panel)" stroke="currentColor" strokeWidth={1.4} />
+  </OfficeIcon>
+);
+const CloseIcon = () => (
+  <OfficeIcon><path d="m4.09 4.22.06-.07a.5.5 0 0 1 .63-.06l.07.06L10 9.29l5.15-5.14a.5.5 0 0 1 .63-.06l.07.06c.18.17.2.44.06.63l-.06.07L10.71 10l5.14 5.15c.18.17.2.44.06.63l-.06.07a.5.5 0 0 1-.63.06l-.07-.06L10 10.71l-5.15 5.14a.5.5 0 0 1-.63.06l-.07-.06a.5.5 0 0 1-.06-.63l.06-.07L9.29 10 4.15 4.85a.5.5 0 0 1-.06-.63l.06-.07z" /></OfficeIcon>
+);
+
+function shortcutRows(settings: Settings): ShortcutRow[] {
+  return [
+    ...(Object.keys(SHORTCUT_LABELS) as ShortcutId[]).map((id) => ({
+      label: SHORTCUT_LABELS[id],
+      combos: [comboParts(settings.shortcuts[id])],
+    })),
+    { label: '日志字号', combos: [['Ctrl', '滚轮']] },
+    { label: '重命名选项卡', combos: [['双击']] },
+  ];
+}
 
 export function TitleBar() {
   const { settings, updateSettings } = useStore();
   const [scOpen, setScOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+
+  /* 最大化图标跟随窗口状态；双击标题栏最大化时也能同步 */
+  useEffect(() => {
+    const win = getCurrentWindow();
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    const sync = () => {
+      void win.isMaximized().then((v) => { if (alive) setMaximized(v); }).catch(() => undefined);
+    };
+    sync();
+    void win.onResized(sync).then((fn) => {
+      unlisten = fn;
+      if (!alive) fn();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const toggleMaximize = async () => {
+    try {
+      setMaximized(await api.winToggleMaximize());
+    } catch {
+      /* 窗口不可用时保持原状态 */
+    }
+  };
 
   return (
     <div className="titlebar" data-tauri-drag-region>
@@ -46,23 +120,23 @@ export function TitleBar() {
       </div>
       <button
         type="button"
-        className={`tb-btn ${settings.sideCollapsed ? 'on' : ''}`}
+        className={`tb-btn ${!settings.sideCollapsed ? 'on' : ''}`}
         title={settings.sideCollapsed ? '展开左侧栏' : '收起左侧栏'}
         onClick={() => updateSettings({ sideCollapsed: !settings.sideCollapsed })}
       >
-        ◧
+        <PanelLeftIcon />
       </button>
       <div className="spacer" data-tauri-drag-region />
       <button type="button" className="tb-btn" title="快捷键指引" onClick={() => setScOpen(true)}>
-        ⌨
+        <KeyboardIcon />
       </button>
       <button
         type="button"
-        className={`tb-btn ${settings.rightCollapsed ? 'on' : ''}`}
+        className={`tb-btn ${!settings.rightCollapsed ? 'on' : ''}`}
         title={settings.rightCollapsed ? '展开右侧栏（Ctrl+\）' : '收起右侧栏（Ctrl+\）'}
         onClick={() => updateSettings({ rightCollapsed: !settings.rightCollapsed })}
       >
-        ◨
+        <PanelRightIcon />
       </button>
       <button
         type="button"
@@ -70,24 +144,26 @@ export function TitleBar() {
         title="切换浅色 / 暗色"
         onClick={() => updateSettings({ theme: settings.theme === 'light' ? 'dark' : 'light' })}
       >
-        ◐
+        {settings.theme === 'light' ? <SunIcon /> : <MoonIcon />}
       </button>
       <span className="tb-sep" />
-      <button type="button" className="tb-btn winbtn" title="最小化" onClick={() => void api.winMinimize()}>
-        ─
-      </button>
-      <button
-        type="button"
-        className="tb-btn winbtn"
-        title="最大化 / 还原"
-        onClick={() => void api.winToggleMaximize()}
-      >
-        ▢
-      </button>
-      <button type="button" className="tb-btn winbtn close" title="关闭" onClick={() => void api.winClose()}>
-        ✕
-      </button>
-      <ShortcutsDialog open={scOpen} onClose={() => setScOpen(false)} rows={SHORTCUT_ROWS} />
+      <div className="win-controls">
+        <button type="button" className="tb-btn winbtn" title="最小化" onClick={() => void api.winMinimize()}>
+          <MinimizeIcon />
+        </button>
+        <button
+          type="button"
+          className="tb-btn winbtn"
+          title={maximized ? '还原' : '最大化'}
+          onClick={() => void toggleMaximize()}
+        >
+          {maximized ? <RestoreIcon /> : <MaximizeIcon />}
+        </button>
+        <button type="button" className="tb-btn winbtn close" title="关闭" onClick={() => void api.winClose()}>
+          <CloseIcon />
+        </button>
+      </div>
+      <ShortcutsDialog open={scOpen} onClose={() => setScOpen(false)} rows={shortcutRows(settings)} />
     </div>
   );
 }

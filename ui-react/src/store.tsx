@@ -17,6 +17,7 @@ import {
 } from './ipc';
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_SHORTCUTS,
   type HistoryItem,
   type LineDir,
   type Preset,
@@ -684,7 +685,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const cfg = await api.getConfig();
         if (!alive) return;
         legacyCommands.current = cfg.commands ?? [];
-        const merged: Settings = { ...DEFAULT_SETTINGS, ...(cfg.settings ?? {}) };
+        const merged: Settings = {
+          ...DEFAULT_SETTINGS,
+          ...(cfg.settings ?? {}),
+          shortcuts: { ...DEFAULT_SHORTCUTS, ...(cfg.settings?.shortcuts ?? {}) },
+          /* 旧配置只有一份 LF/CR 颜色，首次升级时分别继承 */
+          lfFg: cfg.settings?.lfFg ?? cfg.settings?.invisTagFg ?? DEFAULT_SETTINGS.lfFg,
+          lfBg: cfg.settings?.lfBg ?? cfg.settings?.invisTagBg ?? DEFAULT_SETTINGS.lfBg,
+          crFg: cfg.settings?.crFg ?? cfg.settings?.invisTagFg ?? DEFAULT_SETTINGS.crFg,
+          crBg: cfg.settings?.crBg ?? cfg.settings?.invisTagBg ?? DEFAULT_SETTINGS.crBg,
+        };
         setSettings(merged);
 
         const restored = (merged.sessions ?? []).map((x) =>

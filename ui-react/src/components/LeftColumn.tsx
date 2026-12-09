@@ -1,6 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { api } from '../ipc';
 import { useStore } from '../store';
-import { DENSITY_KEYS, STYLE_PRESETS, type NetMode, type Settings } from '../types';
+import {
+  DEFAULT_SHORTCUTS,
+  DENSITY_KEYS,
+  SHORTCUT_LABELS,
+  STYLE_PRESETS,
+  type NetMode,
+  type Settings,
+  type ShortcutId,
+} from '../types';
+import { comboFromEvent, comboParts } from '../utils';
 import { Select, Stepper, Switch, type Option } from './ui';
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
@@ -195,7 +205,7 @@ export function ConnCard() {
 }
 
 export function RecvCard() {
-  const { active, patchSession, setPaused } = useStore();
+  const { active, patchSession } = useStore();
   if (!active) return null;
   const r = active.recv;
   const set = (patch: Partial<typeof r>) =>
@@ -208,10 +218,7 @@ export function RecvCard() {
       </div>
       <div className="grid2">
         <Switch checked={r.hex} onChange={(v) => set({ hex: v })} label="HEX 显示" />
-        <Switch checked={r.ts} onChange={(v) => set({ ts: v })} label="时间戳" />
         <Switch checked={r.frame} onChange={(v) => set({ frame: v })} label="自动断帧" />
-        <Switch checked={r.paused} onChange={(v) => setPaused(active.id, v)} label="暂停显示" />
-        <Switch checked={r.wrap} onChange={(v) => set({ wrap: v })} label="自动换行" />
       </div>
       <div className="row">
         <span>编码</span>
@@ -309,208 +316,396 @@ function SliderRow({
   );
 }
 
-/** 一个颜色选择项：色块 + 标签 */
-function ColorField({
+/** 单个日志标签的配色：预览 + 前景 / 背景 */
+function TagColorRow({
+  label,
+  fg,
+  bg,
+  onFg,
+  onBg,
+}: {
+  label: string;
+  fg: string;
+  bg: string;
+  onFg: (v: string) => void;
+  onBg: (v: string) => void;
+}) {
+  return (
+    <div className="tag-color-row">
+      <span className="tag-preview" style={{ color: fg, background: bg }}>{label}</span>
+      <label className="color-field" title={`${label}前景色`}>
+        <input type="color" className="color-input" value={fg} onChange={(e) => onFg(e.target.value)} />
+        <span className="slider-lbl">前景色</span>
+      </label>
+      <label className="color-field" title={`${label}背景色`}>
+        <input type="color" className="color-input" value={bg} onChange={(e) => onBg(e.target.value)} />
+        <span className="slider-lbl">背景色</span>
+      </label>
+    </div>
+  );
+}
+
+/** 目录选择行：留空表示使用内置默认目录 */
+function DirField({
   label,
   value,
+  defaultPath,
   onChange,
 }: {
   label: string;
   value: string;
+  defaultPath?: string;
   onChange: (v: string) => void;
 }) {
+  const browse = async () => {
+    try {
+      const picked = await api.pickDir();
+      if (picked) onChange(picked);
+    } catch {
+      /* 取消选择或对话框不可用时保留原值 */
+    }
+  };
   return (
-    <label className="color-field">
-      <input
-        type="color"
-        className="color-input"
-        value={value}
-        title={label}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <span className="slider-lbl">{label}</span>
-    </label>
+    <div className="cfg-row">
+      <div className="cfg-row-main">
+        <b>{label}</b>
+        <span className="hint">{value ? '自定义目录' : '默认目录（自动计算）'}</span>
+      </div>
+      <div className="cfg-inline">
+        <input
+          className="input"
+          readOnly
+          value={value || defaultPath || ''}
+          placeholder="默认目录"
+          title={value || defaultPath || undefined}
+        />
+        <button type="button" className="btn sm" onClick={() => void browse()}>选择</button>
+        {value && (
+          <button type="button" className="btn sm ghost" onClick={() => onChange('')}>重置</button>
+        )}
+      </div>
+    </div>
   );
 }
+
+/** 快捷键卡片：整块可选中，选中后按键即录入 */
+function ShortcutCard({
+  label,
+  combo,
+  selected,
+  onSelect,
+  onClear,
+  onReset,
+}: {
+  label: string;
+  combo: string;
+  selected: boolean;
+  onSelect: () => void;
+  onClear: () => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className={`shortcut-card ${selected ? 'on' : ''}`} onClick={onSelect}>
+      <div className="sc-main">
+        <b>{label}</b>
+        <div className="sc-keys">
+          {selected ? (
+            <span className="hint">按下组合键…</span>
+          ) : combo ? (
+            comboParts(combo).map((k, i) => <span key={i} className="kbd">{k}</span>)
+          ) : (
+            <span className="hint">未设置</span>
+          )}
+        </div>
+      </div>
+      {selected && (
+        <div className="sc-actions" onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="btn sm ghost" onClick={onClear}>删除</button>
+          <button type="button" className="btn sm" onClick={onReset}>重置</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type ConfigTab = 'appearance' | 'storage' | 'log' | 'shortcuts';
+
+const CONFIG_TABS: Array<{ id: ConfigTab; label: string }> = [
+  { id: 'appearance', label: '软件外观' },
+  { id: 'storage', label: '数据与存储' },
+  { id: 'log', label: '日志外观' },
+  { id: 'shortcuts', label: '快捷键' },
+];
 
 export function ConfigPage() {
   const { settings, updateSettings } = useStore();
   const [colorText, setColorText] = useState(settings.accent);
+  const [tab, setTab] = useState<ConfigTab>('appearance');
+  const [selectedShortcut, setSelectedShortcut] = useState<ShortcutId | null>(null);
+  const [defaults, setDefaults] = useState<{ logDir: string; recordDir: string } | null>(null);
+
+  useEffect(() => {
+    void api.defaultDirs().then(setDefaults).catch(() => undefined);
+  }, []);
+
+  /* 选中某个快捷键后，捕获下一次按键并写入配置 */
+  useEffect(() => {
+    if (!selectedShortcut) return;
+    const onKey = (e: KeyboardEvent) => {
+      const next = comboFromEvent(e);
+      if (!next) return;
+      e.preventDefault();
+      e.stopPropagation();
+      updateSettings({ shortcuts: { ...settings.shortcuts, [selectedShortcut]: next } });
+      setSelectedShortcut(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [selectedShortcut, settings.shortcuts, updateSettings]);
 
   /* 当前参数与哪个预设完全一致；改过任一项就是自定义 */
   const activePreset = STYLE_PRESETS.find((p) => DENSITY_KEYS.every((k) => settings[k] === p.values[k]))?.id;
-
   const set = (patch: Partial<Settings>) => updateSettings(patch);
+  const setShortcut = (id: ShortcutId, combo: string) =>
+    updateSettings({ shortcuts: { ...settings.shortcuts, [id]: combo } });
 
   return (
     <section className="card cfg-card">
       <div className="card-h">
-        <h4>配置</h4>
+        <h4>设置</h4>
         <span className="card-sub">改动即时生效，并写入配置文件</span>
       </div>
 
-      <div className="cfg">
-        <div className="cfg-grid">
-          <section className="cfg-sec wide">
-            <h5>风格预设</h5>
-            <div className="style-cards">
-              {STYLE_PRESETS.map((st) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  className={`style-card ${activePreset === st.id ? 'on' : ''}`}
-                  onClick={() => updateSettings({ ...st.values })}
-                >
-                  <b>{st.name}</b>
-                  <span>{st.desc}</span>
-                </button>
-              ))}
-            </div>
-            <div className="hint">
-              预设只是把下面这批参数一次写好；手动调整任意一项后会显示为「自定义」。
-              当前：{activePreset ? STYLE_PRESETS.find((p) => p.id === activePreset)?.name : '自定义'}
-            </div>
-          </section>
+      <div className="cfg-shell">
+        <nav className="cfg-nav">
+          {CONFIG_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={tab === t.id ? 'on' : ''}
+              onClick={() => setTab(t.id)}
+            >
+              <i />
+              {t.label}
+            </button>
+          ))}
+        </nav>
 
-          <section className="cfg-sec">
-            <h5>主题色</h5>
-            <div className="swatches">
-              {ACCENTS.map((c) => (
+        <div className="cfg-content">
+          {tab === 'appearance' && (
+            <div className="cfg">
+              <section className="cfg-sec">
+                <h5>风格预设</h5>
+                <div className="style-cards">
+                  {STYLE_PRESETS.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={`style-card ${activePreset === st.id ? 'on' : ''}`}
+                      onClick={() => updateSettings({ ...st.values })}
+                    >
+                      <b>{st.name}</b>
+                      <span>{st.desc}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="hint">
+                  当前：{activePreset ? STYLE_PRESETS.find((p) => p.id === activePreset)?.name : '自定义'}
+                </div>
+              </section>
+
+              <section className="cfg-sec">
+                <h5>主题</h5>
+                <div className="seg">
+                  <button type="button" className={settings.theme === 'light' ? 'on' : ''} onClick={() => set({ theme: 'light' })}>浅色</button>
+                  <button type="button" className={settings.theme === 'dark' ? 'on' : ''} onClick={() => set({ theme: 'dark' })}>暗色</button>
+                </div>
+              </section>
+
+              <section className="cfg-sec">
+                <h5>主题色</h5>
+                <div className="swatches">
+                  {ACCENTS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`swatch ${settings.accent.toLowerCase() === c ? 'on' : ''}`}
+                      style={{ background: c }}
+                      title={c}
+                      onClick={() => { setColorText(c); set({ accent: c }); }}
+                    />
+                  ))}
+                </div>
+                <div className="cfg-inline">
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={settings.accent}
+                    onChange={(e) => { setColorText(e.target.value); set({ accent: e.target.value }); }}
+                  />
+                  <span className="unit">{colorText}</span>
+                </div>
+              </section>
+
+              <section className="cfg-sec">
+                <h5>圆角</h5>
+                <div className="radius-wrap">
+                  <input type="range" className="slider" min={0} max={RADIUS_MAX} step={1} value={settings.radius}
+                    aria-label="圆角半径" onChange={(e) => set({ radius: Number(e.target.value) })} />
+                  <span className="unit radius-val">{settings.radius}px</span>
+                </div>
+                <div className="chips">
+                  {RADII.map((r) => (
+                    <button key={r} type="button" className={`chip ${settings.radius === r ? 'on' : ''}`} onClick={() => set({ radius: r })}>{r}px</button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="cfg-sec">
+                <h5>间距与密度</h5>
+                <div className="cfg-grid dense">
+                  <SliderRow label="控件高度" value={settings.ctlH} min={24} max={40} unit="px" onChange={(n) => set({ ctlH: n })} />
+                  <SliderRow label="卡片间距" value={settings.gap} min={4} max={20} unit="px" onChange={(n) => set({ gap: n })} />
+                  <SliderRow label="分栏间距" value={settings.paneGap} min={4} max={14} unit="px" onChange={(n) => set({ paneGap: n })} />
+                  <SliderRow label="表单行距" value={settings.rowGap} min={4} max={18} unit="px" onChange={(n) => set({ rowGap: n })} />
+                  <SliderRow label="日志行圆角" value={settings.logRadius} min={0} max={12} unit="px" onChange={(n) => set({ logRadius: n })} />
+                  <SliderRow label="日志行内距" value={settings.logPadY} min={0} max={6} unit="px" onChange={(n) => set({ logPadY: n })} />
+                </div>
+              </section>
+
+              <section className="cfg-sec">
+                <h5>细节</h5>
+                <div className="sw-grid">
+                  <Switch checked={settings.cardBorder} onChange={(v) => set({ cardBorder: v })} label="卡片描边" />
+                  <Switch checked={settings.cardShadow} onChange={(v) => set({ cardShadow: v })} label="卡片阴影" />
+                  <Switch checked={settings.logTint} onChange={(v) => set({ logTint: v })} label="日志整行淡色底" />
+                  <Switch checked={settings.pillButtons} onChange={(v) => set({ pillButtons: v })} label="胶囊按钮" />
+                </div>
+              </section>
+
+              <div className="cfg-actions">
                 <button
-                  key={c}
                   type="button"
-                  className={`swatch ${settings.accent.toLowerCase() === c ? 'on' : ''}`}
-                  style={{ background: c }}
-                  title={c}
+                  className="btn sm ghost"
                   onClick={() => {
-                    setColorText(c);
-                    updateSettings({ accent: c });
+                    setColorText('#5b4be0');
+                    updateSettings({ ...STYLE_PRESETS[2].values, accent: '#5b4be0', radius: 14, theme: 'light' });
                   }}
-                />
-              ))}
-            </div>
-            <div className="cfg-inline">
-              <input
-                type="color"
-                className="color-input"
-                value={settings.accent}
-                onChange={(e) => {
-                  setColorText(e.target.value);
-                  updateSettings({ accent: e.target.value });
-                }}
-              />
-              <span className="unit">{colorText}</span>
-            </div>
-          </section>
-
-          <section className="cfg-sec">
-            <h5>圆角</h5>
-            <div className="radius-wrap">
-              <input
-                type="range"
-                className="slider"
-                min={0}
-                max={RADIUS_MAX}
-                step={1}
-                value={settings.radius}
-                aria-label="圆角半径"
-                onChange={(e) => updateSettings({ radius: Number(e.target.value) })}
-              />
-              <span className="unit radius-val">{settings.radius}px</span>
-            </div>
-            <div className="chips">
-              {RADII.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  className={`chip ${settings.radius === r ? 'on' : ''}`}
-                  onClick={() => updateSettings({ radius: r })}
                 >
-                  {r}px
+                  恢复默认外观
                 </button>
-              ))}
+              </div>
             </div>
-          </section>
+          )}
 
-          <section className="cfg-sec">
-            <h5>外观</h5>
-            <div className="seg">
-              <button
-                type="button"
-                className={settings.theme === 'light' ? 'on' : ''}
-                onClick={() => updateSettings({ theme: 'light' })}
-              >
-                浅色
-              </button>
-              <button
-                type="button"
-                className={settings.theme === 'dark' ? 'on' : ''}
-                onClick={() => updateSettings({ theme: 'dark' })}
-              >
-                暗色
-              </button>
+          {tab === 'storage' && (
+            <div className="cfg">
+              <section className="cfg-sec">
+                <h5>文件路径</h5>
+                <DirField label="自动存盘日志目录" value={settings.logDir} defaultPath={defaults?.logDir} onChange={(v) => set({ logDir: v })} />
+                <DirField label="录制文件目录" value={settings.recordDir} defaultPath={defaults?.recordDir} onChange={(v) => set({ recordDir: v })} />
+                <div className="hint">
+                  留空时使用上面显示的默认路径；设置后只影响新写入的文件，已有日志不会自动迁移。
+                </div>
+              </section>
+              <section className="cfg-sec">
+                <h5>UI 日志缓冲</h5>
+                <SliderRow label="缓冲行数" value={settings.logMaxLines} min={100} max={10000} step={100} onChange={(n) => set({ logMaxLines: n })} />
+                <div className="hint">仅影响界面保留的日志行数；超出后丢弃最早的行，落盘文件不受影响。</div>
+              </section>
             </div>
-            <div className="hint">卡片、日志与弹窗的底色一并跟随。</div>
-          </section>
+          )}
 
-          <section className="cfg-sec wide">
-            <h5>日志标签配色</h5>
-            <div className="sw-grid">
-              <ColorField label="TX 标签" value={settings.tagTxFg} onChange={(v) => set({ tagTxFg: v })} />
-              <ColorField label="RX 标签" value={settings.tagRxFg} onChange={(v) => set({ tagRxFg: v })} />
-              <ColorField label="SYS 标签" value={settings.tagSysFg} onChange={(v) => set({ tagSysFg: v })} />
-              <ColorField label="LF/CR 文字" value={settings.invisTagFg} onChange={(v) => set({ invisTagFg: v })} />
-              <ColorField label="LF/CR 底色" value={settings.invisTagBg} onChange={(v) => set({ invisTagBg: v })} />
+          {tab === 'log' && (
+            <div className="cfg">
+              <section className="cfg-sec">
+                <h5>显示</h5>
+                <SliderRow label="日志字号" value={settings.logFontSize} min={10} max={20} step={0.5} unit="px" onChange={(n) => set({ logFontSize: n })} />
+                <div className="sw-grid">
+                  <Switch checked={settings.invis} onChange={(v) => set({ invis: v })} label="显示不可见字符" />
+                </div>
+              </section>
+              <section className="cfg-sec">
+                <h5>标签配色</h5>
+                <div className="tag-color-grid">
+                  <TagColorRow
+                    label="TX"
+                    fg={settings.tagTxFg}
+                    bg={settings.tagTxBg}
+                    onFg={(v) => set({ tagTxFg: v })}
+                    onBg={(v) => set({ tagTxBg: v })}
+                  />
+                  <TagColorRow
+                    label="RX"
+                    fg={settings.tagRxFg}
+                    bg={settings.tagRxBg}
+                    onFg={(v) => set({ tagRxFg: v })}
+                    onBg={(v) => set({ tagRxBg: v })}
+                  />
+                  <TagColorRow
+                    label="SYS"
+                    fg={settings.tagSysFg}
+                    bg={settings.tagSysBg}
+                    onFg={(v) => set({ tagSysFg: v })}
+                    onBg={(v) => set({ tagSysBg: v })}
+                  />
+                  <TagColorRow
+                    label="LF"
+                    fg={settings.lfFg}
+                    bg={settings.lfBg}
+                    onFg={(v) => set({ lfFg: v })}
+                    onBg={(v) => set({ lfBg: v })}
+                  />
+                  <TagColorRow
+                    label="CR"
+                    fg={settings.crFg}
+                    bg={settings.crBg}
+                    onFg={(v) => set({ crFg: v })}
+                    onBg={(v) => set({ crBg: v })}
+                  />
+                </div>
+                <div className="hint">修改后日志里的标签会即时变化；LF 与 CR 已拆分为独立配色。</div>
+              </section>
             </div>
-            <div className="hint">
-              TX/RX/SYS 控制方向标签文字色；LF/CR/TAB 等不可见字符标签使用「LF/CR 文字」与「LF/CR 底色」。
-            </div>
-          </section>
+          )}
 
-          <section className="cfg-sec wide">
-            <h5>间距与密度</h5>
-            <div className="cfg-grid dense">
-              <SliderRow label="控件高度" value={settings.ctlH} min={24} max={40} unit="px" onChange={(n) => set({ ctlH: n })} />
-              <SliderRow label="卡片间距" value={settings.gap} min={4} max={20} unit="px" onChange={(n) => set({ gap: n })} />
-              <SliderRow label="分栏间距" value={settings.paneGap} min={4} max={14} unit="px" onChange={(n) => set({ paneGap: n })} />
-              <SliderRow label="表单行距" value={settings.rowGap} min={4} max={18} unit="px" onChange={(n) => set({ rowGap: n })} />
-              <SliderRow label="日志行圆角" value={settings.logRadius} min={0} max={12} unit="px" onChange={(n) => set({ logRadius: n })} />
-              <SliderRow label="日志行内距" value={settings.logPadY} min={0} max={6} unit="px" onChange={(n) => set({ logPadY: n })} />
-              <SliderRow
-                label="日志字号"
-                value={settings.logFontSize}
-                min={10}
-                max={20}
-                step={0.5}
-                unit="px"
-                onChange={(n) => set({ logFontSize: n })}
-              />
+          {tab === 'shortcuts' && (
+            <div className="cfg">
+              <section className="cfg-sec">
+                <h5>键盘快捷键</h5>
+                <div className="shortcut-grid">
+                  {(Object.keys(SHORTCUT_LABELS) as ShortcutId[]).map((id) => (
+                    <ShortcutCard
+                      key={id}
+                      label={SHORTCUT_LABELS[id]}
+                      combo={settings.shortcuts[id]}
+                      selected={selectedShortcut === id}
+                      onSelect={() => setSelectedShortcut(id)}
+                      onClear={() => { setShortcut(id, ''); setSelectedShortcut(null); }}
+                      onReset={() => { setShortcut(id, DEFAULT_SHORTCUTS[id]); setSelectedShortcut(null); }}
+                    />
+                  ))}
+                </div>
+                <div className="hint">点击任一快捷键卡片，然后直接按下组合键；选中后可用右侧「删除 / 重置」。</div>
+              </section>
+              <section className="cfg-sec">
+                <h5>鼠标操作（固定）</h5>
+                <div className="shortcut-grid">
+                  <div className="shortcut-card static">
+                    <div className="sc-main"><b>日志字号</b><div className="sc-keys"><span className="kbd">Ctrl</span><span className="kbd">滚轮</span></div></div>
+                  </div>
+                  <div className="shortcut-card static">
+                    <div className="sc-main"><b>重命名选项卡</b><div className="sc-keys"><span className="kbd">双击</span></div></div>
+                  </div>
+                </div>
+              </section>
+              <div className="cfg-actions">
+                <button type="button" className="btn sm ghost" onClick={() => updateSettings({ shortcuts: { ...DEFAULT_SHORTCUTS } })}>
+                  恢复默认快捷键
+                </button>
+              </div>
             </div>
-          </section>
-
-          <section className="cfg-sec wide">
-            <h5>细节</h5>
-            <div className="sw-grid">
-              <Switch checked={settings.cardBorder} onChange={(v) => set({ cardBorder: v })} label="卡片描边" />
-              <Switch checked={settings.cardShadow} onChange={(v) => set({ cardShadow: v })} label="卡片阴影" />
-              <Switch checked={settings.logTint} onChange={(v) => set({ logTint: v })} label="日志整行淡色底" />
-              <Switch checked={settings.tagSolid} onChange={(v) => set({ tagSolid: v })} label="方向标签实底" />
-              <Switch checked={settings.pillButtons} onChange={(v) => set({ pillButtons: v })} label="胶囊按钮" />
-            </div>
-          </section>
-        </div>
-
-        <div className="cfg-actions">
-          <button
-            type="button"
-            className="btn sm ghost"
-            onClick={() => {
-              setColorText('#5b4be0');
-              updateSettings({ ...STYLE_PRESETS[2].values, accent: '#5b4be0', radius: 14, theme: 'light' });
-            }}
-          >
-            恢复默认
-          </button>
+          )}
         </div>
       </div>
     </section>

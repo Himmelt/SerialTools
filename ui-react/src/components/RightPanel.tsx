@@ -162,15 +162,6 @@ export function RightPanel() {
     <aside className="col right">
       <div className="right-top">
         <span className="cap">预设 / 历史</span>
-        <span className="spacer" />
-        <button
-          type="button"
-          className="icon-btn"
-          title="收起右侧栏"
-          onClick={() => updateSettings({ rightCollapsed: true })}
-        >
-          ◨
-        </button>
       </div>
 
       <section

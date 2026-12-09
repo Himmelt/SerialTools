@@ -102,3 +102,50 @@ export function uid(prefix = 'id'): string {
 export function lineDirLabel(dir: LineDir): string {
   return dir.toUpperCase();
 }
+
+/* ---------------- 快捷键 ---------------- */
+
+export function comboParts(combo: string): string[] {
+  return combo.split('+').map((s) => s.trim()).filter(Boolean);
+}
+
+function normalizeKey(s: string): string {
+  const k = s.toLowerCase();
+  const alias: Record<string, string> = { esc: 'escape', escape: 'escape', space: ' ', del: 'delete', ins: 'insert' };
+  return alias[k] ?? k;
+}
+
+/** 同时兼容 DOM 与 React 的键盘事件结构 */
+export interface KeyLike {
+  key: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+/** 判断键盘事件是否命中指定组合，如 Ctrl+N / Esc / Ctrl+\ */
+export function comboMatches(e: KeyLike, combo: string): boolean {
+  const parts = comboParts(combo);
+  const key = normalizeKey(parts.pop() ?? '');
+  const has = (m: string) => parts.some((p) => p.toLowerCase() === m);
+  if (
+    e.ctrlKey !== has('ctrl') ||
+    e.shiftKey !== has('shift') ||
+    e.altKey !== has('alt') ||
+    e.metaKey !== has('meta')
+  ) return false;
+  return normalizeKey(e.key) === key;
+}
+
+/** 从键盘事件生成可保存的组合串；单独按修饰键时返回 null */
+export function comboFromEvent(e: KeyLike): string | null {
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null;
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push('Ctrl');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.metaKey) parts.push('Meta');
+  parts.push(e.key === ' ' ? 'Space' : e.key);
+  return parts.join('+');
+}

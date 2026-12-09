@@ -26,7 +26,6 @@ export function Sidebar() {
     closeSession,
     patchSession,
     settings,
-    updateSettings,
     toast,
   } = useStore();
   const [pending, setPending] = useState<Session | null>(null);
@@ -61,15 +60,6 @@ export function Sidebar() {
     <aside className="side">
       <div className="side-top">
         <span className="cap">接口</span>
-        <span className="spacer" />
-        <button
-          type="button"
-          className="icon-btn"
-          title={settings.sideCollapsed ? '展开侧栏' : '收起侧栏'}
-          onClick={() => updateSettings({ sideCollapsed: !settings.sideCollapsed })}
-        >
-          ◧
-        </button>
       </div>
 
       <div className="sess-list">

@@ -8,6 +8,7 @@ import { ConfirmDialog } from './components/ui';
 import { api } from './ipc';
 import { StoreProvider, useStore } from './store';
 import { PANE } from './types';
+import { comboMatches } from './utils';
 
 type ResizeKind = 'side' | 'left' | 'right';
 
@@ -38,44 +39,44 @@ function Shell() {
   /* 全局快捷键（Ctrl+P 在 LogPanel 内处理，Ctrl+Enter 在发送框内处理） */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.shiftKey) return;
-      const k = e.key.toLowerCase();
-      if (k === 'n') {
+      const sc = settings.shortcuts;
+      if (comboMatches(e, sc.newSession)) {
         e.preventDefault();
         addSession();
-      } else if (k === 'f') {
+      } else if (comboMatches(e, sc.focusSearch)) {
         e.preventDefault();
         document.querySelector<HTMLInputElement>('.col.mid .toolbar .input')?.focus();
-      } else if (k === 'l') {
+      } else if (comboMatches(e, sc.clearLog)) {
         e.preventDefault();
         if (active) clearLog(active.id);
-      } else if (k === ',') {
+      } else if (comboMatches(e, sc.toggleConfig)) {
         e.preventDefault();
         setPage(page === 'config' ? 'session' : 'config');
-      } else if (k === '\\') {
+      } else if (comboMatches(e, sc.toggleRight)) {
         e.preventDefault();
         updateSettings({ rightCollapsed: !settings.rightCollapsed });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, addSession, clearLog, page, setPage, settings.rightCollapsed, updateSettings]);
+  }, [active, addSession, clearLog, page, setPage, settings.rightCollapsed, settings.shortcuts, updateSettings]);
 
   /* Esc：停止当前会话的循环 / 定时发送（输入框内不拦截，那里 Esc 有别的语义） */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (!comboMatches(e, settings.shortcuts.stopLoops)) return;
       const el = document.activeElement;
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return;
       stopLoops();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [stopLoops]);
+  }, [stopLoops, settings.shortcuts]);
 
   const sideW = settings.sideCollapsed ? PANE.sideCollapsed : draft?.side ?? settings.sideW;
   const leftW = draft?.left ?? settings.leftW;
-  const rightW = settings.rightCollapsed ? PANE.rightCollapsed : draft?.right ?? settings.rightW;
+  /* 右栏宽度始终按配置渲染，收起交给 CSS 过渡（不能在 JS 里直接变成 0） */
+  const rightW = draft?.right ?? settings.rightW;
 
   /* 拖动分界线：过程中只改本地状态（逐帧改 CSS 变量），松手才写配置 */
   const startResize = (kind: ResizeKind) => (e: React.PointerEvent<HTMLDivElement>) => {
@@ -132,6 +133,11 @@ function Shell() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
+
+  /* 配置是异步读取的：加载完成前不渲染主界面，避免先按默认值显示再动画切到配置值 */
+  if (!ready) {
+    return <div className="app" />;
+  }
 
   return (
     <div className="app">

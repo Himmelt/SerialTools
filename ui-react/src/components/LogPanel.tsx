@@ -3,7 +3,7 @@ import { api } from '../ipc';
 import { useStore } from '../store';
 import { displayName } from './Sidebar';
 import { PANE, type LogLine } from '../types';
-import { fmtTs } from '../utils';
+import { comboMatches, fmtTs } from '../utils';
 
 function body(line: LogLine, hex: boolean): string {
   if (line.dir === 'sys') return line.text;
@@ -53,6 +53,59 @@ function highlight(text: string, re: RegExp | null): ReactNode {
   out.push(text.slice(last));
   return out;
 }
+
+/** 工具栏图标：微软官方 Fluent / Office 365 SVG 原路径 */
+function OfficeIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+/* filter_20_regular */
+const FilterIcon = () => (
+  <OfficeIcon><path d="M7.5 13h5a.5.5 0 0 1 .09 1H7.5a.5.5 0 0 1-.09-1zh5zm-2-4h9a.5.5 0 0 1 .09 1H5.5a.5.5 0 0 1-.09-1zh9zm-2-4h13a.5.5 0 0 1 .09 1H3.5a.5.5 0 0 1-.09-1zh13z" /></OfficeIcon>
+);
+/* text_wrap_20_regular */
+const WrapIcon = () => (
+  <OfficeIcon><path d="M2 4.5c0-.28.22-.5.5-.5h15a.5.5 0 0 1 0 1h-15a.5.5 0 0 1-.5-.5m0 5c0-.28.22-.5.5-.5H16a3 3 0 1 1 0 6h-4.3l.65.65a.5.5 0 0 1-.7.7l-1.5-1.5a.5.5 0 0 1 0-.7l1.5-1.5a.5.5 0 0 1 .7.7l-.64.65H16a2 2 0 1 0 0-4H2.5a.5.5 0 0 1-.5-.5m0 5c0-.28.22-.5.5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5" /></OfficeIcon>
+);
+/* eye_20_regular */
+const InvisIcon = () => (
+  <OfficeIcon><path d="M3.26 11.6A7 7 0 0 1 10 6c3.2 0 6.06 2.33 6.74 5.6a.5.5 0 0 0 .98-.2A8 8 0 0 0 10 5a8 8 0 0 0-7.72 6.4.5.5 0 0 0 .98.2M10 8a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7m-2.5 3.5a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0" /></OfficeIcon>
+);
+/* clock_20_regular */
+const ClockIcon = () => (
+  <OfficeIcon><path d="M10 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16m0 1a7 7 0 1 0 0 14 7 7 0 0 0 0-14m-.5 2a.5.5 0 0 1 .5.41V10h2.5a.5.5 0 0 1 .09 1H9.5a.5.5 0 0 1-.5-.41V5.5c0-.28.22-.5.5-.5" /></OfficeIcon>
+);
+/* pause_20_regular */
+const PauseIcon = () => (
+  <OfficeIcon><path d="M5 2a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM4 4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zm9-2a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1z" /></OfficeIcon>
+);
+/* play_20_regular */
+const PlayIcon = () => (
+  <OfficeIcon><path d="M17.22 8.69a1.5 1.5 0 0 1 0 2.62l-10 5.5A1.5 1.5 0 0 1 5 15.5v-11A1.5 1.5 0 0 1 7.22 3.2zm-.48 1.75a.5.5 0 0 0 0-.88l-10-5.5A.5.5 0 0 0 6 4.5v11c0 .38.4.62.74.44z" /></OfficeIcon>
+);
+/* broom_20_regular */
+const ClearIcon = () => (
+  <OfficeIcon><path d="M17.91 2.18c.2.2.2.51 0 .7l-5.32 5.33a4.5 4.5 0 0 1-.34 6l-.66.66-2.09 3.48a.5.5 0 0 1-.78.1l-7.07-7.08a.5.5 0 0 1 .1-.78L5.22 8.5l.66-.66a4.5 4.5 0 0 1 5.99-.34l5.32-5.32c.2-.2.51-.2.71 0M6.24 8.9l4.95 4.95.36-.35A3.5 3.5 0 1 0 6.6 8.55zm-.78.63L2.8 11.12l6.16 6.17 1.6-2.66z" /></OfficeIcon>
+);
+/* open_20_regular */
+const ViewIcon = () => (
+  <OfficeIcon><path d="M6 4a2 2 0 0 0-2 2v8c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2v-2.5a.5.5 0 0 1 1 0V14a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h2.5a.5.5 0 0 1 0 1zm5-.5c0-.28.22-.5.5-.5h5c.28 0 .5.22.5.5v5a.5.5 0 0 1-1 0V4.7l-4.15 4.15a.5.5 0 0 1-.7-.7L15.29 4H11.5a.5.5 0 0 1-.5-.5" /></OfficeIcon>
+);
+/* arrow_download_20_regular */
+const ExportIcon = () => (
+  <OfficeIcon><path d="M15.5 17a.5.5 0 0 1 .09 1H4.5a.5.5 0 0 1-.09-1H15.5M10 2a.5.5 0 0 1 .5.41V14.3l3.64-3.65a.5.5 0 0 1 .64-.06l.07.06c.17.17.2.44.06.63l-.06.07-4.5 4.5a.5.5 0 0 1-.25.14L10 16a.5.5 0 0 1-.4-.2l-4.46-4.45a.5.5 0 0 1 .64-.76l.07.06 3.65 3.64V2.5c0-.27.22-.5.5-.5" /></OfficeIcon>
+);
+/* record_20_regular */
+const RecordIcon = () => (
+  <OfficeIcon><path d="M10 14.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16m-7 8a7 7 0 1 1 14 0 7 7 0 0 1-14 0" /></OfficeIcon>
+);
+/* stop_20_filled */
+const StopIcon = () => (
+  <OfficeIcon><path d="M4.5 3C3.67 3 3 3.67 3 4.5v11c0 .83.67 1.5 1.5 1.5h11c.83 0 1.5-.67 1.5-1.5v-11c0-.83-.67-1.5-1.5-1.5z" /></OfficeIcon>
+);
 
 export function LogPanel() {
   const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toast } = useStore();
@@ -115,7 +168,7 @@ export function LogPanel() {
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+      if (comboMatches(e, settings.shortcuts.togglePause)) {
         e.preventDefault();
         togglePause();
       }
@@ -264,125 +317,110 @@ export function LogPanel() {
   return (
     <div className="col mid">
       <div className="toolbar">
-        <div className={`searchbox ${regexBad ? 'bad' : ''}`}>
-          <input
-            className="input"
-            placeholder="搜索当前会话内容…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="search-toggles">
-            <button
-              type="button"
-              className={`sbtn ${caseSensitive ? 'on' : ''}`}
-              title="区分大小写"
-              onClick={() => setCaseSensitive((v) => !v)}
-            >
-              Aa
-            </button>
-            <button
-              type="button"
-              className={`sbtn ${wholeWord ? 'on' : ''}`}
-              title="全字匹配"
-              onClick={() => setWholeWord((v) => !v)}
-            >
-              ab
-            </button>
-            <button
-              type="button"
-              className={`sbtn ${useRegex ? 'on' : ''}`}
-              title={regexBad ? '正则表达式无效，已按普通文本搜索' : '正则表达式'}
-              onClick={() => setUseRegex((v) => !v)}
-            >
-              .*
-            </button>
+        <div className="toolbar-row">
+          <div className={`searchbox ${regexBad ? 'bad' : ''}`}>
+            <input
+              className="input"
+              placeholder="搜索..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <div className="search-toggles">
+              <button
+                type="button"
+                className={`sbtn ${caseSensitive ? 'on' : ''}`}
+                title="区分大小写"
+                onClick={() => setCaseSensitive((v) => !v)}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                className={`sbtn ${wholeWord ? 'on' : ''}`}
+                title="全字匹配"
+                onClick={() => setWholeWord((v) => !v)}
+              >
+                ab
+              </button>
+              <button
+                type="button"
+                className={`sbtn ${useRegex ? 'on' : ''}`}
+                title={regexBad ? '正则表达式无效，已按普通文本搜索' : '正则表达式'}
+                onClick={() => setUseRegex((v) => !v)}
+              >
+                .*
+              </button>
+            </div>
           </div>
+          <button
+            type="button"
+            className={`ibtn ${filterOn ? 'on' : ''}`}
+            title="筛选：开启后只显示匹配的行"
+            disabled={!q}
+            onClick={() => setFilterOn((v) => !v)}
+          >
+            <FilterIcon />
+          </button>
+          <button
+            type="button"
+            className={`ibtn ${active.recv.wrap ? 'on' : ''}`}
+            title="自动换行：关闭时超长行水平滚动"
+            onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, wrap: !s2.recv.wrap } }))}
+          >
+            <WrapIcon />
+          </button>
+          <button
+            type="button"
+            className={`ibtn ${invis ? 'on' : ''}`}
+            title="显示不可见字符（收发共用：CR/LF/TAB 等）"
+            onClick={() => updateSettings({ invis: !invis })}
+          >
+            <InvisIcon />
+          </button>
+          <button
+            type="button"
+            className={`ibtn ${active.recv.ts ? 'on' : ''}`}
+            title="显示时间戳"
+            onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, ts: !s2.recv.ts } }))}
+          >
+            <ClockIcon />
+          </button>
+          {active.recv.paused && active.pendingCount > 0 && (
+            <span className="pause-info">已暂停 · {active.pendingCount} 条待显示</span>
+          )}
         </div>
-        <button
-          type="button"
-          className={`btn sm ${filterOn ? 'primary' : 'ghost'}`}
-          title="筛选：开启后只显示匹配的行"
-          disabled={!q}
-          onClick={() => setFilterOn((v) => !v)}
-        >
-          筛选
-        </button>
-
-        {active.recv.paused && active.pendingCount > 0 && (
-          <span className="pause-info">已暂停 · {active.pendingCount} 条待显示</span>
-        )}
-        <div className="spacer" />
-        <button
-          type="button"
-          className={`btn sm ${active.recv.paused ? 'primary' : 'ghost'}`}
-          title="暂停 / 继续显示（Ctrl+P）；数据仍会接收，恢复后补齐"
-          onClick={togglePause}
-        >
-          {active.recv.paused ? '继续' : '暂停'}
-        </button>
-        <button
-          type="button"
-          className={`ibtn ${active.recv.paused ? 'on' : ''}`}
-          title="清空日志（Ctrl+L）"
-          onClick={() => clearLog(active.id)}
-        >
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
-            <path d="M4 6h9M4 11h5M4 16h6" />
-            <path d="M13.5 12.5l6 6M19.5 12.5l-6 6" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          className={`ibtn ${active.recv.wrap ? 'on' : ''}`}
-          title="自动换行：关闭时超长行水平滚动"
-          onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, wrap: !s2.recv.wrap } }))}
-        >
-          <span className="wrap-glyph">
-            <span className="wrap-ab">ab</span>
-            <svg viewBox="0 0 12 11" width="11" height="10" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.5 1v4.5a2 2 0 0 0 2 2h5" />
-              <path d="M7.5 5.5l2.2 2-2.2 2" />
-            </svg>
-          </span>
-        </button>
-        <button
-          type="button"
-          className={`ibtn ${invis ? 'on' : ''}`}
-          title="显示不可见字符（收发共用：CR/LF/TAB 等）"
-          onClick={() => updateSettings({ invis: !invis })}
-        >
-          <span className="invis-glyph">¶</span>
-        </button>
-        <button
-          type="button"
-          className={`ibtn ${active.recv.ts ? 'on' : ''}`}
-          title="显示时间戳"
-          onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, ts: !s2.recv.ts } }))}
-        >
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3.5 2" />
-          </svg>
-        </button>
-        <button type="button" className="btn ghost sm" onClick={() => void exportLog()}>
-          导出
-        </button>
-        <button
-          type="button"
-          className="btn ghost sm"
-          title="用系统关联程序打开自动记录的日志文件"
-          onClick={() => void revealLog()}
-        >
-          查看
-        </button>
-        <button
-          type="button"
-          className={`btn sm ${active.recPath ? 'primary' : 'ghost'}`}
-          title={active.recPath ? `停止录制（${active.recPath}）` : '开始录制到独立文件'}
-          onClick={() => void toggleRecord()}
-        >
-          {active.recPath ? '停止录制' : '录制'}
-        </button>
+        <div className="toolbar-row actions">
+          <button
+            type="button"
+            className={`ibtn ${active.recv.paused ? 'on' : ''}`}
+            title="暂停 / 继续显示（Ctrl+P）；数据仍会接收，恢复后补齐"
+            onClick={togglePause}
+          >
+            {active.recv.paused ? <PlayIcon /> : <PauseIcon />}
+          </button>
+          <button
+            type="button"
+            className="ibtn"
+            title="用系统关联程序打开自动记录的日志文件"
+            onClick={() => void revealLog()}
+          >
+            <ViewIcon />
+          </button>
+          <button type="button" className="ibtn" title="导出日志到文件" onClick={() => void exportLog()}>
+            <ExportIcon />
+          </button>
+          <button
+            type="button"
+            className={`ibtn ${active.recPath ? 'on' : ''}`}
+            title={active.recPath ? `停止录制（${active.recPath}）` : '开始录制到独立文件'}
+            onClick={() => void toggleRecord()}
+          >
+            {active.recPath ? <StopIcon /> : <RecordIcon />}
+          </button>
+          <button type="button" className="ibtn" title="清空日志（Ctrl+L）" onClick={() => clearLog(active.id)}>
+            <ClearIcon />
+          </button>
+        </div>
       </div>
 
       <div
@@ -404,7 +442,18 @@ export function LogPanel() {
         {visible.map(({ line: l }) => (
           <div key={l.id} className={`ln ${l.dir}`}>
             <span className="ts">{active.recv.ts ? fmtTs(l.ts) : ''}</span>
-            <span className="tag">{l.dir.toUpperCase()}</span>
+            <span
+              className="tag"
+              style={
+                l.dir === 'tx'
+                  ? { color: settings.tagTxFg, background: settings.tagTxBg }
+                  : l.dir === 'rx'
+                    ? { color: settings.tagRxFg, background: settings.tagRxBg }
+                    : { color: settings.tagSysFg, background: settings.tagSysBg }
+              }
+            >
+              {l.dir.toUpperCase()}
+            </span>
             <span className="txt">
               {invis
                 ? [...invisParts(body(l, active.recv.hex)), ...invisParts(l.eol ?? '')].map((seg, i) =>
@@ -412,7 +461,20 @@ export function LogPanel() {
                       <span
                         key={i}
                         className="invis-tag"
-                        style={{ color: settings.invisTagFg, background: settings.invisTagBg }}
+                        style={{
+                          color:
+                            seg.text === 'LF'
+                              ? settings.lfFg
+                              : seg.text === 'CR'
+                                ? settings.crFg
+                                : settings.invisTagFg,
+                          background:
+                            seg.text === 'LF'
+                              ? settings.lfBg
+                              : seg.text === 'CR'
+                                ? settings.crBg
+                                : settings.invisTagBg,
+                        }}
                       >
                         {seg.text}
                       </span>
@@ -453,7 +515,7 @@ export function LogPanel() {
           placeholder="输入要发送的内容；HEX 发送时用空格分隔，如 AA 55 01 02"
           onChange={(e) => patchSession(active.id, { draft: e.target.value })}
           onKeyDown={(e) => {
-            if (e.ctrlKey && e.key === 'Enter') {
+            if (comboMatches(e, settings.shortcuts.send)) {
               e.preventDefault();
               void sendDraft(active.id);
             }

@@ -98,6 +98,38 @@ export interface HistoryItem extends SendItem {
 export type StyleId = 'v1' | 'v2' | 'v3';
 export type ThemeMode = 'light' | 'dark';
 
+/** 可自定义的快捷键动作（鼠标类操作不在此列） */
+export type ShortcutId =
+  | 'newSession'
+  | 'togglePause'
+  | 'focusSearch'
+  | 'clearLog'
+  | 'stopLoops'
+  | 'send'
+  | 'toggleConfig'
+  | 'toggleRight';
+export type Shortcuts = Record<ShortcutId, string>;
+export const DEFAULT_SHORTCUTS: Shortcuts = {
+  newSession: 'Ctrl+N',
+  togglePause: 'Ctrl+P',
+  focusSearch: 'Ctrl+F',
+  clearLog: 'Ctrl+L',
+  stopLoops: 'Esc',
+  send: 'Ctrl+Enter',
+  toggleConfig: 'Ctrl+,',
+  toggleRight: 'Ctrl+\\',
+};
+export const SHORTCUT_LABELS: Record<ShortcutId, string> = {
+  newSession: '新建接口会话',
+  togglePause: '暂停 / 继续显示',
+  focusSearch: '聚焦搜索',
+  clearLog: '清空日志',
+  stopLoops: '停止循环 / 定时发送',
+  send: '发送内容',
+  toggleConfig: '打开 / 关闭配置页',
+  toggleRight: '切换右侧栏',
+};
+
 /** 密度与细节：这些才是真正驱动外观的参数，风格预设只是把它们一次写好 */
 export interface Density {
   /** 控件高度 */
@@ -214,17 +246,31 @@ export interface Settings extends Density {
   rightW: number;
   /** 右栏「发送预设」占比（0~1），余下给「历史发送」 */
   presetRatio: number;
+  /** 自动记录日志目录；留空表示应用数据目录下的 logs */
+  logDir: string;
+  /** 录制文件目录；留空表示与自动记录日志同目录 */
+  recordDir: string;
+  /** 可自定义快捷键 */
+  shortcuts: Shortcuts;
   /** 日志缓冲行数上限，超出丢弃最早的行 */
   logMaxLines: number;
   /** 日志区字号（px） */
   logFontSize: number;
   /** 收发共用：用 CR/LF 等标签显示不可见字符 */
   invis: boolean;
-  /** 方向标签 TX / RX / SYS 的文字色 */
+  /** 方向标签 TX / RX / SYS 的前景 / 背景色 */
   tagTxFg: string;
+  tagTxBg: string;
   tagRxFg: string;
+  tagRxBg: string;
   tagSysFg: string;
-  /** 不可见字符标签（LF/CR/TAB…）的文字色 / 背景色 */
+  tagSysBg: string;
+  /** LF / CR 标签独立配色 */
+  lfFg: string;
+  lfBg: string;
+  crFg: string;
+  crBg: string;
+  /** 其他不可见字符标签（TAB/NUL…）的文字色 / 背景色 */
   invisTagFg: string;
   invisTagBg: string;
   sendHeight: number;
@@ -260,12 +306,22 @@ export const DEFAULT_SETTINGS: Settings = {
   leftW: 304,
   rightW: 324,
   presetRatio: 0.55,
+  logDir: '',
+  recordDir: '',
+  shortcuts: { ...DEFAULT_SHORTCUTS },
   logMaxLines: 3000,
   logFontSize: 12.5,
   invis: false,
   tagTxFg: '#5b4be0',
+  tagTxBg: '#eef0ff',
   tagRxFg: '#0f766e',
+  tagRxBg: '#e6f5f3',
   tagSysFg: '#6b7385',
+  tagSysBg: '#eef0f3',
+  lfFg: '#f59e0b',
+  lfBg: '#3b2f14',
+  crFg: '#f59e0b',
+  crBg: '#3b2f14',
   invisTagFg: '#f59e0b',
   invisTagBg: '#3b2f14',
   sendHeight: 170,
