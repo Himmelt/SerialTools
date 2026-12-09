@@ -29,15 +29,19 @@ import {
   type LogLine,
 } from './types';
 import { decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
+import { feedFrame, forceFlush, frameConfigSignature, newFramerState } from './framing';
+import type { FrameConfig } from './types';
 
 const HIST_LIMIT = 20;
 
 interface QueuedChunk {
   id: string;
   ts: number;
+  /** 原始字节，分帧器需要按字节边界匹配标记 */
+  data: Uint8Array;
   bytes: number;
-  text: string;
-  hexText: string;
+  /** 已经由定时器/关闭动作切出的帧，flush 时直接成行 */
+  framed?: boolean;
 }
 
 interface LastLine {
@@ -154,7 +158,17 @@ function makeSession(name: string, tab: Tab, params?: SessionParams, customName?
     tx: 0,
     lines: [],
     pendingCount: 0,
-    recv: { hex: false, ts: true, frame: true, gapMs: 30, encoding: 'utf-8', paused: false, wrap: true },
+    recv: {
+      hex: false,
+      ts: true,
+      encoding: 'utf-8',
+      paused: false,
+      wrap: true,
+      frameRules: {
+        gap: { kind: 'gap', enabled: true, gapMs: 30 },
+        delimiter: { kind: 'delimiter', enabled: false, startHex: '', endHex: '', include: 'both' },
+      },
+    },
     send: { hex: false, eol: '\\r\\n', loopMs: 1000, timer: false },
     draft: '',
   };
@@ -189,6 +203,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const queueRef = useRef<QueuedChunk[]>([]);
   const pendingRef = useRef<Map<string, QueuedChunk[]>>(new Map());
+  const frameStateRef = useRef<Map<string, ReturnType<typeof newFramerState>>>(new Map());
+  const frameTimerRef = useRef<Map<string, number>>(new Map());
+  const frameSigRef = useRef<Map<string, string>>(new Map());
   const lastLineRef = useRef<Map<string, LastLine>>(new Map());
   const lineSeq = useRef(0);
   const rafRef = useRef(0);
@@ -200,6 +217,80 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const fileLogState = useRef<Map<string, LogFileState>>(new Map());
   const logChain = useRef<Map<string, Promise<unknown>>>(new Map());
   const legacyCommands = useRef<unknown[]>([]);
+  const scheduleRef = useRef<() => void>(() => {});
+
+  const getFrameState = useCallback((sid: string) => {
+    let st = frameStateRef.current.get(sid);
+    if (!st) {
+      st = newFramerState();
+      frameStateRef.current.set(sid, st);
+    }
+    return st;
+  }, []);
+
+  const clearFrameTimer = useCallback((sid: string) => {
+    const t = frameTimerRef.current.get(sid);
+    if (t) window.clearTimeout(t);
+    frameTimerRef.current.delete(sid);
+  }, []);
+
+  /** 静默间隔到点后收帧；通过 scheduleRef 间接调用 flush，避免与 flush 形成闭包循环 */
+  const armFrameTimer = useCallback(
+    (sid: string, waitMs: number) => {
+      clearFrameTimer(sid);
+      const t = window.setTimeout(() => {
+        frameTimerRef.current.delete(sid);
+        const st = frameStateRef.current.get(sid);
+        if (!st) return;
+        const f = forceFlush(st, 'timer');
+        if (!f) return;
+        queueRef.current.push({ id: sid, ts: f.ts, data: f.bytes, bytes: f.bytes.length, framed: true });
+        scheduleRef.current();
+      }, waitMs);
+      frameTimerRef.current.set(sid, t);
+    },
+    [clearFrameTimer]
+  );
+
+  const pushFrame = useCallback((sid: string, frame: { ts: number; bytes: Uint8Array }) => {
+    queueRef.current.push({
+      id: sid,
+      ts: frame.ts,
+      data: frame.bytes,
+      bytes: frame.bytes.length,
+      framed: true,
+    });
+  }, []);
+
+  /** 连接断开 / 会话关闭时把残余字节收成一帧 */
+  const closeFramer = useCallback(
+    (sid: string) => {
+      clearFrameTimer(sid);
+      const st = frameStateRef.current.get(sid);
+      if (st) {
+        const f = forceFlush(st, 'close');
+        if (f) pushFrame(sid, f);
+        frameStateRef.current.delete(sid);
+      }
+      frameSigRef.current.delete(sid);
+    },
+    [clearFrameTimer, pushFrame]
+  );
+
+  /* 规则变更时先把缓冲里的残余字节收成一帧，避免旧规则的数据被新规则吞掉 */
+  useEffect(() => {
+    for (const s of sessions) {
+      const sig = frameConfigSignature(s.recv.frameRules);
+      const old = frameSigRef.current.get(s.id);
+      if (old !== undefined && old !== sig) {
+        const f = forceFlush(getFrameState(s.id), 'config');
+        if (f) pushFrame(s.id, f);
+        clearFrameTimer(s.id);
+        scheduleRef.current();
+      }
+      frameSigRef.current.set(s.id, sig);
+    }
+  }, [sessions, getFrameState, pushFrame, clearFrameTimer]);
 
   const enqueueLogOp = useCallback((sid: string, op: () => Promise<unknown>) => {
     const prev = logChain.current.get(sid) ?? Promise.resolve();
@@ -275,44 +366,78 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return { ...s, rx: s.rx + bytes, pendingCount: pend.length };
         }
 
+        const cfg: FrameConfig = s.recv.frameRules;
+        const framingOn = cfg.gap.enabled || cfg.delimiter.enabled;
+        const st = getFrameState(s.id);
+        const frames: Array<{ ts: number; bytes: Uint8Array }> = [];
+        const raw: QueuedChunk[] = [];
+        let waitMs: number | null = null;
+
+        for (const it of items) {
+          if (it.framed) {
+            frames.push({ ts: it.ts, bytes: it.data });
+            continue;
+          }
+          if (framingOn) {
+            const r = feedFrame(st, it.data, it.ts, cfg);
+            for (const f of r.frames) frames.push(f);
+            if (r.waitMs != null) waitMs = r.waitMs;
+          } else {
+            /* 两条规则都关闭：保持旧行为，所有接收数据续写同一行 */
+            raw.push(it);
+          }
+        }
+        if (waitMs != null) armFrameTimer(s.id, waitMs);
+        else clearFrameTimer(s.id);
+
         let lines = s.lines;
         let last = lastLineRef.current.get(s.id);
-        for (const it of items) {
+        const appendLine = (ts: number, bytes: Uint8Array, framed: boolean) => {
+          if (lines === s.lines) lines = s.lines.slice();
+          const id = ++lineSeq.current;
+          lines.push({ id, dir: 'rx', ts, text: decodeBytes(bytes, s.recv.encoding), hexText: toHex(bytes) });
+          if (framed) {
+            lastLineRef.current.delete(s.id);
+            last = undefined;
+          } else {
+            last = { ts, dir: 'rx', lineId: id };
+            lastLineRef.current.set(s.id, last);
+          }
+        };
+
+        for (const f of frames) appendLine(f.ts, f.bytes, true);
+        for (const it of raw) {
           const canContinue =
-            last &&
-            last.dir === 'rx' &&
-            lines.length > 0 &&
-            lines[lines.length - 1].id === last.lineId &&
-            (!s.recv.frame || it.ts - last.ts <= s.recv.gapMs);
+            last && last.dir === 'rx' && lines.length > 0 && lines[lines.length - 1].id === last.lineId;
           if (canContinue && last) {
             if (lines === s.lines) lines = s.lines.slice();
             const idx = lines.length - 1;
             const t = lines[idx];
             lines[idx] = {
               ...t,
-              text: t.text + it.text,
-              hexText: t.hexText ? `${t.hexText} ${it.hexText}` : it.hexText,
+              text: t.text + decodeBytes(it.data, s.recv.encoding),
+              hexText: t.hexText ? `${t.hexText} ${toHex(it.data)}` : toHex(it.data),
             };
             last.ts = it.ts;
             continue;
           }
-          if (lines === s.lines) lines = s.lines.slice();
-          const id = ++lineSeq.current;
-          lines.push({ id, dir: 'rx', ts: it.ts, text: it.text, hexText: it.hexText });
-          last = { ts: it.ts, dir: 'rx', lineId: id };
-          lastLineRef.current.set(s.id, last);
+          appendLine(it.ts, it.data, false);
         }
         const cap = settingsRef.current.logMaxLines;
         if (lines.length > cap) lines = lines.slice(lines.length - cap);
         return { ...s, lines, rx: s.rx + bytes };
       })
     );
-  }, []);
+  }, [armFrameTimer, clearFrameTimer, getFrameState]);
 
   const schedule = useCallback(() => {
     if (rafRef.current) return;
     rafRef.current = window.requestAnimationFrame(flush);
   }, [flush]);
+
+  useEffect(() => {
+    scheduleRef.current = schedule;
+  }, [schedule]);
 
   const setPaused = useCallback(
     (sid: string, on: boolean) => {
@@ -469,6 +594,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       } catch {
         /* 忽略 */
       }
+      closeFramer(id);
+      schedule();
       lastLineRef.current.delete(id);
       pendingRef.current.delete(id);
       fileLogState.current.delete(id);
@@ -478,7 +605,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     },
-    [stopLoopsOf]
+    [closeFramer, schedule, stopLoopsOf]
   );
 
   const setActive = useCallback((id: string) => {
@@ -755,13 +882,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const s = sessionsRef.current.find((x) => x.id === p.id);
           if (!s) return;
           const bytes = Uint8Array.from(p.data);
-          queueRef.current.push({
-            id: p.id,
-            ts: p.ts,
-            bytes: bytes.length,
-            text: decodeBytes(bytes, s.recv.encoding),
-            hexText: toHex(bytes),
-          });
+          queueRef.current.push({ id: p.id, ts: p.ts, data: bytes, bytes: bytes.length });
           schedule();
         }),
         onConnOpened((p) => {
@@ -769,10 +890,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           sys(p.id, `已连接：${p.label}`);
         }),
         onConnWaiting((p) => {
+          closeFramer(p.id);
+          schedule();
           patchSession(p.id, { status: 'waiting', label: p.label });
           sys(p.id, `客户端已断开，回到监听中：${p.label}`);
         }),
         onConnClosed((p) => {
+          closeFramer(p.id);
+          schedule();
           stopLoopsOf(p.id);
           patchSession(p.id, (s) => ({ ...s, status: 'idle', label: '', send: { ...s.send, timer: false } }));
           sys(p.id, `连接已关闭：${p.reason}`);
@@ -790,8 +915,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       alive = false;
       unlisteners.forEach((u) => u());
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+      for (const sid of Array.from(frameTimerRef.current.keys())) clearFrameTimer(sid);
     };
-  }, [patchSession, refreshPorts, schedule, stopLoopsOf, sys]);
+  }, [clearFrameTimer, closeFramer, patchSession, refreshPorts, schedule, stopLoopsOf, sys]);
 
   const active = useMemo(
     () => sessions.find((s) => s.id === activeId) ?? sessions[0],

@@ -38,11 +38,36 @@ export interface LogLine {
   eol?: string;
 }
 
+/** 静默间隔断帧：相邻字节间隔超过 gapMs 时切帧 */
+export interface GapFrameRule {
+  kind: 'gap';
+  enabled: boolean;
+  gapMs: number;
+}
+
+/** 起止标记断帧：按十六进制字节序列同步；任一标记可留空 */
+export interface DelimiterFrameRule {
+  kind: 'delimiter';
+  enabled: boolean;
+  /** 起始标记，如 "AA 55"；留空表示从当前缓冲开头成帧 */
+  startHex: string;
+  /** 结束标记，如 "0D 0A"；留空表示只靠起始标记同步 */
+  endHex: string;
+  /** 边界字节是否计入帧内容 */
+  include: 'both' | 'none' | 'start' | 'end';
+}
+
+/** 多条规则可同时启用；任一规则先命中即切帧 */
+export interface FrameConfig {
+  gap: GapFrameRule;
+  delimiter: DelimiterFrameRule;
+}
+
 export interface RecvOptions {
   hex: boolean;
   ts: boolean;
-  frame: boolean;
-  gapMs: number;
+  /** 断帧规则，间隔与起止标记可同时生效 */
+  frameRules: FrameConfig;
   encoding: string;
   paused: boolean;
   /** 自动换行；关闭时超长行水平滚动 */

@@ -210,6 +210,19 @@ export function RecvCard() {
   const r = active.recv;
   const set = (patch: Partial<typeof r>) =>
     patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, ...patch } }));
+  const setGap = (patch: Partial<typeof r.frameRules.gap>) =>
+    patchSession(active.id, (s) => ({
+      ...s,
+      recv: { ...s.recv, frameRules: { ...s.recv.frameRules, gap: { ...s.recv.frameRules.gap, ...patch } } },
+    }));
+  const setDelim = (patch: Partial<typeof r.frameRules.delimiter>) =>
+    patchSession(active.id, (s) => ({
+      ...s,
+      recv: {
+        ...s.recv,
+        frameRules: { ...s.recv.frameRules, delimiter: { ...s.recv.frameRules.delimiter, ...patch } },
+      },
+    }));
 
   return (
     <section className="card">
@@ -218,7 +231,7 @@ export function RecvCard() {
       </div>
       <div className="grid2">
         <Switch checked={r.hex} onChange={(v) => set({ hex: v })} label="HEX 显示" />
-        <Switch checked={r.frame} onChange={(v) => set({ frame: v })} label="自动断帧" />
+        <Switch checked={r.frameRules.gap.enabled} onChange={(v) => setGap({ enabled: v })} label="间隔断帧" />
       </div>
       <div className="row">
         <span>编码</span>
@@ -226,9 +239,57 @@ export function RecvCard() {
       </div>
       <div className="row">
         <span>断帧间隔</span>
-        <Stepper value={r.gapMs} min={1} max={5000} onChange={(n) => set({ gapMs: n })} />
+        <Stepper
+          value={r.frameRules.gap.gapMs}
+          min={1}
+          max={5000}
+          onChange={(n) => setGap({ gapMs: n })}
+        />
         <span className="unit">ms</span>
       </div>
+      <Switch
+        checked={r.frameRules.delimiter.enabled}
+        onChange={(v) => setDelim({ enabled: v })}
+        label="起止标记断帧"
+      />
+      {r.frameRules.delimiter.enabled && (
+        <div className="pane">
+          <div className="row">
+            <span>起始标记</span>
+            <input
+              className="input"
+              value={r.frameRules.delimiter.startHex}
+              placeholder="如 AA 55，留空从缓冲开头成帧"
+              onChange={(e) => setDelim({ startHex: e.target.value })}
+            />
+          </div>
+          <div className="row">
+            <span>结束标记</span>
+            <input
+              className="input"
+              value={r.frameRules.delimiter.endHex}
+              placeholder="如 0D 0A"
+              onChange={(e) => setDelim({ endHex: e.target.value })}
+            />
+          </div>
+          <div className="row">
+            <span>边界字节</span>
+            <div className="chips">
+              {(['both', 'none', 'start', 'end'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`chip ${r.frameRules.delimiter.include === v ? 'on' : ''}`}
+                  onClick={() => setDelim({ include: v })}
+                >
+                  {v === 'both' ? '都保留' : v === 'none' ? '都去掉' : v === 'start' ? '留头' : '留尾'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="hint">按十六进制字节匹配；再次遇到帧头即切帧，两条规则同时启用时先命中者生效。</div>
+        </div>
+      )}
     </section>
   );
 }
