@@ -49,3 +49,48 @@ python pack_ico.py icon build ..\..\src-tauri\icons\icon.ico 16 20 24 32 40 48 6
 
 `candidates.mjs` 会生成多套候选 SVG，`preview.mjs` 把它们渲染成对比图，
 用于以后调整造型时挑选参考。
+
+## 界面图标（Office 365 / Fluent UI）
+
+应用侧栏等界面图标来自微软官方开源图标库 **Fluent UI System Icons**，
+也就是 Office 365 网页/桌面端使用的那套图标（MIT 许可）。
+
+- npm 包：`@fluentui/svg-icons`
+- 当前固定版本：`1.1.347`
+- 上游仓库：<https://github.com/microsoft/fluentui-system-icons>
+- 镜像源：`https://registry.npmmirror.com`
+
+### 一键拉取
+
+```powershell
+cd tools/icons
+npm run icons:fluent
+```
+
+脚本 `fetch-fluent-icons.mjs` 会下载指定版本的 tgz，解压到
+`tools/icons/.fluent-cache/`（已 gitignore），再把当前用到的图标复制到
+`tools/icons/fluent/`，并生成 `manifest.json` 记录版本与映射。
+
+### 当前映射
+
+| 用途 | npm 包内文件 | 输出 |
+| --- | --- | --- |
+| 串口 | `plug_connected_24_regular.svg` | `fluent/plug-connected.svg` |
+| TCP / UDP | `globe_24_regular.svg` | `fluent/globe.svg` |
+| 历史 | `history_24_regular.svg` | `fluent/history.svg` |
+| 设置 | `settings_24_regular.svg` | `fluent/settings.svg` |
+| 新建 | `add_24_regular.svg` | `fluent/add.svg` |
+
+### 手工取用
+
+不需要脚本时，也可以直接解压 npm 包：
+
+```powershell
+npm pack @fluentui/svg-icons@1.1.347 --registry=https://registry.npmmirror.com
+tar -xzf fluentui-svg-icons-1.1.347.tgz
+# 图标在 package/icons/*.svg
+```
+
+把对应 SVG 的 `<path d="...">` 内联到
+`ui-react/src/components/icons.tsx`。原文件是 `fill="#212121"`，
+内联时统一用 `fill="currentColor"`，让图标跟随主题和选中态颜色。

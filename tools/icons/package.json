@@ -7,7 +7,8 @@
   "scripts": {
     "render": "node render.mjs ../../src-tauri/icons/icon.svg build 16 20 24 32 40 48 64 96 128 256 512",
     "pack": "python pack_ico.py icon build ../../src-tauri/icons/icon.ico 16 20 24 32 40 48 64 96 128 256",
-    "candidates": "node candidates.mjs && node preview.mjs"
+    "candidates": "node candidates.mjs && node preview.mjs",
+    "icons:fluent": "node fetch-fluent-icons.mjs"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2"

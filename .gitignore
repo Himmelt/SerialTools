@@ -9,6 +9,7 @@ tools/icons/node_modules/
 tools/icons/build/
 tools/icons/candidates/
 tools/icons/preview/
+tools/icons/.fluent-cache/
 
 # 日志
 *.log
