@@ -32,6 +32,14 @@ export interface ClosedPayload {
   reason: string;
 }
 
+export interface HistoryFile {
+  name: string;
+  path: string;
+  size: number;
+  modified: number;
+  kind: 'log' | 'record';
+}
+
 export interface AppConfig {
   commands: unknown[];
   settings: Partial<Settings>;
@@ -60,11 +68,17 @@ export const api = {
   pickSavePath: (defaultName: string) => invoke<string | null>('pick_save_path', { defaultName }),
   pickDir: () => invoke<string | null>('pick_dir'),
   defaultDirs: () => invoke<{ logDir: string; recordDir: string }>('default_dirs'),
+  openFolder: (path: string) => invoke<void>('open_folder', { path }),
+  historyList: () => invoke<HistoryFile[]>('history_list'),
+  historyDelete: (path: string) => invoke<void>('history_delete', { path }),
+  historyOpen: (path: string) => invoke<void>('history_open', { path }),
+  historyClear: () => invoke<number>('history_clear'),
   encodeText: (text: string, enc: string) => invoke<number[]>('encode_text', { text, enc }),
   defaultLogPath: () => invoke<string>('default_log_path'),
-  logReset: (id: string) => invoke<string>('log_reset', { id }),
+  logReset: (id: string, stamp: string) => invoke<string>('log_reset', { id, stamp }),
   logAppend: (id: string, text: string) => invoke<void>('log_append', { id, text }),
-  logRecordStart: (id: string, stamp: string) => invoke<string>('log_record_start', { id, stamp }),
+  logRecordStart: (id: string, stamp: string, path?: string) =>
+    invoke<string>('log_record_start', { id, stamp, path: path ?? null }),
   logRecordStop: (id: string) => invoke<string | null>('log_record_stop', { id }),
   logExportCopy: (id: string, dest: string) => invoke<number>('log_export_copy', { id, dest }),
   logReveal: (id: string) => invoke<void>('log_reveal', { id }),

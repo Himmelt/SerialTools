@@ -88,6 +88,7 @@ struct AppState {
 #[derive(Default)]
 struct SessionLog {
     auto: Option<std::fs::File>,
+    auto_path: Option<PathBuf>,
     record: Option<std::fs::File>,
     record_path: Option<PathBuf>,
 }
@@ -913,7 +914,7 @@ fn configured_dir(state: &AppState, key: &str, fallback: PathBuf) -> PathBuf {
 }
 
 /// 每会话自动记录日志的目录，可由设置里的 logDir 覆盖。
-/// auto-{id}.log 跟随会话实例（重开串口时截断重建）。
+/// 每次连接新建 auto-{日期时间}-{id}.log，不再截断历史。
 fn logs_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
     let fallback = app_data_dir(app)?.join("logs");
     let dir = configured_dir(state, "logDir", fallback);
@@ -921,28 +922,34 @@ fn logs_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// 录制文件目录，可由设置里的 recordDir 覆盖；默认与自动记录日志同目录。
+/// 录制文件目录，可由设置里的 recordDir 覆盖；默认与 logs 平级的 records。
 fn record_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
-    let fallback = app_data_dir(app)?.join("logs");
+    let fallback = app_data_dir(app)?.join("records");
     let dir = configured_dir(state, "recordDir", fallback);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
 
-/// 打开串口/网络时调用：截断重建该会话的自动记录文件。返回文件路径。
+/// 打开串口/网络时调用：按日期时间新建该会话的自动记录文件。返回文件路径。
 #[tauri::command]
-fn log_reset(app: AppHandle, state: State<AppState>, id: String) -> Result<String, String> {
+fn log_reset(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    stamp: String,
+) -> Result<String, String> {
     let dir = logs_dir(&app, &state)?;
-    let path = dir.join(format!("auto-{id}.log"));
+    let safe_stamp = stamp.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', ' '], "-");
+    let path = dir.join(format!("auto-{safe_stamp}-{id}.log"));
     let file = std::fs::OpenOptions::new()
         .create(true)
-        .write(true)
-        .truncate(true)
+        .append(true)
         .open(&path)
         .map_err(|e| e.to_string())?;
     let mut logs = state.logs.lock().unwrap();
     let entry = logs.entry(id).or_default();
     entry.auto = Some(file);
+    entry.auto_path = Some(path.clone());
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -968,10 +975,22 @@ fn log_record_start(
     state: State<AppState>,
     id: String,
     stamp: String,
+    path: Option<String>,
 ) -> Result<String, String> {
-    let dir = record_dir(&app, &state)?;
-    let safe_stamp = stamp.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', ' '], "-");
-    let path = dir.join(format!("record-{safe_stamp}-{id}.log"));
+    let path = match path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => {
+            let path = PathBuf::from(p);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            path
+        }
+        None => {
+            let dir = record_dir(&app, &state)?;
+            let safe_stamp = stamp.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|', ' '], "-");
+            dir.join(format!("record-{safe_stamp}-{id}.log"))
+        }
+    };
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -998,31 +1017,23 @@ fn log_record_stop(state: State<AppState>, id: String) -> Result<Option<String>,
 
 /// 导出 = 把该会话的自动记录文件复制到目标路径（连接期间持续写入，复制的是当前完整内容）。
 #[tauri::command]
-fn log_export_copy(app: AppHandle, state: State<AppState>, id: String, dest: String) -> Result<u64, String> {
-    let has_auto = {
+fn log_export_copy(state: State<AppState>, id: String, dest: String) -> Result<u64, String> {
+    let src = {
         let logs = state.logs.lock().unwrap();
-        logs.get(&id).map(|e| e.auto.is_some()).unwrap_or(false)
-    };
-    if !has_auto {
-        return Err("该会话还没有打开过连接，暂无记录可导出".into());
+        logs.get(&id).and_then(|e| e.auto_path.clone())
     }
-    let dir = logs_dir(&app, &state)?;
-    let src = dir.join(format!("auto-{id}.log"));
+    .ok_or("该会话还没有打开过连接，暂无记录可导出")?;
     std::fs::copy(&src, &dest).map_err(|e| format!("复制失败：{e}"))
 }
 
 /// 用系统文件关联打开会话的自动记录日志（相当于资源管理器里双击它）。
 #[tauri::command]
-fn log_reveal(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
-    let has_auto = {
+fn log_reveal(state: State<AppState>, id: String) -> Result<(), String> {
+    let path = {
         let logs = state.logs.lock().unwrap();
-        logs.get(&id).map(|e| e.auto.is_some()).unwrap_or(false)
-    };
-    if !has_auto {
-        return Err("该会话还没有打开过连接，暂无记录".into());
+        logs.get(&id).and_then(|e| e.auto_path.clone())
     }
-    let dir = logs_dir(&app, &state)?;
-    let path = dir.join(format!("auto-{id}.log"));
+    .ok_or("该会话还没有打开过连接，暂无记录")?;
     if !path.exists() {
         return Err("记录文件不存在".into());
     }
@@ -1072,9 +1083,123 @@ struct DefaultDirs {
 /// 设置页展示用：计算默认日志/录制目录的真实路径。
 #[tauri::command]
 fn default_dirs(app: AppHandle) -> Result<DefaultDirs, String> {
-    let dir = app_data_dir(&app)?.join("logs");
-    let path = dir.to_string_lossy().into_owned();
-    Ok(DefaultDirs { log_dir: path.clone(), record_dir: path })
+    let base = app_data_dir(&app)?;
+    Ok(DefaultDirs {
+        log_dir: base.join("logs").to_string_lossy().into_owned(),
+        record_dir: base.join("records").to_string_lossy().into_owned(),
+    })
+}
+
+/// 用资源管理器打开目录；目录不存在时先创建。
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("目录为空".into());
+    }
+    let dir = PathBuf::from(path);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    webview2::shell_open(&dir.to_string_lossy(), true);
+    #[cfg(not(windows))]
+    let _ = &dir;
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryFile {
+    name: String,
+    path: String,
+    size: u64,
+    modified: u64,
+    kind: String,
+}
+
+fn list_history_dir(dir: &PathBuf, kind: &str) -> Vec<HistoryFile> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if ext != "log" && ext != "txt" {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        out.push(HistoryFile {
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            path: path.to_string_lossy().into_owned(),
+            size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            modified: meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            kind: kind.to_string(),
+        });
+    }
+    out
+}
+
+/// 列出历史日志与录制文件，按修改时间倒序。
+#[tauri::command]
+fn history_list(app: AppHandle, state: State<AppState>) -> Result<Vec<HistoryFile>, String> {
+    let logs = logs_dir(&app, &state)?;
+    let records = record_dir(&app, &state)?;
+    let mut items = list_history_dir(&logs, "log");
+    items.extend(list_history_dir(&records, "record"));
+    items.sort_by(|a, b| b.modified.cmp(&a.modified));
+    Ok(items)
+}
+
+/// 校验目标文件确实位于历史日志/录制目录内，避免任意路径删除。
+fn ensure_history_file(app: &AppHandle, state: &AppState, path: &str) -> Result<PathBuf, String> {
+    let target = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if !target.is_file() {
+        return Err("目标不是文件".into());
+    }
+    let logs = std::fs::canonicalize(logs_dir(app, state)?).map_err(|e| e.to_string())?;
+    let records = std::fs::canonicalize(record_dir(app, state)?).map_err(|e| e.to_string())?;
+    if target.starts_with(&logs) || target.starts_with(&records) {
+        Ok(target)
+    } else {
+        Err("路径不在历史日志目录内".into())
+    }
+}
+
+#[tauri::command]
+fn history_delete(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let target = ensure_history_file(&app, &state, &path)?;
+    std::fs::remove_file(target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn history_open(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let target = ensure_history_file(&app, &state, &path)?;
+    #[cfg(windows)]
+    webview2::shell_open(&target.to_string_lossy(), true);
+    #[cfg(not(windows))]
+    let _ = &target;
+    Ok(())
+}
+
+/// 清空历史日志与录制文件；正在写入的文件会跳过。
+#[tauri::command]
+fn history_clear(app: AppHandle, state: State<AppState>) -> Result<usize, String> {
+    let dirs = [logs_dir(&app, &state)?, record_dir(&app, &state)?];
+    let mut removed = 0usize;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && std::fs::remove_file(path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// 选择目录（用于日志/录制路径设置），取消返回 None。
@@ -1419,6 +1544,11 @@ fn main() {
             pick_save_path,
             pick_dir,
             default_dirs,
+            open_folder,
+            history_list,
+            history_delete,
+            history_open,
+            history_clear,
             encode_text,
             default_log_path,
             log_reset,

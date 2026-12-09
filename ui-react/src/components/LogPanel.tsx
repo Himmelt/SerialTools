@@ -108,7 +108,7 @@ const StopIcon = () => (
 );
 
 export function LogPanel() {
-  const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toast } = useStore();
+  const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toggleRecord, toast } = useStore();
   const invis = settings.invis;
   const [query, setQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -235,28 +235,6 @@ export function LogPanel() {
     }
     return all;
   }, [lines, q, filterOn, searchRe, active?.recv.hex]);
-
-  const toggleRecord = async () => {
-    if (!active) return;
-    try {
-      if (active.recPath) {
-        await api.logRecordStop(active.id);
-        patchSession(active.id, { recPath: undefined });
-        toast('录制已停止并保存');
-      } else {
-        const d = new Date();
-        const pad = (n: number) => String(n).padStart(2, '0');
-        const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(
-          d.getMinutes()
-        )}-${pad(d.getSeconds())}`;
-        const path = await api.logRecordStart(active.id, stamp);
-        patchSession(active.id, { recPath: path });
-        toast(`录制中：${path}`);
-      }
-    } catch (e) {
-      toast(`录制失败：${String(e)}`);
-    }
-  };
 
   /* 导出 = 复制该会话的自动记录文件（内容与界面同步落盘，不受缓冲行数限制） */
   const exportLog = async () => {
@@ -413,7 +391,7 @@ export function LogPanel() {
             type="button"
             className={`ibtn ${active.recPath ? 'on' : ''}`}
             title={active.recPath ? `停止录制（${active.recPath}）` : '开始录制到独立文件'}
-            onClick={() => void toggleRecord()}
+            onClick={() => void toggleRecord(active.id, settings.recordDirectManual)}
           >
             {active.recPath ? <StopIcon /> : <RecordIcon />}
           </button>

@@ -365,6 +365,15 @@ function DirField({
       /* 取消选择或对话框不可用时保留原值 */
     }
   };
+  const openDir = async () => {
+    const target = value || defaultPath;
+    if (!target) return;
+    try {
+      await api.openFolder(target);
+    } catch {
+      /* 目录不可用时忽略 */
+    }
+  };
   return (
     <div className="cfg-row">
       <div className="cfg-row-main">
@@ -380,6 +389,7 @@ function DirField({
           title={value || defaultPath || undefined}
         />
         <button type="button" className="btn sm" onClick={() => void browse()}>选择</button>
+        <button type="button" className="btn sm ghost" disabled={!value && !defaultPath} onClick={() => void openDir()}>打开</button>
         {value && (
           <button type="button" className="btn sm ghost" onClick={() => onChange('')}>重置</button>
         )}
@@ -606,6 +616,24 @@ export function ConfigPage() {
                 <DirField label="录制文件目录" value={settings.recordDir} defaultPath={defaults?.recordDir} onChange={(v) => set({ recordDir: v })} />
                 <div className="hint">
                   留空时使用上面显示的默认路径；设置后只影响新写入的文件，已有日志不会自动迁移。
+                </div>
+              </section>
+              <section className="cfg-sec">
+                <h5>录制行为</h5>
+                <div className="sw-grid">
+                  <Switch
+                    checked={settings.recordDirectManual}
+                    onChange={(v) => set({ recordDirectManual: v })}
+                    label="手动录制直接保存"
+                  />
+                  <Switch
+                    checked={settings.recordDirectShortcut}
+                    onChange={(v) => set({ recordDirectShortcut: v })}
+                    label="快捷键录制直接保存"
+                  />
+                </div>
+                <div className="hint">
+                  开启时直接写入录制目录并使用默认文件名；关闭时弹出另存为对话框，由你选择位置和文件名。
                 </div>
               </section>
               <section className="cfg-sec">

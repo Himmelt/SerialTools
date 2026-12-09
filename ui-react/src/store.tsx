@@ -53,8 +53,8 @@ export interface Store {
   sessions: Session[];
   activeId: string;
   active: Session | undefined;
-  page: 'session' | 'config';
-  setPage: (p: 'session' | 'config') => void;
+  page: 'session' | 'config' | 'history';
+  setPage: (p: 'session' | 'config' | 'history') => void;
   setActive: (id: string) => void;
   addSession: () => void;
   closeSession: (id: string) => Promise<void>;
@@ -67,6 +67,7 @@ export interface Store {
   sendItem: (sid: string, item: SendItem) => Promise<boolean>;
   sendDraft: (sid: string) => Promise<boolean>;
   clearLog: (sid: string) => void;
+  toggleRecord: (sid: string, direct: boolean) => Promise<void>;
   setPaused: (sid: string, on: boolean) => void;
   stopLoops: () => void;
   history: HistoryItem[];
@@ -159,12 +160,21 @@ function makeSession(name: string, tab: Tab, params?: SessionParams, customName?
   };
 }
 
+/** 本地时间戳：2026-12-09 17-30-12-123 */
+function nowStamp(): string {
+  const d = new Date();
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(
+    d.getMinutes()
+  )}-${pad(d.getSeconds())}-${pad(d.getMilliseconds(), 3)}`;
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState('');
-  const [page, setPage] = useState<'session' | 'config'>('session');
+  const [page, setPage] = useState<'session' | 'config' | 'history'>('session');
   const [ports, setPorts] = useState<PortItem[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [loops, setLoops] = useState<string[]>([]);
@@ -339,6 +349,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  /* 开始 / 停止录制；direct=false 时先弹另存为让用户选位置和文件名 */
+  const toggleRecord = useCallback(
+    async (sid: string, direct: boolean) => {
+      const s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s) return;
+      try {
+        if (s.recPath) {
+          await api.logRecordStop(sid);
+          patchSession(sid, { recPath: undefined });
+          toast('录制已停止并保存');
+          return;
+        }
+        const stamp = nowStamp();
+        let path: string | undefined;
+        if (!direct) {
+          const safe = stamp.replace(/[\\/:*?"<>| ]/g, '-');
+          const picked = await api.pickSavePath(`record-${safe}-${sid}.log`);
+          if (!picked) return;
+          path = picked;
+        }
+        const recPath = await api.logRecordStart(sid, stamp, path);
+        patchSession(sid, { recPath });
+        toast(`录制中：${recPath}`);
+      } catch (e) {
+        toast(`录制失败：${String(e)}`);
+      }
+    },
+    [patchSession, toast]
+  );
+
   const patchParams = useCallback((id: string, tab: Tab, patch: Record<string, unknown>) => {
     setSessions((prev) =>
       prev.map((s) =>
@@ -402,8 +442,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           info = await api.openNet(id, { ...s.params.net });
         }
         patchSession(id, { status: info.waiting ? 'waiting' : 'connected', label: info.label });
-        /* 重开串口：清空重建该会话的自动记录文件（必须在第一条日志写入前排队） */
-        enqueueLogOp(id, () => api.logReset(id));
+        /* 重开串口：按日期时间新建自动记录文件，不覆盖历史（必须在第一条日志写入前排队） */
+        enqueueLogOp(id, () => api.logReset(id, nowStamp()));
         sys(id, `已打开：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`);
       } catch (e) {
         sys(id, `打开失败：${String(e)}`);
@@ -779,6 +819,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     sendItem,
     sendDraft,
     clearLog,
+    toggleRecord,
     setPaused,
     stopLoops: () => stopLoopsOf(activeIdRef.current),
     history,

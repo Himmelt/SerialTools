@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useStore } from '../store';
 import type { Session, Tab } from '../types';
+import { AddIcon, GlobeIcon, HistoryIcon, PlugIcon, SettingsIcon } from './icons';
 import { ConfirmDialog } from './ui';
 
 export function displayName(s: Session): string {
@@ -13,7 +14,7 @@ export function displayName(s: Session): string {
   return `TCP :${p.port}`;
 }
 
-const ICON: Record<Tab, string> = { serial: '◈', net: '⇄' };
+const ICON: Record<Tab, ReactNode> = { serial: <PlugIcon />, net: <GlobeIcon /> };
 
 export function Sidebar() {
   const {
@@ -118,19 +119,29 @@ export function Sidebar() {
           );
         })}
         <button type="button" className="sess add" title="新建接口会话" onClick={addSession}>
-          +
+          <span className="ico"><AddIcon /></span>
+          <span className="name">新建接口会话</span>
         </button>
       </div>
 
       <div className="side-bottom">
         <button
           type="button"
+          className={`sess ${page === 'history' ? 'on' : ''}`}
+          title="历史日志与录制"
+          onClick={() => setPage(page === 'history' ? 'session' : 'history')}
+        >
+          <span className="ico"><HistoryIcon /></span>
+          <span className="name">历史</span>
+        </button>
+        <button
+          type="button"
           className={`sess ${page === 'config' ? 'on' : ''}`}
-          title="配置"
+          title="设置"
           onClick={() => setPage(page === 'config' ? 'session' : 'config')}
         >
-          <span className="ico">⚙</span>
-          <span className="name">配置</span>
+          <span className="ico"><SettingsIcon /></span>
+          <span className="name">设置</span>
         </button>
       </div>
 

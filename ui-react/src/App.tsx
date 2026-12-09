@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { HistoryPage } from './components/HistoryPage';
 import { ConnCard, ConfigPage, RecvCard, SendCard } from './components/LeftColumn';
 import { LogPanel } from './components/LogPanel';
 import { RightPanel } from './components/RightPanel';
@@ -22,8 +23,19 @@ const limit: Record<ResizeKind, number> = {
 };
 
 function Shell() {
-  const { page, settings, updateSettings, toastMsg, ready, active, addSession, clearLog, setPage, stopLoops } =
-    useStore();
+  const {
+    page,
+    settings,
+    updateSettings,
+    toastMsg,
+    ready,
+    active,
+    addSession,
+    clearLog,
+    toggleRecord,
+    setPage,
+    stopLoops,
+  } = useStore();
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<{ side: number; left: number; right: number } | null>(null);
   /* 关闭拦截：有接口在连接/监听时，后端拦下关闭请求并通知这里弹确认框 */
@@ -49,6 +61,9 @@ function Shell() {
       } else if (comboMatches(e, sc.clearLog)) {
         e.preventDefault();
         if (active) clearLog(active.id);
+      } else if (comboMatches(e, sc.toggleRecord)) {
+        e.preventDefault();
+        if (active) void toggleRecord(active.id, settings.recordDirectShortcut);
       } else if (comboMatches(e, sc.toggleConfig)) {
         e.preventDefault();
         setPage(page === 'config' ? 'session' : 'config');
@@ -59,7 +74,7 @@ function Shell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, addSession, clearLog, page, setPage, settings.rightCollapsed, settings.shortcuts, updateSettings]);
+  }, [active, addSession, clearLog, page, setPage, settings.recordDirectShortcut, settings.rightCollapsed, settings.shortcuts, toggleRecord, updateSettings]);
 
   /* Esc：停止当前会话的循环 / 定时发送（输入框内不拦截，那里 Esc 有别的语义） */
   useEffect(() => {
@@ -163,7 +178,11 @@ function Shell() {
           onPointerDown={startResize('side')}
         />
 
-        {page === 'config' ? (
+        {page === 'history' ? (
+          <div className="page cfg-page">
+            <HistoryPage />
+          </div>
+        ) : page === 'config' ? (
           <div className="page cfg-page">
             <ConfigPage />
           </div>

@@ -106,6 +106,7 @@ export type ShortcutId =
   | 'clearLog'
   | 'stopLoops'
   | 'send'
+  | 'toggleRecord'
   | 'toggleConfig'
   | 'toggleRight';
 export type Shortcuts = Record<ShortcutId, string>;
@@ -116,6 +117,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   clearLog: 'Ctrl+L',
   stopLoops: 'Esc',
   send: 'Ctrl+Enter',
+  toggleRecord: 'Ctrl+R',
   toggleConfig: 'Ctrl+,',
   toggleRight: 'Ctrl+\\',
 };
@@ -126,7 +128,8 @@ export const SHORTCUT_LABELS: Record<ShortcutId, string> = {
   clearLog: '清空日志',
   stopLoops: '停止循环 / 定时发送',
   send: '发送内容',
-  toggleConfig: '打开 / 关闭配置页',
+  toggleRecord: '开始 / 停止录制',
+  toggleConfig: '打开 / 关闭设置页',
   toggleRight: '切换右侧栏',
 };
 
@@ -250,6 +253,10 @@ export interface Settings extends Density {
   logDir: string;
   /** 录制文件目录；留空表示与自动记录日志同目录 */
   recordDir: string;
+  /** 手动点录制按钮时，直接写入录制目录（关闭则弹另存为） */
+  recordDirectManual: boolean;
+  /** 快捷键录制时，直接写入录制目录（关闭则弹另存为） */
+  recordDirectShortcut: boolean;
   /** 可自定义快捷键 */
   shortcuts: Shortcuts;
   /** 日志缓冲行数上限，超出丢弃最早的行 */
@@ -308,6 +315,8 @@ export const DEFAULT_SETTINGS: Settings = {
   presetRatio: 0.55,
   logDir: '',
   recordDir: '',
+  recordDirectManual: true,
+  recordDirectShortcut: true,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   logMaxLines: 3000,
   logFontSize: 12.5,
