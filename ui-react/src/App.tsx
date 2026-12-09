@@ -102,6 +102,8 @@ function Shell() {
     const handle = e.currentTarget;
     handle.setPointerCapture(e.pointerId);
     handle.classList.add('drag');
+    /* 关掉侧栏/右栏的 flex-basis 过渡：否则拖动时宽度落后一帧，相邻分界线会跟着漂移 */
+    layout.classList.add('dragging');
 
     const pick = (sel: string) => layout.querySelector<HTMLElement>(sel);
     /* 以实际渲染宽度为准：窄窗口下 flex 可能已经把某些栏压到最小宽度 */
@@ -137,16 +139,19 @@ function Shell() {
     };
 
     const onUp = (ev: PointerEvent) => {
-      handle.releasePointerCapture(ev.pointerId);
+      if (handle.hasPointerCapture(ev.pointerId)) handle.releasePointerCapture(ev.pointerId);
       handle.classList.remove('drag');
+      layout.classList.remove('dragging');
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       setDraft(null);
       updateSettings({ sideW: next.side, leftW: next.left, rightW: next.right });
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   /* 配置是异步读取的：加载完成前不渲染主界面，避免先按默认值显示再动画切到配置值 */

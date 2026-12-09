@@ -81,6 +81,13 @@ npm run icons:fluent
 | 设置 | `settings_24_regular.svg` | `fluent/settings.svg` |
 | 新建 | `add_24_regular.svg` | `fluent/add.svg` |
 
+### 筛选漏斗
+
+日志工具栏的漏斗筛选图标来自同一套 Office 365 图标的 Segoe MDL2 版本：
+`@fluentui/react-icons-mdl2` 的 `FilterIcon`（viewBox `0 0 2048 2048`），
+路径已内联到 `ui-react/src/components/LogPanel.tsx` 的 `FilterIcon`。
+Fluent UI System Icons 里的 `filter_*` 是三条横线，不是漏斗，不要混用。
+
 ### 手工取用
 
 不需要脚本时，也可以直接解压 npm 包：

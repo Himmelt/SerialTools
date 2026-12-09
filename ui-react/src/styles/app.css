@@ -156,7 +156,8 @@ body {
 .gutter.disabled { cursor: default; pointer-events: none; }
 .gutter.disabled::after { display: none; }
 
-.col { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; min-height: 0; }
+/* 纵向分栏间距跟随「分栏间距」设置：日志/发送框、预设/历史之间都用它 */
+.col { display: flex; flex-direction: column; gap: var(--gap-pane); min-width: 0; min-height: 0; }
 
 .card {
   background: var(--panel);
@@ -263,6 +264,8 @@ body {
 
 /* ---------------- 表单行与控件 ---------------- */
 .page { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; flex: 1; }
+/* 左栏的「连接 / 接收 / 发送」三张卡片之间也用分栏间距 */
+.layout > .left > .page { gap: var(--gap-pane); }
 /* 表单行容器：之前漏了这条规则，行与行之间没有间距，控件贴在一起 */
 .pane { display: flex; flex-direction: column; gap: var(--row-gap); }
 .row { display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
@@ -537,10 +540,10 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .ctx-menu button:hover { background: var(--ctl-hover); }
 
 .splitter {
-  height: 8px; flex: none;
+  height: var(--gap-pane); flex: none;
   /* 抵消 .col 的 gap，让分界线本身成为两个面板之间的间距 */
-  margin: calc(var(--gap) * -1) 0;
-  border-radius: 4px;
+  margin: calc(var(--gap-pane) * -1) 0;
+  border-radius: calc(var(--gap-pane) / 2);
   cursor: row-resize;
   touch-action: none;
   position: relative;
@@ -559,8 +562,6 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .sendopts { display: flex; align-items: center; justify-content: flex-end; gap: 10px; color: var(--dim); font-size: 12px; }
 
 /* ---------------- 右栏：预设 / 历史 ---------------- */
-.right-top { display: flex; align-items: center; gap: 6px; padding: 0 2px; flex: none; }
-
 .rcard { padding: 0; overflow: hidden; }
 .rhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px; flex: none; }
 .rhead .ico {

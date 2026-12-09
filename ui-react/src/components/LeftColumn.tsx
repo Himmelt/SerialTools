@@ -473,8 +473,14 @@ export function ConfigPage() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [selectedShortcut, settings.shortcuts, updateSettings]);
 
-  /* 当前参数与哪个预设完全一致；改过任一项就是自定义 */
-  const activePreset = STYLE_PRESETS.find((p) => DENSITY_KEYS.every((k) => settings[k] === p.values[k]))?.id;
+  /* 当前参数与哪个预设完全一致；改过密度、主题、主题色或圆角任一项就是自定义 */
+  const activePreset = STYLE_PRESETS.find(
+    (p) =>
+      DENSITY_KEYS.every((k) => settings[k] === p.values[k]) &&
+      settings.theme === p.values.theme &&
+      settings.accent.toLowerCase() === p.values.accent.toLowerCase() &&
+      settings.radius === p.values.radius
+  )?.id;
   const set = (patch: Partial<Settings>) => updateSettings(patch);
   const setShortcut = (id: ShortcutId, combo: string) =>
     updateSettings({ shortcuts: { ...settings.shortcuts, [id]: combo } });
@@ -512,7 +518,10 @@ export function ConfigPage() {
                       key={st.id}
                       type="button"
                       className={`style-card ${activePreset === st.id ? 'on' : ''}`}
-                      onClick={() => updateSettings({ ...st.values })}
+                      onClick={() => {
+                        setColorText(st.values.accent);
+                        updateSettings({ ...st.values });
+                      }}
                     >
                       <b>{st.name}</b>
                       <span>{st.desc}</span>
@@ -598,8 +607,8 @@ export function ConfigPage() {
                   type="button"
                   className="btn sm ghost"
                   onClick={() => {
-                    setColorText('#5b4be0');
-                    updateSettings({ ...STYLE_PRESETS[2].values, accent: '#5b4be0', radius: 14, theme: 'light' });
+                    setColorText(STYLE_PRESETS[2].values.accent);
+                    updateSettings({ ...STYLE_PRESETS[2].values });
                   }}
                 >
                   恢复默认外观

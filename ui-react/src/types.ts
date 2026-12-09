@@ -95,7 +95,7 @@ export interface HistoryItem extends SendItem {
   ts: number;
 }
 
-export type StyleId = 'v1' | 'v2' | 'v3';
+export type StyleId = 'v1' | 'v2' | 'v3' | 'v4';
 export type ThemeMode = 'light' | 'dark';
 
 /** 可自定义的快捷键动作（鼠标类操作不在此列） */
@@ -173,19 +173,25 @@ export const DENSITY_KEYS = [
   'pillButtons',
 ] as const;
 
+/** 风格预设写入的全部外观参数：密度细节 + 主题色 + 圆角 + 明暗主题 */
+export type StyleValues = Density & { accent: string; radius: number; theme: ThemeMode };
+
 export interface StylePreset {
   id: StyleId;
   name: string;
   desc: string;
-  values: Density;
+  values: StyleValues;
 }
 
 export const STYLE_PRESETS: StylePreset[] = [
   {
     id: 'v1',
     name: '极简白',
-    desc: '无描边、靠阴影分层，日志用文字色区分方向',
+    desc: '无描边、直角、蓝色强调，靠阴影分层',
     values: {
+      theme: 'light',
+      accent: '#2563eb',
+      radius: 0,
       ctlH: 32,
       gap: 12,
       paneGap: 8,
@@ -202,8 +208,11 @@ export const STYLE_PRESETS: StylePreset[] = [
   {
     id: 'v2',
     name: '柔和靛紫',
-    desc: '圆润留白，日志整行淡色底，胶囊按钮',
+    desc: '大圆角、靛紫强调，日志整行淡色底，胶囊按钮',
     values: {
+      theme: 'light',
+      accent: '#5b4be0',
+      radius: 20,
       ctlH: 34,
       gap: 14,
       paneGap: 8,
@@ -220,8 +229,11 @@ export const STYLE_PRESETS: StylePreset[] = [
   {
     id: 'v3',
     name: '石墨高对比',
-    desc: '细描边、紧凑，方向标签为实底方块',
+    desc: '细描边、中等圆角、靛紫强调，方向标签为实底方块',
     values: {
+      theme: 'light',
+      accent: '#5b4be0',
+      radius: 14,
       ctlH: 28,
       gap: 8,
       paneGap: 6,
@@ -231,6 +243,27 @@ export const STYLE_PRESETS: StylePreset[] = [
       cardBorder: true,
       cardShadow: false,
       logTint: false,
+      tagSolid: true,
+      pillButtons: false,
+    },
+  },
+  {
+    id: 'v4',
+    name: '暗夜石墨',
+    desc: '暗色底、细描边、亮紫强调，适合长时间暗光使用',
+    values: {
+      theme: 'dark',
+      accent: '#8879F7',
+      radius: 12,
+      ctlH: 30,
+      gap: 10,
+      paneGap: 8,
+      rowGap: 8,
+      logRadius: 6,
+      logPadY: 2,
+      cardBorder: true,
+      cardShadow: false,
+      logTint: true,
       tagSolid: true,
       pillButtons: false,
     },
@@ -302,11 +335,8 @@ export const PANE = {
 } as const;
 
 export const DEFAULT_SETTINGS: Settings = {
-  /* 默认即「石墨高对比」预设 */
+  /* 默认即「石墨高对比」预设（主题、主题色与圆角都来自它） */
   ...STYLE_PRESETS[2].values,
-  accent: '#5b4be0',
-  radius: 14,
-  theme: 'light',
   sideCollapsed: false,
   rightCollapsed: false,
   sideW: 196,

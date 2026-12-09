@@ -62,9 +62,11 @@ function OfficeIcon({ children }: { children: ReactNode }) {
     </svg>
   );
 }
-/* filter_20_regular */
+/* Office 365 / Segoe MDL2 Filter（@fluentui/react-icons-mdl2 FilterIcon），漏斗形筛选 */
 const FilterIcon = () => (
-  <OfficeIcon><path d="M7.5 13h5a.5.5 0 0 1 .09 1H7.5a.5.5 0 0 1-.09-1zh5zm-2-4h9a.5.5 0 0 1 .09 1H5.5a.5.5 0 0 1-.09-1zh9zm-2-4h13a.5.5 0 0 1 .09 1H3.5a.5.5 0 0 1-.09-1zh13z" /></OfficeIcon>
+  <svg viewBox="0 0 2048 2048" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <path d="M2048 128v219l-768 768v805H768v-805L0 347V128h2048zm-128 128H128v37l768 768v731h256v-731l768-768v-37z" />
+  </svg>
 );
 /* text_wrap_20_regular */
 const WrapIcon = () => (

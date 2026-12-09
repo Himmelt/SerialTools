@@ -160,10 +160,6 @@ export function RightPanel() {
 
   return (
     <aside className="col right">
-      <div className="right-top">
-        <span className="cap">预设 / 历史</span>
-      </div>
-
       <section
         className="card rcard"
         ref={topRef}
