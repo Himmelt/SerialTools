@@ -81,8 +81,9 @@ struct AppState {
     config: Mutex<AppConfig>,
     config_path: Mutex<Option<PathBuf>>,
     /// 每会话的落盘日志句柄：auto 为随连接自动记录的文件（重开串口时重建），
-    /// record 为「录制」产生的独立文件
-    logs: Mutex<HashMap<String, SessionLog>>,
+    /// record 为「录制」产生的独立文件。
+    /// 外层锁只用于查/建条目，实际写盘各自持有内层锁，避免一个会话的慢盘拖住其他会话。
+    logs: Mutex<HashMap<String, Arc<Mutex<SessionLog>>>>,
 }
 
 #[derive(Default)]
@@ -98,6 +99,20 @@ fn session_of(state: &AppState, id: &str) -> SharedSession {
     map.entry(id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(Session::default())))
         .clone()
+}
+
+/// 取（必要时创建）某会话的日志条目。外层锁只持有到 clone 完成，
+/// 写盘时只锁该会话自己的内层锁，不同会话之间互不阻塞。
+fn log_of(state: &AppState, id: &str) -> Arc<Mutex<SessionLog>> {
+    let mut map = state.logs.lock().unwrap();
+    map.entry(id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(SessionLog::default())))
+        .clone()
+}
+
+/// 只读取已存在的日志条目（不创建），用于导出/定位这类不该产生副作用的操作。
+fn existing_log(state: &AppState, id: &str) -> Option<Arc<Mutex<SessionLog>>> {
+    state.logs.lock().unwrap().get(id).cloned()
 }
 
 #[derive(Clone, Serialize)]
@@ -884,7 +899,14 @@ fn save_config(state: State<AppState>, config: AppConfig) -> Result<(), String> 
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    /* 原子替换：先写同目录的临时文件，再 rename 覆盖。
+       直接 write 若中途崩溃/断电会留下半截 JSON，导致下次启动配置全部读不出。 */
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     *state.config.lock().unwrap() = config;
     Ok(())
 }
@@ -989,8 +1011,8 @@ fn log_reset(
         .append(true)
         .open(&path)
         .map_err(|e| e.to_string())?;
-    let mut logs = state.logs.lock().unwrap();
-    let entry = logs.entry(id).or_default();
+    let log = log_of(state.inner(), &id);
+    let mut entry = log.lock().unwrap();
     entry.auto = Some(file);
     entry.auto_path = Some(path.clone());
     Ok(path.to_string_lossy().into_owned())
@@ -999,8 +1021,8 @@ fn log_reset(
 /// 追加一段日志文本（已含时间戳前缀与换行）到 auto 与录制文件。
 #[tauri::command]
 fn log_append(state: State<AppState>, id: String, text: String) -> Result<(), String> {
-    let mut logs = state.logs.lock().unwrap();
-    let entry = logs.entry(id).or_default();
+    let log = log_of(state.inner(), &id);
+    let mut entry = log.lock().unwrap();
     use std::io::Write;
     if let Some(f) = entry.auto.as_mut() {
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -1039,8 +1061,8 @@ fn log_record_start(
         .append(true)
         .open(&path)
         .map_err(|e| e.to_string())?;
-    let mut logs = state.logs.lock().unwrap();
-    let entry = logs.entry(id).or_default();
+    let log = log_of(state.inner(), &id);
+    let mut entry = log.lock().unwrap();
     entry.record = Some(file);
     entry.record_path = Some(path.clone());
     Ok(path.to_string_lossy().into_owned())
@@ -1049,8 +1071,8 @@ fn log_record_start(
 /// 停止录制：关闭文件，返回录制文件路径。
 #[tauri::command]
 fn log_record_stop(state: State<AppState>, id: String) -> Result<Option<String>, String> {
-    let mut logs = state.logs.lock().unwrap();
-    let entry = logs.entry(id).or_default();
+    let log = log_of(state.inner(), &id);
+    let mut entry = log.lock().unwrap();
     let _ = entry.record.take();
     Ok(entry
         .record_path
@@ -1061,22 +1083,18 @@ fn log_record_stop(state: State<AppState>, id: String) -> Result<Option<String>,
 /// 导出 = 把该会话的自动记录文件复制到目标路径（连接期间持续写入，复制的是当前完整内容）。
 #[tauri::command]
 fn log_export_copy(state: State<AppState>, id: String, dest: String) -> Result<u64, String> {
-    let src = {
-        let logs = state.logs.lock().unwrap();
-        logs.get(&id).and_then(|e| e.auto_path.clone())
-    }
-    .ok_or("该会话还没有打开过连接，暂无记录可导出")?;
+    let src = existing_log(state.inner(), &id)
+        .and_then(|log| log.lock().unwrap().auto_path.clone())
+        .ok_or("该会话还没有打开过连接，暂无记录可导出")?;
     std::fs::copy(&src, &dest).map_err(|e| format!("复制失败：{e}"))
 }
 
 /// 用系统文件关联打开会话的自动记录日志（相当于资源管理器里双击它）。
 #[tauri::command]
 fn log_reveal(state: State<AppState>, id: String) -> Result<(), String> {
-    let path = {
-        let logs = state.logs.lock().unwrap();
-        logs.get(&id).and_then(|e| e.auto_path.clone())
-    }
-    .ok_or("该会话还没有打开过连接，暂无记录")?;
+    let path = existing_log(state.inner(), &id)
+        .and_then(|log| log.lock().unwrap().auto_path.clone())
+        .ok_or("该会话还没有打开过连接，暂无记录")?;
     if !path.exists() {
         return Err("记录文件不存在".into());
     }

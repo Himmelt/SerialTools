@@ -132,4 +132,14 @@ test('超长帧保护：超过上限立即切帧', () => {
   assert.equal(r.frames[0].bytes.length, MAX_FRAME_BYTES + 1);
 });
 
+test('重叠起始标记不产生空帧', () => {
+  /* 起始标记 AA AA 在数据里重叠出现，且 include 不含起始字节：
+     旧实现会因 from > to 切出一个零字节帧，界面上多出空行。 */
+  const st = newFramerState();
+  const cfg = delimOnly('AA AA', '', 'none');
+  const r = feedFrame(st, Uint8Array.from([0xaa, 0xaa, 0xaa, 0x01]), 1000, cfg);
+  assert.equal(r.frames.filter((f) => f.bytes.length === 0).length, 0);
+  assert.equal(hx(forceFlush(st, 'close')!.bytes), 'AA AA 01');
+});
+
 console.log(`\n${count} tests passed`);

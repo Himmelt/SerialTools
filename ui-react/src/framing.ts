@@ -11,8 +11,8 @@ export interface Frame {
 }
 
 export interface FramerState {
-  /** 尚未成帧的字节 */
-  buf: number[];
+  /** 尚未成帧的字节（Uint8Array 每字节只占 1 字节，避免 number[] 的 8 倍内存与 GC 压力） */
+  buf: Uint8Array;
   /** 缓冲首字节时间 */
   startTs: number | null;
   /** 最近一次收到字节的时间 */
@@ -25,7 +25,17 @@ export interface FramerState {
 export const MAX_FRAME_BYTES = 65536;
 
 export function newFramerState(): FramerState {
-  return { buf: [], startTs: null, lastTs: null, awaitingStart: true };
+  return { buf: new Uint8Array(0), startTs: null, lastTs: null, awaitingStart: true };
+}
+
+/** 追加字节并返回新缓冲（帧通常很短，复制成本可忽略；避免 number[] 的逐字节装箱） */
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  if (!a.length) return b.slice();
+  if (!b.length) return a;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
 }
 
 /** 解析十六进制标记，兼容 "AA 55"、"AA55"、"0xAA,0x55" 等写法 */
@@ -39,7 +49,7 @@ export function parseHexPattern(text: string): number[] {
   return out;
 }
 
-function indexOf(hay: number[], needle: number[], from: number): number {
+function indexOf(hay: Uint8Array, needle: number[], from: number): number {
   if (!needle.length) return -1;
   const last = hay.length - needle.length;
   for (let i = Math.max(0, from); i <= last; i++) {
@@ -57,9 +67,9 @@ function indexOf(hay: number[], needle: number[], from: number): number {
 
 function takeAll(state: FramerState, source: FrameSource): Frame | null {
   if (!state.buf.length) return null;
-  const bytes = Uint8Array.from(state.buf);
+  const bytes = state.buf.slice();
   const ts = state.lastTs ?? state.startTs ?? Date.now();
-  state.buf = [];
+  state.buf = new Uint8Array(0);
   state.startTs = null;
   state.awaitingStart = true;
   return { bytes, ts, source };
@@ -77,7 +87,8 @@ function takeUntil(
   const keepEnd = include === 'both' || include === 'end';
   const from = keepStart ? 0 : Math.min(startLen, state.buf.length);
   const to = keepEnd ? endIndex + endLen : endIndex;
-  const bytes = Uint8Array.from(state.buf.slice(from, to));
+  /* from > to 时 slice 返回空，属于标记重叠的退化情况，调用方会跳过空帧 */
+  const bytes = state.buf.slice(from, to);
   state.buf = state.buf.slice(endIndex + endLen);
   state.startTs = state.buf.length ? state.startTs : null;
   state.awaitingStart = true;
@@ -93,8 +104,9 @@ function takeAtNextStart(
   ts: number
 ): Frame {
   const keepStart = include === 'both' || include === 'start';
-  const from = keepStart ? 0 : Math.min(startLen, state.buf.length);
-  const bytes = Uint8Array.from(state.buf.slice(from, nextIdx));
+  /* 起点最多跳到下一帧帧头；重叠标记下 nextIdx 可能小于 startLen，夹紧避免出现空帧 */
+  const from = keepStart ? 0 : Math.min(startLen, nextIdx);
+  const bytes = state.buf.slice(from, nextIdx);
   state.buf = state.buf.slice(nextIdx);
   state.startTs = ts;
   state.awaitingStart = false;
@@ -121,7 +133,7 @@ export function feedFrame(
     if (f) frames.push(f);
   }
 
-  for (const b of bytes) state.buf.push(b);
+  state.buf = concatBytes(state.buf, bytes);
   if (state.startTs === null) state.startTs = ts;
   state.lastTs = ts;
 
@@ -131,7 +143,7 @@ export function feedFrame(
         const idx = indexOf(state.buf, start, 0);
         if (idx < 0) {
           /* 起始标记之前的噪声丢弃，等待下一次同步 */
-          state.buf = [];
+          state.buf = new Uint8Array(0);
           state.startTs = null;
           break;
         }
@@ -143,10 +155,13 @@ export function feedFrame(
       /* 从 1 开始找，避免把当前帧自己的帧头当成下一帧边界 */
       const startIdx = start.length && !state.awaitingStart ? indexOf(state.buf, start, 1) : -1;
       if (endIdx < 0 && startIdx < 0) break;
+      /* 标记重叠/包含时可能切出零字节帧，直接跳过，避免界面上多出空行 */
       if (endIdx >= 0 && (startIdx < 0 || endIdx <= startIdx)) {
-        frames.push(takeUntil(state, endIdx, end.length, start.length, cfg.delimiter.include, ts));
+        const f = takeUntil(state, endIdx, end.length, start.length, cfg.delimiter.include, ts);
+        if (f.bytes.length) frames.push(f);
       } else {
-        frames.push(takeAtNextStart(state, startIdx, start.length, cfg.delimiter.include, ts));
+        const f = takeAtNextStart(state, startIdx, start.length, cfg.delimiter.include, ts);
+        if (f.bytes.length) frames.push(f);
       }
     }
   }
