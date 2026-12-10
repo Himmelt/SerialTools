@@ -97,7 +97,8 @@ export function RightPanel() {
   const ratio = dragRatio ?? settings.presetRatio;
 
   const sid = active?.id ?? '';
-  const presets = settings.presets;
+  /* 预设按实例隔离：每个选项卡维护自己的发送预设 */
+  const presets = active?.presets ?? [];
   const checkedCount = presets.filter((p) => p.checked).length;
 
   const submitPreset = () => {

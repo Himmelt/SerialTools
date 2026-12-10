@@ -101,6 +101,10 @@ export interface Session {
   recv: RecvOptions;
   send: SendOptions;
   draft: string;
+  /** 该实例自己的发送预设（随会话持久化） */
+  presets: Preset[];
+  /** 该实例自己的发送历史（最近 20 条，去重，随会话持久化） */
+  history: HistoryItem[];
 }
 
 export interface SendItem {
@@ -339,9 +343,21 @@ export interface Settings extends Density {
   invisTagFg: string;
   invisTagBg: string;
   sendHeight: number;
+  /** 新建实例时的默认预设模板；已有实例各自维护自己的 presets */
   presets: Preset[];
-  /** 重启后恢复的选项卡 */
-  sessions: Array<{ name: string; tab: Tab; params: SessionParams; customName?: string }>;
+  /** 重启后恢复的选项卡（含各实例的收发配置、草稿、预设与历史） */
+  sessions: Array<{
+    name: string;
+    tab: Tab;
+    params: SessionParams;
+    customName?: string;
+    /** 以下为各实例的持久化状态；旧配置缺失时回退到默认值 */
+    recv?: RecvOptions;
+    send?: SendOptions;
+    draft?: string;
+    presets?: Preset[];
+    history?: HistoryItem[];
+  }>;
   activeIndex: number;
 }
 

@@ -21,7 +21,9 @@ import {
   type HistoryItem,
   type LineDir,
   type Preset,
+  type RecvOptions,
   type SendItem,
+  type SendOptions,
   type Session,
   type SessionParams,
   type Settings,
@@ -29,7 +31,13 @@ import {
   type LogLine,
 } from './types';
 import { decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
-import { feedFrame, forceFlush, frameConfigSignature, newFramerState } from './framing';
+import {
+  feedFrame,
+  forceFlush,
+  frameConfigSignature,
+  newFramerState,
+  parseHexPattern,
+} from './framing';
 import type { FrameConfig } from './types';
 
 const HIST_LIMIT = 20;
@@ -76,6 +84,8 @@ export interface Store {
   stopLoops: () => void;
   history: HistoryItem[];
   clearHistory: () => void;
+  /** 立即把当前配置与会话状态写盘（退出前调用，绕过防抖） */
+  flushPersist: () => void;
   addPreset: (p: Omit<Preset, 'id'>) => void;
   removePreset: (id: string) => void;
   togglePresetChecked: (id: string, checked: boolean) => void;
@@ -140,12 +150,57 @@ function fileDelta(lines: LogLine[], st: LogFileState | null): { delta: string; 
   return { delta, st: { id: last.id, written: plain(last).length, pending: true } };
 }
 
-function makeSession(name: string, tab: Tab, params?: SessionParams, customName?: string): Session {
+/** 恢复实例时用到的持久化片段（旧配置可能缺字段，全部可选） */
+interface SavedSessionState {
+  recv?: Partial<RecvOptions>;
+  send?: Partial<SendOptions>;
+  draft?: string;
+  presets?: Preset[];
+  history?: HistoryItem[];
+}
+
+function makeSession(
+  name: string,
+  tab: Tab,
+  params?: SessionParams,
+  customName?: string,
+  saved?: SavedSessionState
+): Session {
   /* 旧配置里没有 localHost 等新字段，逐层补默认值，避免受控输入变成 undefined */
   const d = defaultParams();
   const merged: SessionParams = params
     ? { serial: { ...d.serial, ...params.serial }, net: { ...d.net, ...params.net } }
     : d;
+
+  /* 断帧规则嵌套较深，逐层合并，避免旧配置缺字段时受控输入变 undefined */
+  const baseFrame: FrameConfig = {
+    gap: { kind: 'gap', enabled: true, gapMs: 30 },
+    delimiter: { kind: 'delimiter', enabled: false, startHex: '', endHex: '', include: 'both' },
+  };
+  const savedRecv = saved?.recv ?? {};
+  const savedFrame = savedRecv.frameRules;
+  const recv: RecvOptions = {
+    hex: false,
+    ts: true,
+    encoding: 'utf-8',
+    wrap: true,
+    ...savedRecv,
+    /* 重启后不应停留在「暂停显示」状态 */
+    paused: false,
+    frameRules: {
+      gap: { ...baseFrame.gap, ...(savedFrame?.gap ?? {}) },
+      delimiter: { ...baseFrame.delimiter, ...(savedFrame?.delimiter ?? {}) },
+    },
+  };
+  const send: SendOptions = {
+    hex: false,
+    eol: '\\r\\n',
+    loopMs: 1000,
+    ...(saved?.send ?? {}),
+    /* 定时发送是运行时开关，重启后不自动开始 */
+    timer: false,
+  };
+
   return {
     id: uid('s'),
     name,
@@ -158,20 +213,30 @@ function makeSession(name: string, tab: Tab, params?: SessionParams, customName?
     tx: 0,
     lines: [],
     pendingCount: 0,
-    recv: {
-      hex: false,
-      ts: true,
-      encoding: 'utf-8',
-      paused: false,
-      wrap: true,
-      frameRules: {
-        gap: { kind: 'gap', enabled: true, gapMs: 30 },
-        delimiter: { kind: 'delimiter', enabled: false, startHex: '', endHex: '', include: 'both' },
-      },
-    },
-    send: { hex: false, eol: '\\r\\n', loopMs: 1000, timer: false },
-    draft: '',
+    recv,
+    send,
+    draft: saved?.draft ?? '',
+    /* 预设与历史做浅拷贝，避免多个实例共享同一数组引用 */
+    presets: (saved?.presets ?? []).map((p) => ({ ...p })),
+    history: (saved?.history ?? []).slice(0, HIST_LIMIT),
   };
+}
+
+/** 把当前会话列表压成可持久化快照（含各实例的收发配置、草稿、预设与历史） */
+function snapshotSessions(list: Session[], activeId: string) {
+  const snap = list.map((s) => ({
+    name: s.name,
+    customName: s.customName,
+    tab: s.tab,
+    params: s.params,
+    recv: s.recv,
+    send: s.send,
+    draft: s.draft,
+    presets: s.presets,
+    history: s.history,
+  }));
+  const idx = Math.max(0, list.findIndex((s) => s.id === activeId));
+  return { snap, idx };
 }
 
 /** 本地时间戳：2026-12-09 17-30-12-123 */
@@ -190,7 +255,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [activeId, setActiveId] = useState('');
   const [page, setPage] = useState<'session' | 'config' | 'history'>('session');
   const [ports, setPorts] = useState<PortItem[]>([]);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
   const [loops, setLoops] = useState<string[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -234,23 +298,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     frameTimerRef.current.delete(sid);
   }, []);
 
-  /** 静默间隔到点后收帧；通过 scheduleRef 间接调用 flush，避免与 flush 形成闭包循环 */
-  const armFrameTimer = useCallback(
-    (sid: string, waitMs: number) => {
-      clearFrameTimer(sid);
-      const t = window.setTimeout(() => {
-        frameTimerRef.current.delete(sid);
-        const st = frameStateRef.current.get(sid);
-        if (!st) return;
-        const f = forceFlush(st, 'timer');
-        if (!f) return;
-        queueRef.current.push({ id: sid, ts: f.ts, data: f.bytes, bytes: f.bytes.length, framed: true });
-        scheduleRef.current();
-      }, waitMs);
-      frameTimerRef.current.set(sid, t);
-    },
-    [clearFrameTimer]
-  );
+  /**
+   * 静默间隔到点后收帧；通过 scheduleRef 间接调用 flush，避免与 flush 形成闭包循环。
+   * mode='gapOnly'：纯间隔断帧。定时器从首字节起算、不被后续数据重置，
+   *   作为「最长 waitMs 必成帧」兜底——否则持续数据流会把静默期无限推后，
+   *   字节数在涨、收发栏却一片空白。相邻字节间隔超阈值的即时切帧仍由 feedFrame 负责。
+   * mode='mixed'：间隔 + 起止标记同时启用。切帧由标记完成，定时器只是静默收尾，
+   *   每批数据都要重置（见 flush 里 forceFlush+clearFrameTimer）。否则固定间隔强制收帧
+   *   会把「半个帧」切走，并把 framer 重置为 awaitingStart，导致下一批的帧头前字节被当噪声丢弃。
+   */
+  const armFrameTimer = useCallback((sid: string, waitMs: number, mode: 'gapOnly' | 'mixed') => {
+    if (mode === 'gapOnly' && frameTimerRef.current.has(sid)) return;
+    const prev = frameTimerRef.current.get(sid);
+    if (prev) window.clearTimeout(prev);
+    const t = window.setTimeout(() => {
+      frameTimerRef.current.delete(sid);
+      const st = frameStateRef.current.get(sid);
+      if (!st) return;
+      const f = forceFlush(st, 'timer');
+      if (!f) return;
+      queueRef.current.push({ id: sid, ts: f.ts, data: f.bytes, bytes: f.bytes.length, framed: true });
+      scheduleRef.current();
+    }, waitMs);
+    frameTimerRef.current.set(sid, t);
+  }, []);
 
   const pushFrame = useCallback((sid: string, frame: { ts: number; bytes: Uint8Array }) => {
     queueRef.current.push({
@@ -368,6 +439,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         const cfg: FrameConfig = s.recv.frameRules;
         const framingOn = cfg.gap.enabled || cfg.delimiter.enabled;
+        /* 起止标记是否真正可用：只要有一端配置了标记，切帧就以标记为准。
+           混合模式下不能挂「固定间隔强制收帧」定时器：那会把半个缓冲切走、重置同步状态，
+           导致标记之前的字节（如帧头）在下一批被当噪声丢弃。间隔只作为静默兜底由 feedFrame 判断。 */
+        const delimUsable =
+          cfg.delimiter.enabled &&
+          (parseHexPattern(cfg.delimiter.startHex).length > 0 ||
+            parseHexPattern(cfg.delimiter.endHex).length > 0);
         const st = getFrameState(s.id);
         const frames: Array<{ ts: number; bytes: Uint8Array }> = [];
         const raw: QueuedChunk[] = [];
@@ -387,7 +465,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             raw.push(it);
           }
         }
-        if (waitMs != null) armFrameTimer(s.id, waitMs);
+        if (waitMs != null && !delimUsable) armFrameTimer(s.id, waitMs, 'gapOnly');
+        else if (waitMs != null) armFrameTimer(s.id, waitMs, 'mixed');
         else clearFrameTimer(s.id);
 
         let lines = s.lines;
@@ -580,7 +659,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addSession = useCallback(() => {
     const n = sessionsRef.current.length + 1;
-    const s = makeSession(`接口 ${n}`, 'serial');
+    /* 新实例继承「默认预设」模板，之后各自独立维护 */
+    const s = makeSession(`接口 ${n}`, 'serial', undefined, undefined, {
+      presets: settingsRef.current.presets,
+    });
     setSessions((prev) => [...prev, s]);
     setActiveId(s.id);
     setPage('session');
@@ -615,12 +697,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   /* ---------------- 发送 / 历史 / 循环 ---------------- */
 
-  const record = useCallback((item: SendItem) => {
+  const record = useCallback((sid: string, item: SendItem) => {
     const key = itemKey(item);
-    setHistory((prev) => {
-      const next = [{ ...item, key, ts: Date.now() }, ...prev.filter((h) => h.key !== key)];
-      return next.length > HIST_LIMIT ? next.slice(0, HIST_LIMIT) : next;
-    });
+    setSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== sid) return s;
+        const next = [{ ...item, key, ts: Date.now() }, ...s.history.filter((h) => h.key !== key)];
+        return { ...s, history: next.length > HIST_LIMIT ? next.slice(0, HIST_LIMIT) : next };
+      })
+    );
   }, []);
 
   const sendItem = useCallback(
@@ -663,7 +748,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const shown = item.hex ? toHex(dataBytes) : item.text;
         pushLine(sid, 'tx', shown, toHex(dataBytes), eol || undefined);
         setSessions((prev) => prev.map((x) => (x.id === sid ? { ...x, tx: x.tx + bytes.length } : x)));
-        record(item);
+        record(sid, item);
         return true;
       } catch (e) {
         sys(sid, `发送失败：${String(e)}`);
@@ -764,17 +849,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [persist]
   );
 
-  /* 选项卡变化后写回配置（防抖），退出前再刷一次 */
+  /* 立即落盘：退出 / 切到后台时绕过防抖，保证最后的输入不丢 */
+  const flushPersist = useCallback(() => {
+    window.clearTimeout(persistTimer.current);
+    const { snap, idx } = snapshotSessions(sessionsRef.current, activeIdRef.current);
+    const next = { ...settingsRef.current, sessions: snap, activeIndex: idx };
+    void api.saveConfig({ commands: legacyCommands.current, settings: next }).catch(() => undefined);
+  }, []);
+
+  /* 选项卡变化后写回配置（防抖） */
   useEffect(() => {
     if (!ready) return;
     const t = window.setTimeout(() => {
-      const snap = sessionsRef.current.map((s) => ({
-        name: s.name,
-        customName: s.customName,
-        tab: s.tab,
-        params: s.params,
-      }));
-      const idx = Math.max(0, sessionsRef.current.findIndex((s) => s.id === activeIdRef.current));
+      const { snap, idx } = snapshotSessions(sessionsRef.current, activeIdRef.current);
       const cur = settingsRef.current;
       const same = JSON.stringify(cur.sessions) === JSON.stringify(snap) && cur.activeIndex === idx;
       if (same) return;
@@ -784,6 +871,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }, 500);
     return () => window.clearTimeout(t);
   }, [sessions, activeId, ready, persist]);
+
+  /* 窗口关闭 / 切后台时立即落盘兜底 */
+  useEffect(() => {
+    const flush = () => flushPersist();
+    window.addEventListener('beforeunload', flush);
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [flushPersist]);
 
   /* ---------------- 主题 / 外观应用到 DOM ---------------- */
 
@@ -864,15 +965,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
         setSettings(merged);
 
+        /* 旧配置没有 per-session 预设：用全局默认预设补齐；已显式存过（含空数组）则尊重原值 */
+        const defaultPresets = (merged.presets ?? []).map((p) => ({ ...p }));
         const restored = (merged.sessions ?? []).map((x) =>
-          makeSession(x.name, x.tab, x.params, x.customName)
+          makeSession(x.name, x.tab, x.params, x.customName, {
+            recv: x.recv,
+            send: x.send,
+            draft: x.draft,
+            presets: Array.isArray(x.presets) ? x.presets : defaultPresets,
+            history: x.history,
+          })
         );
-        const list = restored.length ? restored : [makeSession('COM1', 'serial')];
+        const list = restored.length
+          ? restored
+          : [makeSession('COM1', 'serial', undefined, undefined, { presets: defaultPresets })];
         setSessions(list);
         const idx = Math.min(Math.max(merged.activeIndex ?? 0, 0), list.length - 1);
         setActiveId(list[idx].id);
       } catch {
-        const s = makeSession('COM1', 'serial');
+        const s = makeSession('COM1', 'serial', undefined, undefined, {
+          presets: DEFAULT_SETTINGS.presets,
+        });
         setSessions([s]);
         setActiveId(s.id);
       }
@@ -948,16 +1061,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     toggleRecord,
     setPaused,
     stopLoops: () => stopLoopsOf(activeIdRef.current),
-    history,
-    clearHistory: () => setHistory([]),
-    addPreset: (p) =>
-      updateSettings({ presets: [...settingsRef.current.presets, { ...p, id: uid('p') }] }),
-    removePreset: (id) =>
-      updateSettings({ presets: settingsRef.current.presets.filter((x) => x.id !== id) }),
-    togglePresetChecked: (id, checked) =>
-      updateSettings({
-        presets: settingsRef.current.presets.map((x) => (x.id === id ? { ...x, checked } : x)),
-      }),
+    /* 历史与预设都挂在当前实例上，随会话一起持久化 */
+    history: active?.history ?? [],
+    flushPersist,
+    clearHistory: () => {
+      const sid = activeIdRef.current;
+      setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, history: [] } : s)));
+    },
+    addPreset: (p) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sid ? { ...s, presets: [...s.presets, { ...p, id: uid('p') }] } : s
+        )
+      );
+    },
+    removePreset: (id) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sid ? { ...s, presets: s.presets.filter((x) => x.id !== id) } : s
+        )
+      );
+    },
+    togglePresetChecked: (id, checked) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sid
+            ? { ...s, presets: s.presets.map((x) => (x.id === id ? { ...x, checked } : x)) }
+            : s
+        )
+      );
+    },
     loops,
     toggleLoop,
     toastMsg,

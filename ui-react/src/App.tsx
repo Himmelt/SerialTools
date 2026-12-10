@@ -35,6 +35,7 @@ function Shell() {
     toggleRecord,
     setPage,
     stopLoops,
+    flushPersist,
   } = useStore();
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<{ side: number; left: number; right: number } | null>(null);
@@ -225,6 +226,8 @@ function Shell() {
         onCancel={() => setCloseAsk(null)}
         onConfirm={() => {
           setCloseAsk(null);
+          /* 先把各实例的最新状态落盘，再退出，避免最后的输入丢失 */
+          flushPersist();
           void api.forceExit();
         }}
       />
