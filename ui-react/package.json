@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:framing": "node --experimental-strip-types ../tools/framing-test.mts",
+    "test:framing": "node --experimental-strip-types ../tests/framing-test.mts",
+    "test:persist": "node --experimental-strip-types ../tests/session-persist-test.mts",
+    "test": "npm run test:framing && npm run test:persist",
     "preview": "vite preview"
   },
   "dependencies": {
