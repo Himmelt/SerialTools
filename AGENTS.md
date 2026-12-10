@@ -10,7 +10,6 @@
 | `src-tauri/` | Rust 后端（Tauri v2），逻辑集中在 `src/main.rs` |
 | `ui-react/` | 前端（React + Vite），源码在 `src/`；`session.ts` 为会话持久化纯逻辑 |
 | `tests/` | Node 单元测试（`*.mts`），不经构建直接运行 |
-| `tools/icons/` | 图标设计期辅助脚本（非运行时） |
 | `dist/` | 构建产物（已忽略，不入库） |
 
 ## 环境与工具链
@@ -88,6 +87,42 @@ node --experimental-strip-types tests/session-persist-test.mts
 cd src-tauri
 cargo test
 ```
+
+## 图标资产（按需处理，不常驻脚本）
+
+图标不是每次构建都需要，仓库**只保留成品，不保留生成脚本**。
+需要改图标时，按下面的方法临时处理即可。
+
+### 应用图标（exe / 任务栏）
+
+- 唯一设计源：`src-tauri/icons/icon.svg`。改图标只改这个 SVG，不要手工编辑位图。
+- 生成流程：
+  1. 对每个目标尺寸**按矢量重新渲染**（不要从大图缩放，否则小尺寸会糊）：
+     常用 16 / 20 / 24 / 32 / 40 / 48 / 64 / 96 / 128 / 256 / 512。
+  2. 打包 ICO：≤48px 用 32 位 BMP，更大尺寸用 PNG（兼容性与压缩率的折中）。
+  3. 产出 Tauri 需要的 `icon.ico`、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png`。
+- 设计要点：16px 任务栏尺寸下线条必须清晰；渐变与主题强调色同族，避免纯平色。
+
+### 界面图标（Office 365 / Fluent UI）
+
+侧栏等界面图标来自微软开源图标库 **Fluent UI System Icons**（Office 365 同款，MIT 许可）。
+
+- 来源：npm 包 `@fluentui/svg-icons`，
+  上游 <https://github.com/microsoft/fluentui-system-icons>。
+- 获取（二选一）：
+  - 安装依赖后，直接从 `node_modules/@fluentui/svg-icons/icons/` 取；
+  - 不想装依赖时：`npm pack @fluentui/svg-icons@<版本>` 解压，
+    图标在 `package/icons/*.svg`。
+- 使用：
+  1. 选 `*_24_regular.svg`（24px 常规线宽，与侧栏风格一致）。
+  2. 把 SVG 里的 `<path d="...">` 内联到 `ui-react/src/components/icons.tsx`。
+  3. 原文件通常是 `fill="#212121"`，内联时统一改为 `fill="currentColor"`，
+     让图标跟随主题与选中态颜色。
+- 建议固定版本，避免不同版本线宽不一致。
+
+> 注意：Fluent UI System Icons 里的 `filter_*` 是三条横线，不是漏斗。
+> 需要漏斗时用同一套 Office 图标的 Segoe MDL2 版本
+> （`@fluentui/react-icons-mdl2` 的 `FilterIcon`，viewBox `0 0 2048 2048`），内联到组件中。
 
 ## 编码约定
 
