@@ -14,6 +14,19 @@ use tauri_plugin_dialog::DialogExt;
 
 // ---------------------------------------------------------------- state
 
+/// 获取锁并忽略「中毒」：某个持锁线程 panic 后，锁会进入中毒状态，
+/// 若继续用 `lock().unwrap()`，之后每次加锁都会再次 panic，导致整个应用连锁崩溃。
+/// 这里统一取回内部数据继续用——串口工具的状态即使某一刻不一致，也远好过直接崩掉。
+trait LockExt<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> LockExt<T> for Mutex<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 type SharedSession = Arc<Mutex<Session>>;
 
@@ -95,7 +108,7 @@ struct SessionLog {
 }
 
 fn session_of(state: &AppState, id: &str) -> SharedSession {
-    let mut map = state.sessions.lock().unwrap();
+    let mut map = state.sessions.lock_ok();
     map.entry(id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(Session::default())))
         .clone()
@@ -104,7 +117,7 @@ fn session_of(state: &AppState, id: &str) -> SharedSession {
 /// 取（必要时创建）某会话的日志条目。外层锁只持有到 clone 完成，
 /// 写盘时只锁该会话自己的内层锁，不同会话之间互不阻塞。
 fn log_of(state: &AppState, id: &str) -> Arc<Mutex<SessionLog>> {
-    let mut map = state.logs.lock().unwrap();
+    let mut map = state.logs.lock_ok();
     map.entry(id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(SessionLog::default())))
         .clone()
@@ -112,7 +125,7 @@ fn log_of(state: &AppState, id: &str) -> Arc<Mutex<SessionLog>> {
 
 /// 只读取已存在的日志条目（不创建），用于导出/定位这类不该产生副作用的操作。
 fn existing_log(state: &AppState, id: &str) -> Option<Arc<Mutex<SessionLog>>> {
-    state.logs.lock().unwrap().get(id).cloned()
+    state.logs.lock_ok().get(id).cloned()
 }
 
 #[derive(Clone, Serialize)]
@@ -265,7 +278,7 @@ fn spawn_udp_reader(
             }
             match sock.recv_from(&mut buf) {
                 Ok((n, peer)) => {
-                    *last_peer.lock().unwrap() = Some(peer);
+                    *last_peer.lock_ok() = Some(peer);
                     notifier(Notice::Rx(RxEvent {
                         data: buf[..n].to_vec(),
                         ts: now_ms(),
@@ -291,7 +304,7 @@ fn spawn_udp_reader(
 }
 
 fn close_session(session: &SharedSession) {
-    let mut s = session.lock().unwrap();
+    let mut s = session.lock_ok();
     if let Some(stop) = s.stop.take() {
         stop.store(true, Ordering::Relaxed);
     }
@@ -317,7 +330,7 @@ fn auto_close_hook(
 ) -> ExitHook {
     Box::new(move |reason| {
         {
-            let mut s = session.lock().unwrap();
+            let mut s = session.lock_ok();
             let is_current = s
                 .stop
                 .as_ref()
@@ -454,7 +467,7 @@ fn open_serial_core(
         waiting: false,
         local: None,
     };
-    let mut s = session.lock().unwrap();
+    let mut s = session.lock_ok();
     s.writer = Some(Arc::new(Mutex::new(Box::new(port) as Box<dyn Write + Send>)));
     s.stop = Some(stop);
     s.info = Some(info.clone());
@@ -501,7 +514,7 @@ struct UdpWriter {
 impl Write for UdpWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let target = if self.reply_to_source {
-            self.last_peer.lock().unwrap().unwrap_or(self.peer)
+            self.last_peer.lock_ok().unwrap_or(self.peer)
         } else {
             self.peer
         };
@@ -595,7 +608,7 @@ fn spawn_accept(
                     local: waiting_info.local.clone(),
                 };
                 {
-                    let mut s = session.lock().unwrap();
+                    let mut s = session.lock_ok();
                     if let Some(old) = s.stop.take() {
                         old.store(true, Ordering::Relaxed);
                     }
@@ -614,7 +627,7 @@ fn spawn_accept(
                     if hook_listener_stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    let mut s = hook_session.lock().unwrap();
+                    let mut s = hook_session.lock_ok();
                     let is_current = s
                         .stop
                         .as_ref()
@@ -642,7 +655,28 @@ fn spawn_accept(
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
             }
-            Err(_) => return,
+            Err(_) => {
+                /* 监听线程异常退出（非用户主动关闭）：清掉后端状态并通知前端，
+                   否则界面会一直显示「监听中」，实际已经不再接收连接。 */
+                if !listener_stop.load(Ordering::Relaxed) {
+                    {
+                        let mut s = session.lock_ok();
+                        let is_current = s
+                            .listener_stop
+                            .as_ref()
+                            .map(|x| Arc::ptr_eq(x, &listener_stop))
+                            .unwrap_or(false);
+                        if is_current {
+                            s.info = None;
+                            s.writer = None;
+                            s.stop = None;
+                            s.listener_stop = None;
+                        }
+                    }
+                    notifier(Notice::Closed("监听已停止".into()));
+                }
+                return;
+            }
         }
     });
 }
@@ -673,7 +707,7 @@ fn open_net_core(
                 waiting: false,
                 local,
             };
-            let mut s = session.lock().unwrap();
+            let mut s = session.lock_ok();
             s.writer = Some(Arc::new(Mutex::new(Box::new(stream) as Box<dyn Write + Send>)));
             s.stop = Some(stop);
             s.info = Some(info.clone());
@@ -705,7 +739,7 @@ fn open_net_core(
                 listener_stop.clone(),
                 info.clone(),
             );
-            let mut s = session.lock().unwrap();
+            let mut s = session.lock_ok();
             s.listener_stop = Some(listener_stop);
             s.info = Some(info.clone());
             Ok(info)
@@ -750,7 +784,7 @@ fn open_net_core(
                 last_peer,
                 reply_to_source: cfg.reply_to_source,
             };
-            let mut s = session.lock().unwrap();
+            let mut s = session.lock_ok();
             s.writer = Some(Arc::new(Mutex::new(Box::new(writer) as Box<dyn Write + Send>)));
             s.stop = Some(stop);
             s.info = Some(info.clone());
@@ -780,22 +814,22 @@ fn close_conn(state: State<AppState>, id: String) {
 /// 关闭选项卡：断开连接并彻底释放该会话。
 #[tauri::command]
 fn drop_session(state: State<AppState>, id: String) {
-    if let Some(session) = state.sessions.lock().unwrap().remove(&id) {
+    if let Some(session) = state.sessions.lock_ok().remove(&id) {
         close_session(&session);
     }
     // 关掉该会话的落盘句柄；auto 文件保留在磁盘上，重新打开会重建
-    state.logs.lock().unwrap().remove(&id);
+    state.logs.lock_ok().remove(&id);
 }
 
 #[tauri::command]
 fn get_status(state: State<AppState>, id: String) -> Option<ConnInfo> {
-    session_of(&state, &id).lock().unwrap().info.clone()
+    session_of(&state, &id).lock_ok().info.clone()
 }
 
 /// 写出并等待结果；写不进去（对端不收）时最多等 SEND_TIMEOUT，避免界面无限期挂起。
 fn send_core(session: &SharedSession, data: Vec<u8>) -> Result<usize, String> {
     let (writer, waiting) = {
-        let s = session.lock().unwrap();
+        let s = session.lock_ok();
         (
             s.writer.clone(),
             s.info.as_ref().map(|i| i.waiting).unwrap_or(false),
@@ -888,12 +922,12 @@ fn encode_text_bytes(enc: &str, text: &str) -> Vec<u8> {
 
 #[tauri::command]
 fn get_config(state: State<AppState>) -> AppConfig {
-    state.config.lock().unwrap().clone()
+    state.config.lock_ok().clone()
 }
 
 #[tauri::command]
 fn save_config(state: State<AppState>, config: AppConfig) -> Result<(), String> {
-    let path = state.config_path.lock().unwrap().clone();
+    let path = state.config_path.lock_ok().clone();
     let path = path.ok_or("配置路径未初始化")?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -907,7 +941,7 @@ fn save_config(state: State<AppState>, config: AppConfig) -> Result<(), String> 
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
-    *state.config.lock().unwrap() = config;
+    *state.config.lock_ok() = config;
     Ok(())
 }
 
@@ -1012,7 +1046,7 @@ fn log_reset(
         .open(&path)
         .map_err(|e| e.to_string())?;
     let log = log_of(state.inner(), &id);
-    let mut entry = log.lock().unwrap();
+    let mut entry = log.lock_ok();
     entry.auto = Some(file);
     entry.auto_path = Some(path.clone());
     Ok(path.to_string_lossy().into_owned())
@@ -1022,7 +1056,7 @@ fn log_reset(
 #[tauri::command]
 fn log_append(state: State<AppState>, id: String, text: String) -> Result<(), String> {
     let log = log_of(state.inner(), &id);
-    let mut entry = log.lock().unwrap();
+    let mut entry = log.lock_ok();
     use std::io::Write;
     if let Some(f) = entry.auto.as_mut() {
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -1062,7 +1096,7 @@ fn log_record_start(
         .open(&path)
         .map_err(|e| e.to_string())?;
     let log = log_of(state.inner(), &id);
-    let mut entry = log.lock().unwrap();
+    let mut entry = log.lock_ok();
     entry.record = Some(file);
     entry.record_path = Some(path.clone());
     Ok(path.to_string_lossy().into_owned())
@@ -1072,7 +1106,7 @@ fn log_record_start(
 #[tauri::command]
 fn log_record_stop(state: State<AppState>, id: String) -> Result<Option<String>, String> {
     let log = log_of(state.inner(), &id);
-    let mut entry = log.lock().unwrap();
+    let mut entry = log.lock_ok();
     let _ = entry.record.take();
     Ok(entry
         .record_path
@@ -1084,7 +1118,7 @@ fn log_record_stop(state: State<AppState>, id: String) -> Result<Option<String>,
 #[tauri::command]
 fn log_export_copy(state: State<AppState>, id: String, dest: String) -> Result<u64, String> {
     let src = existing_log(state.inner(), &id)
-        .and_then(|log| log.lock().unwrap().auto_path.clone())
+        .and_then(|log| log.lock_ok().auto_path.clone())
         .ok_or("该会话还没有打开过连接，暂无记录可导出")?;
     std::fs::copy(&src, &dest).map_err(|e| format!("复制失败：{e}"))
 }
@@ -1093,7 +1127,7 @@ fn log_export_copy(state: State<AppState>, id: String, dest: String) -> Result<u
 #[tauri::command]
 fn log_reveal(state: State<AppState>, id: String) -> Result<(), String> {
     let path = existing_log(state.inner(), &id)
-        .and_then(|log| log.lock().unwrap().auto_path.clone())
+        .and_then(|log| log.lock_ok().auto_path.clone())
         .ok_or("该会话还没有打开过连接，暂无记录")?;
     if !path.exists() {
         return Err("记录文件不存在".into());
@@ -1108,7 +1142,7 @@ fn log_reveal(state: State<AppState>, id: String) -> Result<(), String> {
 /// 弹出“另存为”对话框（系统自带覆盖确认）。用户取消时返回 None。
 #[tauri::command]
 async fn pick_save_path(app: AppHandle, default_name: String) -> Result<Option<String>, String> {
-    let start_dir = LAST_SAVE_DIR.lock().unwrap().clone().unwrap_or_else(documents_dir);
+    let start_dir = LAST_SAVE_DIR.lock_ok().clone().unwrap_or_else(documents_dir);
     let default_name = bump_duplicate_name(&start_dir, &default_name);
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
@@ -1126,7 +1160,7 @@ async fn pick_save_path(app: AppHandle, default_name: String) -> Result<Option<S
         Some(p) => {
             let path = p.into_path().map_err(|e| e.to_string())?;
             if let Some(parent) = path.parent() {
-                *LAST_SAVE_DIR.lock().unwrap() = Some(parent.to_path_buf());
+                *LAST_SAVE_DIR.lock_ok() = Some(parent.to_path_buf());
             }
             Ok(Some(path.to_string_lossy().into_owned()))
         }
@@ -1334,7 +1368,7 @@ fn open_session_count(app: &AppHandle) -> usize {
         .lock()
         .unwrap()
         .values()
-        .filter(|s| s.lock().unwrap().info.is_some())
+        .filter(|s| s.lock_ok().info.is_some())
         .count();
     count
 }
@@ -1583,8 +1617,8 @@ fn main() {
                 .and_then(|s| serde_json::from_str::<AppConfig>(&s).ok())
                 .unwrap_or_default();
             let state = app.state::<AppState>();
-            *state.config.lock().unwrap() = cfg;
-            *state.config_path.lock().unwrap() = Some(path);
+            *state.config.lock_ok() = cfg;
+            *state.config_path.lock_ok() = Some(path);
 
             if let Some(w) = app.get_webview_window("main") {
                 fit_and_center(&w);
@@ -1644,7 +1678,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let n: Notifier = Arc::new(move |notice| {
-            let _ = tx.lock().unwrap().send(notice);
+            let _ = tx.lock_ok().send(notice);
         });
         (n, rx)
     }
@@ -1799,7 +1833,7 @@ mod tests {
         let (server_side, _) = listener.accept().unwrap();
 
         assert!(
-            session.lock().unwrap().info.is_some(),
+            session.lock_ok().info.is_some(),
             "连接建立后 info 应置位"
         );
 
@@ -1811,7 +1845,7 @@ mod tests {
 
         // 收到 Closed 时 auto_close_hook 已先清理 info
         assert!(
-            session.lock().unwrap().info.is_none(),
+            session.lock_ok().info.is_none(),
             "被动断开后 info 应清空，否则退出检查会误判"
         );
     }
@@ -1889,7 +1923,7 @@ mod tests {
         let session = new_session();
         let store = Arc::new(Mutex::new(FlushBroken { written: Vec::new() }));
         {
-            let mut s = session.lock().unwrap();
+            let mut s = session.lock_ok();
             s.writer = Some(Arc::new(Mutex::new(
                 Box::new(StoreProbe(store.clone())) as Box<dyn Write + Send>
             )));
@@ -1903,7 +1937,7 @@ mod tests {
 
         assert_eq!(send_core(&session, b"AT\r\n".to_vec()).unwrap(), 4);
         assert_eq!(
-            store.lock().unwrap().written.as_slice(),
+            store.lock_ok().written.as_slice(),
             b"AT\r\n".as_slice()
         );
     }
@@ -1913,10 +1947,10 @@ mod tests {
 
     impl Write for StoreProbe {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(buf)
+            self.0.lock_ok().write(buf)
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            self.0.lock().unwrap().flush()
+            self.0.lock_ok().flush()
         }
     }
 

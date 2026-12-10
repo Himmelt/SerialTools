@@ -109,6 +109,11 @@ const StopIcon = () => (
   <OfficeIcon><path d="M4.5 3C3.67 3 3 3.67 3 4.5v11c0 .83.67 1.5 1.5 1.5h11c.83 0 1.5-.67 1.5-1.5v-11c0-.83-.67-1.5-1.5-1.5z" /></OfficeIcon>
 );
 
+/** 超过该行数才启用虚拟滚动：少量日志全量渲染，避免行高估算带来的滚动偏差 */
+const VIRTUAL_THRESHOLD = 200;
+/** 可视区上下额外渲染的行数，减少快速滚动时的白屏 */
+const OVERSCAN = 16;
+
 export function LogPanel() {
   const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toggleRecord, toast } = useStore();
   const invis = settings.invis;
@@ -122,8 +127,30 @@ export function LogPanel() {
   const logsRef = useRef<HTMLDivElement | null>(null);
   const ctxRef = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
+  /* 虚拟滚动：只渲染可视窗口附近的行，避免几千行全量 DOM 拖慢渲染 */
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(0);
+  const scrollRaf = useRef(0);
 
   useEffect(() => setHeight(settings.sendHeight), [settings.sendHeight]);
+
+  /* 视口高度随窗口/分栏拖动变化，用 ResizeObserver 跟踪 */
+  useEffect(() => {
+    const el = logsRef.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [active?.id]);
+
+  useEffect(
+    () => () => {
+      if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current);
+    },
+    []
+  );
 
   /* 右键菜单：点击别处 / 滚动 / Esc 关闭 */
   useEffect(() => {
@@ -227,7 +254,11 @@ export function LogPanel() {
 
   useEffect(() => {
     const el = logsRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el && stick.current) {
+      el.scrollTop = el.scrollHeight;
+      /* 同步窗口起点，避免新行到达时可视窗口还停在旧位置 */
+      setScrollTop(el.scrollTop);
+    }
   }, [lines.length, active?.id]);
 
   const visible = useMemo(() => {
@@ -237,6 +268,30 @@ export function LogPanel() {
     }
     return all;
   }, [lines, q, filterOn, searchRe, active?.recv.hex]);
+
+  /* 搜索过滤变化时回到顶部，避免停在过滤后已不存在的位置 */
+  useEffect(() => {
+    const el = logsRef.current;
+    if (el) el.scrollTop = 0;
+    setScrollTop(0);
+  }, [q, filterOn]);
+
+  /* 行高与 CSS 的 line-height: 1.55 保持一致，用于估算窗口位置 */
+  const lineH = settings.logFontSize * 1.55;
+  const vlist = useMemo(() => {
+    const total = visible.length;
+    const on = total > VIRTUAL_THRESHOLD && lineH > 0;
+    if (!on) return { on, start: 0, end: total, topPad: 0, botPad: 0 };
+    const start = Math.max(0, Math.floor(scrollTop / lineH) - OVERSCAN);
+    const end = Math.min(total, Math.ceil((scrollTop + viewportH) / lineH) + OVERSCAN);
+    return {
+      on,
+      start,
+      end,
+      topPad: start * lineH,
+      botPad: Math.max(0, (total - end) * lineH),
+    };
+  }, [visible.length, scrollTop, viewportH, lineH]);
 
   /* 导出 = 复制该会话的自动记录文件（内容与界面同步落盘，不受缓冲行数限制） */
   const exportLog = async () => {
@@ -410,6 +465,14 @@ export function LogPanel() {
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          /* rAF 节流：滚动事件高频，合并到每帧更新一次窗口起点 */
+          if (!scrollRaf.current) {
+            scrollRaf.current = requestAnimationFrame(() => {
+              scrollRaf.current = 0;
+              const node = logsRef.current;
+              if (node) setScrollTop(node.scrollTop);
+            });
+          }
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -419,7 +482,8 @@ export function LogPanel() {
           setCtx({ x: e.clientX, y: e.clientY, text });
         }}
       >
-        {visible.map(({ line: l }) => (
+        {vlist.topPad > 0 && <div style={{ height: vlist.topPad }} aria-hidden />}
+        {visible.slice(vlist.start, vlist.end).map(({ line: l }) => (
           <div key={l.id} className={`ln ${l.dir}`}>
             <span className="ts">{active.recv.ts ? fmtTs(l.ts) : ''}</span>
             <span
@@ -466,6 +530,7 @@ export function LogPanel() {
             </span>
           </div>
         ))}
+        {vlist.botPad > 0 && <div style={{ height: vlist.botPad }} aria-hidden />}
       </div>
 
       {ctx && (
