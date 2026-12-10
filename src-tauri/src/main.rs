@@ -240,12 +240,13 @@ fn spawn_udp_reader(
     sock: UdpSocket,
     stop: Arc<AtomicBool>,
     last_peer: Arc<Mutex<Option<SocketAddr>>>,
+    on_exit: Option<ExitHook>,
 ) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 65535];
-        loop {
+        let reason = loop {
             if stop.load(Ordering::Relaxed) {
-                return;
+                break None;
             }
             match sock.recv_from(&mut buf) {
                 Ok((n, peer)) => {
@@ -257,13 +258,18 @@ fn spawn_udp_reader(
                 }
                 Err(e) => match e.kind() {
                     ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted => continue,
-                    _ => {
-                        if !stop.load(Ordering::Relaxed) {
-                            notifier(Notice::Closed(e.to_string()));
-                        }
-                        return;
-                    }
+                    _ => break Some(e.to_string()),
                 },
+            }
+        };
+        if !stop.load(Ordering::Relaxed) {
+            match on_exit {
+                Some(hook) => hook(reason),
+                None => {
+                    if let Some(r) = reason {
+                        notifier(Notice::Closed(r));
+                    }
+                }
             }
         }
     });
@@ -279,6 +285,39 @@ fn close_session(session: &SharedSession) {
     }
     s.writer = None;
     s.info = None;
+}
+
+/// 数据通道「被动断开」（对端关闭 / 读错误）时的兜底清理钩子。
+///
+/// 之前 tcp-client / 串口 / UDP 被动断开时只发 `conn-closed` 让前端把状态改成 idle，
+/// 后端 session.info 却一直保留；而退出检查 `open_session_count` 正是按 `info.is_some()`
+/// 计数的，于是出现「两端都显示已关闭、退出却仍提示有未关闭接口」的状态不一致。
+///
+/// 这里在断开时同步清空 info/writer/stop，让后端状态与前端显示一致。
+/// `is_current` 校验保证不会误清「断开后才建立的新连接」的状态。
+fn auto_close_hook(
+    session: SharedSession,
+    notifier: Notifier,
+    own_stop: Arc<AtomicBool>,
+) -> ExitHook {
+    Box::new(move |reason| {
+        {
+            let mut s = session.lock().unwrap();
+            let is_current = s
+                .stop
+                .as_ref()
+                .map(|x| Arc::ptr_eq(x, &own_stop))
+                .unwrap_or(false);
+            if is_current {
+                s.info = None;
+                s.writer = None;
+                s.stop = None;
+            }
+        }
+        if let Some(r) = reason {
+            notifier(Notice::Closed(r));
+        }
+    })
 }
 
 // ---------------------------------------------------------------- serial
@@ -391,7 +430,8 @@ fn open_serial_core(
 
     let reader = port.try_clone().map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
-    spawn_reader(notifier, Box::new(reader), stop.clone(), false, None);
+    let hook = auto_close_hook(session.clone(), notifier.clone(), stop.clone());
+    spawn_reader(notifier, Box::new(reader), stop.clone(), false, Some(hook));
 
     let info = ConnInfo {
         kind: "serial".into(),
@@ -609,7 +649,8 @@ fn open_net_core(
             let local = stream.local_addr().ok().map(|a| a.to_string());
             let reader = stream.try_clone().map_err(|e| e.to_string())?;
             let stop = Arc::new(AtomicBool::new(false));
-            spawn_reader(notifier, Box::new(reader), stop.clone(), true, None);
+            let hook = auto_close_hook(session.clone(), notifier.clone(), stop.clone());
+            spawn_reader(notifier, Box::new(reader), stop.clone(), true, Some(hook));
 
             let info = ConnInfo {
                 kind: "tcp-client".into(),
@@ -669,11 +710,13 @@ fn open_net_core(
             let last_peer = Arc::new(Mutex::new(None));
             let reader_sock = sock.try_clone().map_err(|e| e.to_string())?;
             let stop = Arc::new(AtomicBool::new(false));
+            let hook = auto_close_hook(session.clone(), notifier.clone(), stop.clone());
             spawn_udp_reader(
                 notifier,
                 reader_sock,
                 stop.clone(),
                 last_peer.clone(),
+                Some(hook),
             );
 
             let info = ConnInfo {
@@ -1722,6 +1765,37 @@ mod tests {
         assert_eq!(&buf, b"pong");
 
         close_session(&session);
+    }
+
+    #[test]
+    fn tcp_client_passive_close_clears_session_info() {
+        // 回归：对端关闭导致 tcp-client 被动断开时，后端必须同步清空 info。
+        // 否则前端已显示「已关闭」，而退出检查 open_session_count 仍按 info.is_some()
+        // 把它算作未关闭接口，弹出错误的退出确认。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let session = new_session();
+        let (notifier, rx) = test_notifier();
+        open_net_core(&session, notifier, net_cfg("tcp-client", "127.0.0.1", port)).unwrap();
+        let (server_side, _) = listener.accept().unwrap();
+
+        assert!(
+            session.lock().unwrap().info.is_some(),
+            "连接建立后 info 应置位"
+        );
+
+        drop(server_side); // 对端主动关闭
+        match recv_notice(&rx, "被动断开") {
+            Notice::Closed(_) => {}
+            _ => panic!("期望 Closed"),
+        }
+
+        // 收到 Closed 时 auto_close_hook 已先清理 info
+        assert!(
+            session.lock().unwrap().info.is_none(),
+            "被动断开后 info 应清空，否则退出检查会误判"
+        );
     }
 
     #[test]
