@@ -4,6 +4,7 @@ import { useStore } from '../store';
 import { displayName } from './Sidebar';
 import { PANE, type LogLine } from '../types';
 import { comboMatches, fmtTs } from '../utils';
+import { computeVirtualWindow } from '../virtual';
 
 function body(line: LogLine, hex: boolean): string {
   if (line.dir === 'sys') return line.text;
@@ -278,20 +279,14 @@ export function LogPanel() {
 
   /* 行高与 CSS 的 line-height: 1.55 保持一致，用于估算窗口位置 */
   const lineH = settings.logFontSize * 1.55;
-  const vlist = useMemo(() => {
-    const total = visible.length;
-    const on = total > VIRTUAL_THRESHOLD && lineH > 0;
-    if (!on) return { on, start: 0, end: total, topPad: 0, botPad: 0 };
-    const start = Math.max(0, Math.floor(scrollTop / lineH) - OVERSCAN);
-    const end = Math.min(total, Math.ceil((scrollTop + viewportH) / lineH) + OVERSCAN);
-    return {
-      on,
-      start,
-      end,
-      topPad: start * lineH,
-      botPad: Math.max(0, (total - end) * lineH),
-    };
-  }, [visible.length, scrollTop, viewportH, lineH]);
+  const vlist = useMemo(
+    () =>
+      computeVirtualWindow(visible.length, scrollTop, viewportH, lineH, {
+        threshold: VIRTUAL_THRESHOLD,
+        overscan: OVERSCAN,
+      }),
+    [visible.length, scrollTop, viewportH, lineH]
+  );
 
   /* 导出 = 复制该会话的自动记录文件（内容与界面同步落盘，不受缓冲行数限制） */
   const exportLog = async () => {

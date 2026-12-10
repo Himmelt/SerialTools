@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test:framing": "node --experimental-strip-types ../tests/framing-test.mts",
     "test:persist": "node --experimental-strip-types ../tests/session-persist-test.mts",
-    "test": "npm run test:framing && npm run test:persist",
+    "test:virtual": "node --experimental-strip-types ../tests/virtual-test.mts",
+    "test": "npm run test:framing && npm run test:persist && npm run test:virtual",
     "preview": "vite preview"
   },
   "dependencies": {
