@@ -3,6 +3,9 @@ target/
 src-tauri/target/
 src-tauri/gen/
 dist/
+# 误放在根目录的构建产物
+/serialtools.exe
+/*.exe
 ui-react/node_modules/
 ui-react/dist/
 tools/icons/node_modules/

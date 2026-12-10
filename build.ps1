@@ -14,6 +14,16 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $env:CARGO_HOME) { $env:CARGO_HOME = 'D:\tools\cargo' }
 if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = 'D:\tools\rustup' }
 
+# Windows MSVC linker environment. The VS 18 install is a stripped-down setup
+# (no vcvars64.bat, no MSVC include dir), so we point at the complete
+# VS 2022 BuildTools toolchain + Windows SDK explicitly.
+$bt = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207'
+$sdkVer = '10.0.26100.0'
+$sdk = "C:\Program Files (x86)\Windows Kits\10"
+$env:PATH = "$bt\bin\HostX64\x64;$env:PATH"
+$env:INCLUDE = "$bt\include;$sdk\Include\$sdkVer\ucrt;$sdk\Include\$sdkVer\um;$sdk\Include\$sdkVer\shared"
+$env:LIB = "$bt\lib\x64;$sdk\Lib\$sdkVer\ucrt\x64;$sdk\Lib\$sdkVer\um\x64"
+
 $profile = if ($Debug) { 'debug' } else { 'release' }
 
 # 1) Frontend: React + Vite (ui-react) -> ui-react/dist, embedded into the exe by Tauri.
@@ -21,7 +31,7 @@ $ui = Join-Path $root 'ui-react'
 Push-Location $ui
 try {
     if (-not (Test-Path -LiteralPath (Join-Path $ui 'node_modules'))) {
-        npm install --registry=https://registry.npmmirror.com
+        npm install --registry=https://mirrors.cloud.tencent.com/npm/
         if ($LASTEXITCODE -ne 0) { throw "npm install failed (exit code $LASTEXITCODE)" }
     }
     npm run build
@@ -52,16 +62,27 @@ $dist = Join-Path $root 'dist'
 if (-not (Test-Path -LiteralPath $dist)) { New-Item -ItemType Directory -Path $dist | Out-Null }
 
 $out = Join-Path $dist 'serialtools.exe'
+$locked = $false
 try {
-    Copy-Item -LiteralPath $exe -Destination $out -Force
+    Copy-Item -LiteralPath $exe -Destination $out -Force -ErrorAction Stop
 }
 catch {
-    # 旧版正在运行时 exe 会被 Windows 锁定；改为输出带时间戳的副本，不当构建失败
-    $alt = Join-Path $dist 'serialtools-latest.exe'
-    Copy-Item -LiteralPath $exe -Destination $alt -Force
-    $out = $alt
-    Write-Host "NOTE: 原 exe 正在运行，已改为输出副本：$alt"
+    $locked = $true
 }
 
-$size = [math]::Round((Get-Item -LiteralPath $out).Length / 1MB, 2)
+if ($locked) {
+    # The old exe is running and locked by Windows. Write a timestamped copy
+    # instead so the fresh build is still usable; warn loudly about the stale main file.
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $alt = Join-Path $dist "serialtools-$stamp.exe"
+    Copy-Item -LiteralPath $exe -Destination $alt -Force -ErrorAction Stop
+    $out = $alt
+    Write-Host "NOTE: dist\serialtools.exe is locked (app running). Wrote a fresh copy here instead:"
+}
+
+$item = Get-Item -LiteralPath $out
+$size = [math]::Round($item.Length / 1MB, 2)
 Write-Host "OUTPUT: $out ($size MB, $profile)"
+if ($locked) {
+    Write-Host "WARNING: dist\serialtools.exe is STALE. Close the running app and re-run this script to replace it."
+}
