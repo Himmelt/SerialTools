@@ -21,16 +21,14 @@ import {
   type HistoryItem,
   type LineDir,
   type Preset,
-  type RecvOptions,
   type SendItem,
-  type SendOptions,
   type Session,
-  type SessionParams,
   type Settings,
   type Tab,
   type LogLine,
 } from './types';
 import { decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
+import { HIST_LIMIT, makeSession, restoreSessions, snapshotSessions } from './session';
 import {
   feedFrame,
   forceFlush,
@@ -39,8 +37,6 @@ import {
   parseHexPattern,
 } from './framing';
 import type { FrameConfig } from './types';
-
-const HIST_LIMIT = 20;
 
 interface QueuedChunk {
   id: string;
@@ -97,20 +93,6 @@ export interface Store {
 
 const Ctx = createContext<Store | null>(null);
 
-function defaultParams(): SessionParams {
-  return {
-    serial: { port: '', baud: '115200', dataBits: '8', parity: 'none', stopBits: '1', flow: 'none' },
-    net: {
-      mode: 'tcp-client',
-      host: '127.0.0.1',
-      port: 502,
-      localHost: '',
-      localPort: 0,
-      replyToSource: false,
-    },
-  };
-}
-
 /* ---------------- 日志落盘（每会话一个自动记录文件 + 可选录制） ---------------- */
 
 interface LogFileState {
@@ -148,95 +130,6 @@ function fileDelta(lines: LogLine[], st: LogFileState | null): { delta: string; 
   }
   const last = lines[lines.length - 1];
   return { delta, st: { id: last.id, written: plain(last).length, pending: true } };
-}
-
-/** 恢复实例时用到的持久化片段（旧配置可能缺字段，全部可选） */
-interface SavedSessionState {
-  recv?: Partial<RecvOptions>;
-  send?: Partial<SendOptions>;
-  draft?: string;
-  presets?: Preset[];
-  history?: HistoryItem[];
-}
-
-function makeSession(
-  name: string,
-  tab: Tab,
-  params?: SessionParams,
-  customName?: string,
-  saved?: SavedSessionState
-): Session {
-  /* 旧配置里没有 localHost 等新字段，逐层补默认值，避免受控输入变成 undefined */
-  const d = defaultParams();
-  const merged: SessionParams = params
-    ? { serial: { ...d.serial, ...params.serial }, net: { ...d.net, ...params.net } }
-    : d;
-
-  /* 断帧规则嵌套较深，逐层合并，避免旧配置缺字段时受控输入变 undefined */
-  const baseFrame: FrameConfig = {
-    gap: { kind: 'gap', enabled: true, gapMs: 30 },
-    delimiter: { kind: 'delimiter', enabled: false, startHex: '', endHex: '', include: 'both' },
-  };
-  const savedRecv = saved?.recv ?? {};
-  const savedFrame = savedRecv.frameRules;
-  const recv: RecvOptions = {
-    hex: false,
-    ts: true,
-    encoding: 'utf-8',
-    wrap: true,
-    ...savedRecv,
-    /* 重启后不应停留在「暂停显示」状态 */
-    paused: false,
-    frameRules: {
-      gap: { ...baseFrame.gap, ...(savedFrame?.gap ?? {}) },
-      delimiter: { ...baseFrame.delimiter, ...(savedFrame?.delimiter ?? {}) },
-    },
-  };
-  const send: SendOptions = {
-    hex: false,
-    eol: '\\r\\n',
-    loopMs: 1000,
-    ...(saved?.send ?? {}),
-    /* 定时发送是运行时开关，重启后不自动开始 */
-    timer: false,
-  };
-
-  return {
-    id: uid('s'),
-    name,
-    customName,
-    tab,
-    params: merged,
-    status: 'idle',
-    label: '',
-    rx: 0,
-    tx: 0,
-    lines: [],
-    pendingCount: 0,
-    recv,
-    send,
-    draft: saved?.draft ?? '',
-    /* 预设与历史做浅拷贝，避免多个实例共享同一数组引用 */
-    presets: (saved?.presets ?? []).map((p) => ({ ...p })),
-    history: (saved?.history ?? []).slice(0, HIST_LIMIT),
-  };
-}
-
-/** 把当前会话列表压成可持久化快照（含各实例的收发配置、草稿、预设与历史） */
-function snapshotSessions(list: Session[], activeId: string) {
-  const snap = list.map((s) => ({
-    name: s.name,
-    customName: s.customName,
-    tab: s.tab,
-    params: s.params,
-    recv: s.recv,
-    send: s.send,
-    draft: s.draft,
-    presets: s.presets,
-    history: s.history,
-  }));
-  const idx = Math.max(0, list.findIndex((s) => s.id === activeId));
-  return { snap, idx };
 }
 
 /** 本地时间戳：2026-12-09 17-30-12-123 */
@@ -965,20 +858,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
         setSettings(merged);
 
-        /* 旧配置没有 per-session 预设：用全局默认预设补齐；已显式存过（含空数组）则尊重原值 */
-        const defaultPresets = (merged.presets ?? []).map((p) => ({ ...p }));
-        const restored = (merged.sessions ?? []).map((x) =>
-          makeSession(x.name, x.tab, x.params, x.customName, {
-            recv: x.recv,
-            send: x.send,
-            draft: x.draft,
-            presets: Array.isArray(x.presets) ? x.presets : defaultPresets,
-            history: x.history,
-          })
-        );
-        const list = restored.length
-          ? restored
-          : [makeSession('COM1', 'serial', undefined, undefined, { presets: defaultPresets })];
+        /* 恢复各实例（含收发配置、草稿、预设与历史）；旧配置的全局预设作为默认补齐 */
+        const list = restoreSessions(merged.sessions, merged.presets ?? []);
         setSessions(list);
         const idx = Math.min(Math.max(merged.activeIndex ?? 0, 0), list.length - 1);
         setActiveId(list[idx].id);

@@ -1,0 +1,150 @@
+/**
+ * 实例持久化往返测试：模拟「配置 → 落盘 JSON → 重启恢复」。
+ *
+ * 运行：node --experimental-strip-types tools/session-persist-test.mts
+ */
+import assert from 'node:assert/strict';
+import {
+  makeSession,
+  snapshotSessions,
+  restoreSessions,
+} from '../ui-react/src/session.ts';
+
+let passed = 0;
+function check(name: string, fn: () => void) {
+  fn();
+  passed++;
+  console.log(`  ok  ${name}`);
+}
+
+const P = (id: string, name: string, text: string, hex = false) => ({
+  id,
+  name,
+  text,
+  hex,
+  eol: hex ? '' : '\\r\\n',
+  checked: true,
+});
+
+const serialParams = (port: string, baud: string) => ({
+  serial: { port, baud, dataBits: '8', parity: 'none', stopBits: '1', flow: 'none' },
+  net: { mode: 'tcp-client' as const, host: '127.0.0.1', port: 502, localHost: '', localPort: 0, replyToSource: false },
+});
+
+const netParams = (mode: 'tcp-server' | 'tcp-client' | 'udp', port: number) => ({
+  serial: { port: '', baud: '115200', dataBits: '8', parity: 'none', stopBits: '1', flow: 'none' },
+  net: { mode, host: '0.0.0.0', port, localHost: '', localPort: 0, replyToSource: false },
+});
+
+/* 两个实例，配置刻意各不相同 */
+const s1 = makeSession('COM1', 'serial', serialParams('COM3', '9600'), '我的串口', {
+  recv: {
+    hex: true,
+    ts: false,
+    encoding: 'gbk',
+    wrap: false,
+    paused: true,
+    frameRules: {
+      gap: { kind: 'gap', enabled: true, gapMs: 5000 },
+      delimiter: { kind: 'delimiter', enabled: true, startHex: '02 C4', endHex: '', include: 'start' },
+    },
+  },
+  send: { hex: true, eol: '', loopMs: 250, timer: true },
+  draft: '01 03 00 00 00 02 C4 0B',
+  presets: [P('a', '读状态', 'AT+STATUS?'), P('b', '读寄存器', '01 03 00 00 00 02 C4 0B', true)],
+  history: [{ key: 'H:01 03|', text: '01 03', hex: true, eol: '', ts: 111 }],
+});
+
+const s2 = makeSession('接口 2', 'net', netParams('tcp-server', 9000), undefined, {
+  draft: 'AT\r\n',
+  presets: [P('c', '自定义', 'PING')],
+  history: [],
+});
+
+const { snap, idx } = snapshotSessions([s1, s2], s2.id);
+
+/* 模拟落盘再读回 */
+const disk = JSON.parse(JSON.stringify({ sessions: snap, activeIndex: idx }));
+const restored = restoreSessions(disk.sessions, [P('d', '默认', 'AT')]);
+
+check('实例数量与激活索引', () => {
+  assert.equal(restored.length, 2);
+  assert.equal(disk.activeIndex, 1);
+});
+
+const [r1, r2] = restored;
+
+check('接口参数各自保留', () => {
+  assert.equal(r1.params.serial.port, 'COM3');
+  assert.equal(r1.params.serial.baud, '9600');
+  assert.equal(r1.customName, '我的串口');
+  assert.equal(r2.params.net.mode, 'tcp-server');
+  assert.equal(r2.params.net.port, 9000);
+});
+
+check('接收配置（含断帧规则）各自保留', () => {
+  assert.equal(r1.recv.hex, true);
+  assert.equal(r1.recv.ts, false);
+  assert.equal(r1.recv.encoding, 'gbk');
+  assert.equal(r1.recv.wrap, false);
+  assert.equal(r1.recv.frameRules.gap.gapMs, 5000);
+  assert.equal(r1.recv.frameRules.delimiter.enabled, true);
+  assert.equal(r1.recv.frameRules.delimiter.startHex, '02 C4');
+  assert.equal(r1.recv.frameRules.delimiter.include, 'start');
+  // 未配置的实例回到默认
+  assert.equal(r2.recv.frameRules.gap.gapMs, 30);
+  assert.equal(r2.recv.hex, false);
+});
+
+check('发送配置各自保留', () => {
+  assert.equal(r1.send.hex, true);
+  assert.equal(r1.send.loopMs, 250);
+  assert.equal(r1.send.eol, '');
+  assert.equal(r2.send.loopMs, 1000);
+});
+
+check('发送框草稿各自保留', () => {
+  assert.equal(r1.draft, '01 03 00 00 00 02 C4 0B');
+  assert.equal(r2.draft, 'AT\r\n');
+});
+
+check('预设与历史按实例隔离', () => {
+  assert.deepEqual(r1.presets.map((p) => p.name), ['读状态', '读寄存器']);
+  assert.deepEqual(r2.presets.map((p) => p.name), ['自定义']);
+  assert.equal(r1.history.length, 1);
+  assert.equal(r2.history.length, 0);
+  // 两个实例的数组是独立引用，互不串改
+  assert.notEqual(r1.presets, r2.presets);
+  r1.presets.push(P('z', '临时', 'X'));
+  assert.equal(r2.presets.length, 1);
+});
+
+check('运行时状态不恢复（暂停/定时发送重置）', () => {
+  assert.equal(r1.recv.paused, false);
+  assert.equal(r1.send.timer, false);
+  assert.equal(r1.status, 'idle');
+});
+
+check('旧配置迁移：缺 per-session 预设时用全局默认补齐', () => {
+  const legacy = [{ name: 'COM1', tab: 'serial' as const, params: serialParams('COM1', '115200') }];
+  const migrated = restoreSessions(legacy, [P('x', 'A', 'A'), P('y', 'B', 'B'), P('z', 'C', 'C')]);
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].presets.length, 3);
+  assert.equal(migrated[0].draft, '');
+  assert.equal(migrated[0].recv.frameRules.gap.gapMs, 30);
+});
+
+check('显式空预设（[]）不被默认覆盖', () => {
+  const saved = [{ name: 'X', tab: 'net' as const, params: netParams('udp', 8000), presets: [] }];
+  const out = restoreSessions(saved, [P('d', '默认', 'AT')]);
+  assert.equal(out[0].presets.length, 0);
+});
+
+check('完全没有快照时创建一个默认实例', () => {
+  const out = restoreSessions([], [P('d', '默认', 'AT')]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].tab, 'serial');
+  assert.equal(out[0].presets.length, 1);
+});
+
+console.log(`\n全部通过：${passed} 项`);
