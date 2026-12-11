@@ -7,7 +7,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| `src-tauri/` | Rust 后端（Tauri v2），逻辑集中在 `src/main.rs` |
+| `src-tauri/` | Rust 后端（Tauri v2），按领域分文件，详见下方「后端模块」 |
 | `ui-react/` | 前端（React + Vite），源码在 `src/`；`session.ts` 为会话持久化纯逻辑 |
 | `tests/` | Node 单元测试（`*.mts`），不经构建直接运行 |
 | `dist/` | 构建产物（已忽略，不入库） |
@@ -123,6 +123,38 @@ cargo test
 > 注意：Fluent UI System Icons 里的 `filter_*` 是三条横线，不是漏斗。
 > 需要漏斗时用同一套 Office 图标的 Segoe MDL2 版本
 > （`@fluentui/react-icons-mdl2` 的 `FilterIcon`，viewBox `0 0 2048 2048`），内联到组件中。
+
+## 后端模块
+
+`src-tauri/src/` 按**领域**分文件，不按技术层分。依赖方向单向：
+
+```
+main → 领域（serial / net / log / window / config）→ 共用内核（state / event / io）
+```
+
+| 文件 | 职责 |
+|---|---|
+| `main.rs` | 仅装配：模块声明、Builder、命令注册；不写业务逻辑 |
+| `state.rs` | `AppState` / `Session` / `SessionLog` / `LockExt` / 会话生命周期命令 |
+| `event.rs` | `Notice` / `Notifier` / 事件载荷，后台线程通知前端的唯一出口 |
+| `io.rs` | 读线程、UDP 收包、被动断开兜底、发送通道 |
+| `serial.rs` | 端口枚举、USB 芯片识别、打开串口 |
+| `net.rs` | TCP 客户端 / 服务端 / UDP |
+| `log.rs` | 自动落盘、录制、导出、历史文件 |
+| `config.rs` | 应用数据目录、配置读写、启动装载 |
+| `codec.rs` | 发送端编码 |
+| `window.rs` | 无边框标题栏命令、关闭拦截 |
+| `webview2.rs` | WebView2 运行时检测（`#[cfg(windows)]`） |
+| `tests.rs` | 环回自测；不启 Tauri，用本机 TCP / UDP 驱动同一套逻辑 |
+
+新增功能时的落位规则：
+
+- 新命令写在**所属领域**文件里（`pub` + `#[tauri::command]`），不要新建 `commands/` 层；
+  在 `main.rs` 的 `generate_handler!` 里用全路径注册，命令名保持不变。
+- 领域之间不互相 `use`；共用能力加到 `state` / `event` / `io` 内核里。
+- 单个文件超过约 500 行再考虑拆子领域（如 `net` 拆 `tcp` / `udp`），不为凑数量拆。
+- 测试放进 `src/tests.rs`（`#[cfg(test)] mod tests;`），需要 `AppHandle` 的集成测试
+  不要放 `tests/` 目录——那会把私有实现全部逼成 `pub`。
 
 ## 编码约定
 

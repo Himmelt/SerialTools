@@ -85,13 +85,27 @@ cp target/release/serialtools.exe ../dist/serialtools.exe
 ## 项目结构
 
 ```
-src-tauri/          Rust 后端（连接、收发、日志落盘、窗口控制，集中在 src/main.rs）
+src-tauri/src/      Rust 后端，按领域分文件
+  main.rs           入口：模块声明、Builder 装配、命令注册（无业务逻辑）
+  state.rs          AppState / Session / 会话生命周期（共用内核）
+  event.rs          后台线程 → 前端的事件出口
+  io.rs             读线程、断帧推送、发送通道（共用内核）
+  serial.rs         端口枚举、USB 芯片识别、打开串口
+  net.rs            TCP 客户端 / 服务端 / UDP
+  log.rs            落盘、录制、导出、历史文件
+  config.rs         配置读写与启动装载
+  codec.rs          发送编码
+  window.rs         无边框标题栏命令、关闭拦截
+  webview2.rs       WebView2 运行时检测（仅 Windows）
+  tests.rs          环回自测（12 个用例，不启 Tauri）
 ui-react/           前端（React + Vite）；session.ts 为会话持久化纯逻辑
   src/components/   侧栏、连接/收发面板、日志面板、历史页、标题栏、通用 UI
 tests/              Node 单元测试（*.mts，不经构建直接运行）
 ROADMAP.md          未完成需求与已完成清单
 AGENTS.md           构建、工具链与编码约定
 ```
+
+后端依赖方向单向：`main` → 领域模块（`serial` / `net` / `log` / `window` / `config`）→ 共用内核（`state` / `event` / `io`）。领域之间互不引用，跨领域能力下沉到内核。
 
 ## 测试
 
