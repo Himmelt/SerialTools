@@ -256,7 +256,9 @@ export function LogPanel() {
   useEffect(() => {
     const el = logsRef.current;
     if (el && stick.current) {
-      el.scrollTop = el.scrollHeight;
+      /* 贴底取整：小数 scrollTop 会让整块文字在每次重绘时按新的亚像素相位重栅格化，
+         表现为日志行高频上下抖动（见 docs/repro/log-flicker） */
+      el.scrollTop = Math.round(el.scrollHeight - el.clientHeight);
       /* 同步窗口起点，避免新行到达时可视窗口还停在旧位置 */
       setScrollTop(el.scrollTop);
     }
@@ -277,8 +279,8 @@ export function LogPanel() {
     setScrollTop(0);
   }, [q, filterOn]);
 
-  /* 行高与 CSS 的 line-height: 1.55 保持一致，用于估算窗口位置 */
-  const lineH = settings.logFontSize * 1.55;
+  /* 行高取整：CSS 的 --ln-lh 与虚拟窗口的估算行高必须同源，任一处改了另一处也要改 */
+  const lineH = Math.round(settings.logFontSize * 1.55);
   const vlist = useMemo(
     () =>
       computeVirtualWindow(visible.length, scrollTop, viewportH, lineH, {
@@ -456,7 +458,7 @@ export function LogPanel() {
       <div
         className={`logs ${active.recv.wrap ? '' : 'nowrap'}`}
         ref={logsRef}
-        style={{ fontSize: settings.logFontSize }}
+        style={{ fontSize: settings.logFontSize, '--ln-lh': `${lineH}px` } as React.CSSProperties}
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;

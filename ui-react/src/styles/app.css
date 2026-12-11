@@ -486,6 +486,10 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   box-shadow: var(--shadow-card);
   padding: 8px;
   overflow: auto;
+  /* 滚动完全由 LogPanel 自己控制：禁止浏览器的滚动锚定补偿与它抢 scrollTop */
+  overflow-anchor: none;
+  /* 滚动条出现/消失不再改变内容宽度，避免折行数随之变化 */
+  scrollbar-gutter: stable;
   /* 默认整块不可选，仅 .txt 正文开放选择（时间戳 / 方向标签不参与复制） */
   user-select: none;
 }
@@ -494,7 +498,9 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   padding: var(--ln-pad);
   border-radius: var(--ln-radius);
   font-family: var(--mono);
-  line-height: 1.55;
+  /* 行高必须取整（由 LogPanel 按字号算出整数 px 注入 --ln-lh）：
+     行高落在小数上时，日志行会长期停在半像素边界，重栅格化时整行文字反复取整 → 逐帧抖动 */
+  line-height: var(--ln-lh, 19px);
   white-space: pre-wrap;
   word-break: break-all;
 }
