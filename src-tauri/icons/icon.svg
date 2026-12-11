@@ -1,25 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!--
-    SerialTools 应用图标
-    造型：字母 "S" 用数字方波（串口信号）折线画成，一体两义；
-          圆角描边保证 16px 任务栏尺寸下依然清晰。
-    配色：与应用主题强调色 #5b4be0 同族。
-  -->
+  <!-- 01C 信号 S · 放大 1.22 -->
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8879F7"/>
+    <linearGradient id="bg1c" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B7CF8"/>
       <stop offset="1" stop-color="#493AC9"/>
     </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="sh1c" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.20"/>
       <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
   </defs>
-
-  <rect width="512" height="512" rx="112" fill="url(#tile)"/>
-  <rect width="512" height="512" rx="112" fill="url(#sheen)"/>
-
-  <path d="M344 158 H176 V256 H336 V354 H168"
-        fill="none" stroke="#FFFFFF" stroke-width="62"
-        stroke-linecap="round" stroke-linejoin="round"/>
+  <rect width="512" height="512" rx="112" fill="url(#bg1c)"/>
+  <rect width="512" height="512" rx="112" fill="url(#sh1c)"/>
+  <g transform="translate(256 256) scale(1.22) translate(-256 -256)">
+    <path d="M346 158 H178 V256 H334 V354 H168" fill="none" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="346" cy="158" r="20" fill="#2DD4BF"/>
+  </g>
 </svg>

@@ -35,15 +35,16 @@ body {
 /* 拖动区域里的文字/图标不拦截鼠标，整条标题栏（按钮除外）都能拖 */
 .titlebar [data-tauri-drag-region] * { pointer-events: none; }
 .logo {
-  width: 22px; height: 22px;
+  width: 30px; height: 30px;
   display: grid; place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--accent);
   color: var(--on-accent);
+  box-shadow: 0 2px 6px rgba(91, 75, 224, 0.28);
 }
-/* 应用标记：显式给死尺寸，避免 SVG 在 grid 里按内在比例撑破 22px 容器 */
-.logo-mark { width: 16px; height: 16px; display: block; }
-.title { font-weight: 600; }
+/* 应用标记：显式给死尺寸，避免 SVG 在 grid 里按内在比例撑破容器 */
+.logo-mark { width: 22px; height: 22px; display: block; }
+.title { font-weight: 600; font-size: 14px; letter-spacing: 0.2px; }
 .sub { color: var(--dim); font-size: 12px; white-space: nowrap; }
 
 .pill {
@@ -81,7 +82,7 @@ body {
 .tb-btn.winbtn.close:hover { background-color: #e81123; color: #fff; }
 /* 标题栏侧栏开关图标 */
 .panel-icon { width: 18px; height: 18px; display: block; }
-.tb-sep { width: 1px; height: 18px; background: var(--hairline); }
+.tb-sep { width: 1px; height: 20px; background: var(--hairline); }
 
 /* ---------------- 四栏布局（分界线可拖动） ---------------- */
 .layout {

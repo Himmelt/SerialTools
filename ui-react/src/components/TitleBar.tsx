@@ -6,18 +6,19 @@ import { SHORTCUT_LABELS, type Settings, type ShortcutId } from '../types';
 import { comboParts } from '../utils';
 import { ShortcutsDialog, type ShortcutRow } from './ui';
 
-/** 应用图标标记：字母 S 走数字方波折线（与 src-tauri/icons/icon.svg 同一造型） */
+/** 应用图标标记：字母 S 走数字方波折线（与 src-tauri/icons/icon.svg 的 1.22 放大版同造型） */
 function LogoMark() {
   return (
-    <svg className="logo-mark" viewBox="120 120 272 272" aria-hidden="true">
+    <svg className="logo-mark" viewBox="100 100 312 312" aria-hidden="true">
       <path
-        d="M344 158 H176 V256 H336 V354 H168"
+        d="M365.8 136.4 H160.8 V256 H351.2 V375.6 H148.6"
         fill="none"
         stroke="currentColor"
-        strokeWidth={62}
+        strokeWidth={73.2}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      <circle cx={365.8} cy={136.4} r={24.4} fill="#2DD4BF" />
     </svg>
   );
 }
