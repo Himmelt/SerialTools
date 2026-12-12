@@ -12,6 +12,7 @@ pub mod log_panel;
 pub mod modal;
 pub mod right_panel;
 pub mod send_bar;
+pub mod settings_controls;
 pub mod settings_page;
 pub mod sidebar;
 pub mod util;

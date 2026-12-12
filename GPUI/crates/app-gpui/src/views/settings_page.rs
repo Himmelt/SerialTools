@@ -4,11 +4,14 @@
 //! 改动即时生效并写入配置文件；外观页的四套风格预设只是把同一批密度参数
 //! 一次写好，任何一项手改之后就不再匹配预设。
 //!
-//! GPUI 里没有系统颜色选择器，标签配色用色板点选；主题色另外提供一个
-//! 十六进制输入框。
+//! 颜色用 `gpui-component` 的取色器（色板 + HSL 滑块 + 十六进制输入），
+//! 数值项用滑块，与 Tauri2 的 `<input type="color">` / `<input type="range">` 对应；
+//! 控件状态由 [`SettingsControls`] 持有，这里只负责摆放。
 
 use std::rc::Rc;
 
+use gpui_kit::component::color_picker::ColorPicker;
+use gpui_kit::component::slider::Slider;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -18,7 +21,8 @@ use crate::components::{switch_row, text_input, Card, StButton};
 use crate::model::{AppModel, SettingsTab};
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
-use crate::views::widgets::{self, chip, hint, number_row, swatch};
+use crate::views::settings_controls::{ColorKey, SettingsControls, SliderKey};
+use crate::views::widgets::{self, chip, hint, swatch};
 
 /// 主题色候选（与 Tauri2 的 `ACCENTS` 一致）。
 const ACCENTS: [&str; 6] = [
@@ -26,14 +30,6 @@ const ACCENTS: [&str; 6] = [
 ];
 /// 圆角快捷值。
 const RADII: [f32; 5] = [0., 6., 10., 14., 20.];
-/// 标签前景色候选。
-const TAG_FG: [&str; 6] = [
-    "#0f766e", "#5b4be0", "#dc2626", "#d97706", "#16a34a", "#6b7385",
-];
-/// 标签背景色候选。
-const TAG_BG: [&str; 6] = [
-    "#e6f5f3", "#eef0ff", "#fde8e8", "#fdf3e1", "#e8f7ee", "#eef0f3",
-];
 
 /// 快捷键顺序（与 `default_shortcuts` 一致）。
 const SHORTCUTS: [ShortcutId; 9] = [
@@ -49,7 +45,12 @@ const SHORTCUTS: [ShortcutId; 9] = [
 ];
 
 /// 渲染设置页主体（不含侧栏）。
-pub fn render_settings_page(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+pub fn render_settings_page(
+    model: &Entity<AppModel>,
+    inputs: &Rc<Inputs>,
+    controls: &SettingsControls,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
     let tab = app.settings_tab;
@@ -90,9 +91,9 @@ pub fn render_settings_page(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &
     }
 
     let content = match tab {
-        SettingsTab::Appearance => appearance(model, inputs, cx),
-        SettingsTab::Storage => storage(model, cx),
-        SettingsTab::Log => log_style(model, cx),
+        SettingsTab::Appearance => appearance(model, inputs, controls, cx),
+        SettingsTab::Storage => storage(model, controls, cx),
+        SettingsTab::Log => log_style(model, controls, cx),
         SettingsTab::Shortcuts => shortcuts(model, cx),
     };
 
@@ -164,7 +165,68 @@ fn active_preset(settings: &serialtools_core::Settings) -> Option<StyleId> {
         .map(|p| p.id)
 }
 
-fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+/// 取色器按钮（色板 + HSL 滑块 + 十六进制输入，见 `gpui-component`）。
+///
+/// 状态由 [`SettingsControls`] 持有；还没创建好时渲染空占位，首帧之后就会补齐。
+fn color_field(controls: &SettingsControls, key: ColorKey) -> AnyElement {
+    match controls.color(key) {
+        Some(state) => ColorPicker::new(state).into_any_element(),
+        None => div().into_any_element(),
+    }
+}
+
+/// 滑块一行：标签 + 滑块 + 数值（对应 Tauri2 的 `SliderRow`）。
+fn slider_row(
+    label: &str,
+    key: SliderKey,
+    settings: &serialtools_core::Settings,
+    controls: &SettingsControls,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.design();
+    let value = key.read(settings);
+    let slider = controls
+        .slider(key)
+        .map(|state| Slider::new(state).into_any_element());
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(24.))
+        .child(
+            div()
+                .flex_none()
+                .w(px(72.))
+                .text_size(px(12.))
+                .text_color(theme.colors.dim)
+                .whitespace_nowrap()
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(60.))
+                .when_some(slider, |this, el| this.child(el)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .min_w(px(46.))
+                .text_right()
+                .text_size(px(11.5))
+                .text_color(theme.colors.dim_2)
+                .child(key.display(value)),
+        )
+        .into_any_element()
+}
+
+fn appearance(
+    model: &Entity<AppModel>,
+    inputs: &Rc<Inputs>,
+    controls: &SettingsControls,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.design();
     let settings = model.read(cx).settings().clone();
     let current = active_preset(&settings);
@@ -219,7 +281,6 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
 
     let m_theme = model.clone();
     let m_reset = model.clone();
-    let m_radius = model.clone();
     let mut content = div().id("cfg-appearance").flex().flex_col();
 
     content = content
@@ -280,17 +341,18 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
             },
         ));
     }
+    accents = accents.child(color_field(controls, ColorKey::Accent));
     accents = accents.child(
         div()
             .flex_1()
-            .min_w(px(0.))
+            .min_w(px(80.))
             .child(text_input(&inputs.accent, cx)),
     );
     content = content.child(section(
         "主题色",
         vec![
             accents.into_any_element(),
-            hint("可直接输入 #rrggbb；色板只是快捷值。", cx).into_any_element(),
+            hint("取色器可选任意颜色；色板与十六进制输入只是快捷方式。", cx).into_any_element(),
         ],
         cx,
     ));
@@ -312,20 +374,7 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
     content = content.child(section(
         "圆角",
         vec![
-            number_row(
-                "cfg-radius",
-                "圆角半径",
-                settings.radius,
-                0.,
-                24.,
-                1.,
-                "px",
-                cx,
-                move |v, _, cx| {
-                    m_radius.update(cx, |m, cx| m.update_settings(cx, |s| s.radius = v));
-                },
-            )
-            .into_any_element(),
+            slider_row("圆角半径", SliderKey::Radius, &settings, controls, cx),
             radii.into_any_element(),
         ],
         cx,
@@ -333,47 +382,16 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
 
     // 密度
     let density = settings.density.clone();
-    let rows = [
-        ("控件高度", density.ctl_h, 24., 40., 1., "px"),
-        ("卡片间距", density.gap, 4., 20., 1., "px"),
-        ("分栏间距", density.pane_gap, 4., 14., 1., "px"),
-        ("表单行距", density.row_gap, 4., 18., 1., "px"),
-        ("日志行圆角", density.log_radius, 0., 12., 1., "px"),
-        ("日志行内距", density.log_pad_y, 0., 6., 1., "px"),
-    ];
     let mut density_box = div().id("cfg-density").flex().flex_col().gap(px(4.));
-    for (label, value, min, max, step, unit) in rows {
-        let m = model.clone();
-        let key = label;
-        density_box = density_box.child(number_row(
-            match key {
-                "控件高度" => "cfg-ctl-h",
-                "卡片间距" => "cfg-gap",
-                "分栏间距" => "cfg-pane-gap",
-                "表单行距" => "cfg-row-gap",
-                "日志行圆角" => "cfg-log-radius",
-                _ => "cfg-log-pad",
-            },
-            key,
-            value,
-            min,
-            max,
-            step,
-            unit,
-            cx,
-            move |v, _, cx| {
-                m.update(cx, |m, cx| {
-                    m.update_settings(cx, |s| match key {
-                        "控件高度" => s.density.ctl_h = v,
-                        "卡片间距" => s.density.gap = v,
-                        "分栏间距" => s.density.pane_gap = v,
-                        "表单行距" => s.density.row_gap = v,
-                        "日志行圆角" => s.density.log_radius = v,
-                        _ => s.density.log_pad_y = v,
-                    })
-                });
-            },
-        ));
+    for (label, key) in [
+        ("控件高度", SliderKey::CtlH),
+        ("卡片间距", SliderKey::Gap),
+        ("分栏间距", SliderKey::PaneGap),
+        ("表单行距", SliderKey::RowGap),
+        ("日志行圆角", SliderKey::LogRadius),
+        ("日志行内距", SliderKey::LogPadY),
+    ] {
+        density_box = density_box.child(slider_row(label, key, &settings, controls, cx));
     }
     content = content.child(section(
         "间距与密度",
@@ -435,7 +453,7 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
     content.into_any_element()
 }
 
-fn storage(model: &Entity<AppModel>, cx: &App) -> AnyElement {
+fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
     let settings = app.settings().clone();
@@ -522,7 +540,6 @@ fn storage(model: &Entity<AppModel>, cx: &App) -> AnyElement {
 
     let m_manual = model.clone();
     let m_shortcut = model.clone();
-    let m_lines = model.clone();
 
     div()
         .id("cfg-storage")
@@ -591,23 +608,13 @@ fn storage(model: &Entity<AppModel>, cx: &App) -> AnyElement {
         .child(section(
             "UI 日志缓冲",
             vec![
-                number_row(
-                    "cfg-log-max",
+                slider_row(
                     "缓冲行数",
-                    settings.log_max_lines as f32,
-                    100.,
-                    10_000.,
-                    100.,
-                    " 行",
+                    SliderKey::LogMaxLines,
+                    &settings,
+                    controls,
                     cx,
-                    move |v, _, cx| {
-                        let lines = v.round() as usize;
-                        m_lines.update(cx, |m, cx| {
-                            m.update_settings(cx, |s| s.log_max_lines = lines)
-                        });
-                    },
-                )
-                .into_any_element(),
+                ),
                 hint(
                     "仅影响界面保留的日志行数；超出后丢弃最早的行，落盘文件不受影响。",
                     cx,
@@ -619,29 +626,15 @@ fn storage(model: &Entity<AppModel>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn log_style(model: &Entity<AppModel>, cx: &App) -> AnyElement {
+fn log_style(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> AnyElement {
     let settings = model.read(cx).settings().clone();
 
-    let m_font = model.clone();
     let m_invis = model.clone();
 
     let mut content = div().id("cfg-log").flex().flex_col().child(section(
         "显示",
         vec![
-            number_row(
-                "cfg-log-font",
-                "日志字号",
-                settings.log_font_size,
-                10.,
-                20.,
-                0.5,
-                "px",
-                cx,
-                move |v, _, cx| {
-                    m_font.update(cx, |m, cx| m.update_settings(cx, |s| s.log_font_size = v));
-                },
-            )
-            .into_any_element(),
+            slider_row("日志字号", SliderKey::LogFontSize, &settings, controls, cx),
             switch_row(
                 "cfg-invis",
                 "显示不可见字符",
@@ -656,46 +649,46 @@ fn log_style(model: &Entity<AppModel>, cx: &App) -> AnyElement {
         cx,
     ));
 
-    // 标签配色：预览 + 前景 / 背景色板
+    // 标签配色：预览 + 前景 / 背景取色器
     let mut rows = div().id("cfg-tags").flex().flex_col().gap(px(6.));
     for (label, fg, bg, fg_key, bg_key) in [
         (
             "TX",
             settings.tag_tx_fg.clone(),
             settings.tag_tx_bg.clone(),
-            "tx-fg",
-            "tx-bg",
+            ColorKey::TagTxFg,
+            ColorKey::TagTxBg,
         ),
         (
             "RX",
             settings.tag_rx_fg.clone(),
             settings.tag_rx_bg.clone(),
-            "rx-fg",
-            "rx-bg",
+            ColorKey::TagRxFg,
+            ColorKey::TagRxBg,
         ),
         (
             "SYS",
             settings.tag_sys_fg.clone(),
             settings.tag_sys_bg.clone(),
-            "sys-fg",
-            "sys-bg",
+            ColorKey::TagSysFg,
+            ColorKey::TagSysBg,
         ),
         (
             "LF",
             settings.lf_fg.clone(),
             settings.lf_bg.clone(),
-            "lf-fg",
-            "lf-bg",
+            ColorKey::LfFg,
+            ColorKey::LfBg,
         ),
         (
             "CR",
             settings.cr_fg.clone(),
             settings.cr_bg.clone(),
-            "cr-fg",
-            "cr-bg",
+            ColorKey::CrFg,
+            ColorKey::CrBg,
         ),
     ] {
-        rows = rows.child(tag_color_row(model, label, &fg, &bg, fg_key, bg_key, cx));
+        rows = rows.child(tag_color_row(label, &fg, &bg, fg_key, bg_key, controls, cx));
     }
     content = content.child(section(
         "标签配色",
@@ -714,59 +707,29 @@ fn log_style(model: &Entity<AppModel>, cx: &App) -> AnyElement {
 }
 
 fn tag_color_row(
-    model: &Entity<AppModel>,
     label: &str,
     fg: &str,
     bg: &str,
-    fg_key: &'static str,
-    bg_key: &'static str,
+    fg_key: ColorKey,
+    bg_key: ColorKey,
+    controls: &SettingsControls,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.design();
-    let mut fg_row = div().flex().gap(px(4.));
-    for hex in TAG_FG {
-        let m = model.clone();
-        fg_row = fg_row.child(swatch(
-            ElementId::Name(format!("tag-{fg_key}-{hex}").into()),
-            hex,
-            fg.eq_ignore_ascii_case(hex),
-            cx,
-            move |_, _, cx| {
-                let hex = hex.to_string();
-                m.update(cx, |m, cx| {
-                    m.update_settings(cx, |s| match fg_key {
-                        "tx-fg" => s.tag_tx_fg = hex,
-                        "rx-fg" => s.tag_rx_fg = hex,
-                        "sys-fg" => s.tag_sys_fg = hex,
-                        "lf-fg" => s.lf_fg = hex,
-                        _ => s.cr_fg = hex,
-                    })
-                });
-            },
-        ));
-    }
-    let mut bg_row = div().flex().gap(px(4.));
-    for hex in TAG_BG {
-        let m = model.clone();
-        bg_row = bg_row.child(swatch(
-            ElementId::Name(format!("tag-{bg_key}-{hex}").into()),
-            hex,
-            bg.eq_ignore_ascii_case(hex),
-            cx,
-            move |_, _, cx| {
-                let hex = hex.to_string();
-                m.update(cx, |m, cx| {
-                    m.update_settings(cx, |s| match bg_key {
-                        "tx-bg" => s.tag_tx_bg = hex,
-                        "rx-bg" => s.tag_rx_bg = hex,
-                        "sys-bg" => s.tag_sys_bg = hex,
-                        "lf-bg" => s.lf_bg = hex,
-                        _ => s.cr_bg = hex,
-                    })
-                });
-            },
-        ));
-    }
+    // 前景 / 背景各一个取色器（与 Tauri2 的两个 `<input type="color">` 对应）
+    let field = |title: &'static str, key: ColorKey| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.colors.dim_2)
+                    .child(title),
+            )
+            .child(color_field(controls, key))
+    };
 
     div()
         .id(ElementId::Name(format!("tag-row-{label}").into()))
@@ -774,31 +737,13 @@ fn tag_color_row(
         .items_center()
         .gap(px(8.))
         .child(widgets::color_preview(label, fg, bg, cx))
+        .child(field("前景", fg_key))
+        .child(field("背景", bg_key))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.colors.dim_2)
-                        .child("前景"),
-                )
-                .child(fg_row),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.colors.dim_2)
-                        .child("背景"),
-                )
-                .child(bg_row),
+                .text_size(px(11.))
+                .text_color(theme.colors.dim_2)
+                .child(format!("{fg} / {bg}")),
         )
         .into_any_element()
 }

@@ -21,6 +21,7 @@ use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeD
 use crate::model::{AppModel, ConfirmRequest, Page};
 use crate::title_bar::{render_title_bar, TitleBarHost};
 use crate::views::inputs::{port_options, Inputs, SelectOption, StSelectState};
+use crate::views::settings_controls::SettingsControls;
 use crate::views::util;
 use crate::views::{left_column, modal, right_panel, send_bar, settings_page, sidebar};
 
@@ -193,6 +194,8 @@ pub struct AppShell {
     page: Page,
     session_label: Option<SharedString>,
     dark: bool,
+    /// 设置页的取色器 / 滑块状态（首次打开设置页时创建）
+    controls: SettingsControls,
 }
 
 impl AppShell {
@@ -210,6 +213,7 @@ impl AppShell {
             page: Page::Session,
             session_label: None,
             dark: false,
+            controls: SettingsControls::new(),
         }
     }
 
@@ -241,6 +245,18 @@ impl AppShell {
         } else {
             self.confirm_close(window, cx);
         }
+    }
+
+    /// 设置页的取色器 / 滑块只在真正打开设置页时创建（`ColorPickerState` 需要 `Window`），
+    /// 之后每帧把设置值同步回控件，保证预设、十六进制输入等外部改动能反映出来。
+    fn ensure_settings_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Config {
+            return;
+        }
+        let model = self.model.clone();
+        self.controls.ensure(&model, window, cx);
+        let settings = model.read(cx).settings().clone();
+        self.controls.sync(&settings, window, cx);
     }
 
     fn commit_layout(&mut self, cx: &mut Context<Self>) {
@@ -872,7 +888,7 @@ impl LayoutHost for AppShell {
     }
 
     fn page_slot(&self, cx: &mut Context<Self>) -> AnyElement {
-        settings_page::render_settings_page(&self.model, &self.inputs, cx)
+        settings_page::render_settings_page(&self.model, &self.inputs, &self.controls, cx)
     }
 }
 
@@ -926,6 +942,7 @@ impl Render for AppShell {
         self.refresh_cache(cx);
         self.ensure_close_guard(window, cx);
         self.ensure_subscriptions(window, cx);
+        self.ensure_settings_controls(window, cx);
         self.sync_inputs(window, cx);
 
         let resizing = self.resizing_kind();

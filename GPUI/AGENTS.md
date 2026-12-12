@@ -23,7 +23,7 @@ GPUI/
 │       ├── src/model.rs    # AppModel 状态中心（会话 / 发送 / 配置 / 录制）
 │       ├── src/theme.rs    # 设计令牌 + 主题应用
 │       ├── src/components/ # 基础组件封装（button/card/input/select/switch）
-│       └── src/views/      # 六个区域 + 日志缓冲/收件箱/过滤表 + 纯函数 util
+│       └── src/views/      # 六个区域 + 日志缓冲/收件箱/过滤表 + 设置页控件状态 + 纯函数 util
 └── docs/gpui-refactor-plan.md
 ```
 
@@ -90,6 +90,10 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 - **过滤表增量维护**：`views::filter_index::FilterIndex` 只在查询 / 选项 / HEX 变化时整表重建，
   流式追加与续写行走 `on_append` / `update`；不要在每帧或每批重建（30 万行时是 O(n) 灾难）。
   缓冲头部裁剪通过 `on_evict` 返回的显示行数，让尺寸表同步 `drain` 头部。
+- **需要 `Window` 的控件状态不要每帧新建**：`InputState` / `ColorPickerState` 都要 `&mut Window`，
+  面板与设置页的这类状态一律"首次渲染时惰性创建 + 之后复用"
+  （日志搜索框在 `LogPanel::render`，设置页取色器/滑块在 `AppShell::render` → `SettingsControls`）。
+  设置页只做摆放，外部改动（风格预设、十六进制输入）由 `SettingsControls::sync` 回写。
 
 ## 已踩过的坑
 
@@ -108,11 +112,12 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 已完成：core（连接 / 帧组装 / 日志落盘 / 配置 / 编码 / HEX / 日志搜索，65 测试）、窗口与标题栏、
 三栏布局、主题与基础组件、六个视图区域（左栏 / 发送区 / 侧栏 / 右栏 / 设置页 / 确认框）、
 `AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键、
-日志搜索（区分大小写 / 全字 / 正则 / 只看命中 / 命中高亮，40 测试）。
+日志搜索（区分大小写 / 全字 / 正则 / 只看命中 / 命中高亮）、
+设置页取色器（主题色 + 标签前景/背景）与数值滑块（44 测试）。
 
-验证状态：`cargo test` 全绿（core 65 + app-gpui 40），`cargo check` 零 warning，
+验证状态：`cargo test` 全绿（core 65 + app-gpui 44），`cargo check` 零 warning，
 `cargo fmt --check` 通过。
 
 待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
 与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（图标 + manifest）、
-日志搜索在 30 万行下的输入延迟复核。
+日志搜索在 30 万行下的输入延迟复核、设置页「打开目录」按钮（Tauri2 有，GPUI 尚无）。

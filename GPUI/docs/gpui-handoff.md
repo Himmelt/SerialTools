@@ -1,9 +1,9 @@
 # GPUI 重构 交接备忘
 
-> 状态：**第三轮完成**（2026-12-12）。第一轮把 `views/` 六个区域 + 状态中心 + 数据面铺开；
+> 状态：**第四轮完成**（2026-12-12）。第一轮把 `views/` 六个区域 + 状态中心 + 数据面铺开；
 > 第二轮修掉红灯、补齐接收选项接线、清零 warning、跑通 `cargo fmt`；
-> 第三轮补上日志搜索（Tauri2 侧最后一块功能缺口）。
-> 当前 `cargo test` 全绿（core 65 + app-gpui 40），`cargo check` 零 warning。
+> 第三轮补上日志搜索；第四轮把设置页的取色器与滑块对齐 Tauri2。
+> 当前 `cargo test` 全绿（core 65 + app-gpui 44），`cargo check` 零 warning。
 
 ## 1. 本轮新增/改动的文件
 
@@ -62,6 +62,25 @@
   头部裁剪不触发整表重算；
 - 换行模式下续写行会改变折行行数，按 `changed` 就地 `refresh_row_size`。
 
+### 1.3 第四轮改动（2026-12-12）：设置页对齐 Tauri2
+
+| 改动 | 说明 |
+|---|---|
+| `views/settings_controls.rs`（新增） | `ColorKey`（11 个颜色）/ `SliderKey`（9 个数值）到 `Settings` 的映射 + `SettingsControls`：惰性创建并复用 `ColorPickerState` / `SliderState`，订阅变化写回模型，`sync()` 处理外部改动（风格预设、十六进制输入） |
+| `views/settings_page.rs` | 主题色加取色器（色板 + HSL 滑块 + 十六进制输入，Tauri2 的 `<input type="color">`）；标签配色由「预设色板」改为每行前景 / 背景各一个取色器；圆角、六项密度、日志字号、缓冲行数由 `+/-` 步进器改为滑块（对应 Tauri2 的 `SliderRow`） |
+| `window.rs` | `AppShell` 持有 `SettingsControls`；首次渲染设置页时创建控件状态并每帧同步 |
+
+`widgets::number_row`（步进器）保留：左栏「循环间隔」仍用它，对应 Tauri2 的 `Stepper`；
+设置页里 Tauri2 用滑块的那几项已经换成滑块。
+
+对齐说明：
+
+- Tauri2 用系统 `input[type=color]`；GPUI 用 `gpui-component` 的取色器，功能是超集（预设色板 + H/S/L/A 滑块 + 十六进制），
+  触发按钮显示当前颜色，外观与日志标签预览一致。
+- 数值项范围与步进沿用 Tauri2：圆角 0–24、控件高度 24–40、卡片间距 4–20、分栏间距 4–14、
+  表单行距 4–18、日志行圆角 0–12、日志行内距 0–6、日志字号 10–20（0.5）、缓冲行数 100–10000（100）。
+- 尚存差异：设置页「打开目录」按钮（Tauri2 用系统文件管理器打开日志/录制目录）在 GPUI 侧还没有对应实现。
+
 ## 2. 已接线的数据面
 
 - core `Notifier` → `LogInbox`（16 ms 合并）→ `AppModel` 按会话 `sid` 分派 → 对应 `LogPanel`
@@ -98,6 +117,8 @@
 1. Windows 真机走查：中文 / 微软拼音候选框 / 115200 连续接收 / 30 万行滚动帧率 /
    无边框拖拽与 Snap Layouts（对应重构方案 §5 的 P1 五项硬指标）。
 2. 视觉对齐：拿 Tauri2 截图逐栏比对间距/字号（`theme.rs` 设计令牌够用，缺的补令牌）。
+   图标是剩下的主要差异：Tauri2 内联 Fluent / Office SVG，GPUI 走 `gpui-kit` 内置 `Icon`；
+   要完全一致需要给 `gpui-kit` 注册自定义 `AssetSource` 并抄同一批 SVG 路径。
 3. 搜索性能复核：30 万行下每键重算过滤表（O(n) 正则匹配）的输入延迟；
    若超预算，可加 60~120 ms 防抖，或把 `runs()` 的字符串分配改成借用切片。
 4. 性能复核：满速 10k 行/秒下日志面板帧预算、虚拟列表尺寸表 `Rc` 复用是否仍命中。
