@@ -19,13 +19,20 @@ use std::time::Duration;
 
 use gpui_kit::base::async_util::Receiver;
 use gpui_kit::base::{v_virtual_list, VirtualListScrollHandle};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
 use serialtools_core::event::RxBatch;
+use serialtools_core::search::{SearchFlag, SearchOptions, SearchQuery};
 use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings, ThemeMode};
 
-use super::log_buffer::LogBuffer;
+use crate::components::text_input;
+use crate::theme::DesignTheme as _;
+
+use super::filter_index::FilterIndex;
+use super::log_buffer::{AppendOutcome, LogBuffer};
 use super::log_inbox::LogInbox;
+use super::widgets::chip;
 
 /// 合并窗口：约 60 fps。窗口内到达的所有批次合成一次刷新。
 pub const FLUSH_WINDOW: Duration = Duration::from_millis(16);
@@ -118,6 +125,8 @@ struct RowStyle {
     cr_bg: Hsla,
     invis_fg: Hsla,
     invis_bg: Hsla,
+    /// 搜索命中片段底色（主题强调色 28%，与 `--ring` 一致）
+    hit: Hsla,
 }
 
 impl RowStyle {
@@ -171,6 +180,10 @@ impl RowStyle {
             cr_bg: parse_color(&settings.cr_bg, "#3b2f14"),
             invis_fg: parse_color(&settings.invis_tag_fg, "#f59e0b"),
             invis_bg: parse_color(&settings.invis_tag_bg, "#3b2f14"),
+            hit: Hsla {
+                a: 0.28,
+                ..parse_color(&settings.accent, "#5b4be0")
+            },
         }
     }
 
@@ -198,6 +211,18 @@ fn dir_label(dir: LineDir) -> &'static str {
 }
 
 // ── 文本工具 ────────────────────────────────────────────────────────────
+
+/// 正文：SYS 行恒用文本，其余按 hex 开关取用 core 算好的结果。
+///
+/// 独立成函数（而不是方法）是为了在维护过滤表时只借用 `buffer` / `search`，
+/// 与 `&mut FilterIndex` 的借用互不冲突。
+fn body_of(line: &LogLine, hex: bool) -> &str {
+    match line.dir {
+        LineDir::Sys => &line.text,
+        _ if hex => &line.hex_text,
+        _ => &line.text,
+    }
+}
 
 /// 把不可见字符换成可读标签：CR / LF / TAB / NUL / ESC / BEL / `0xHH`。
 ///
@@ -289,12 +314,27 @@ pub struct LogPanel {
     /// 交给 `VirtualList` 的快照；行数与度量都不变时**保持同一个 `Rc`**，
     /// 元素状态命中 `Rc::ptr_eq`，不触发 `VirtualList` 的 O(n) 前缀和重建
     sizes: Rc<Vec<Size<Pixels>>>,
-    /// `sizes` 对应的 (行数, 度量)
-    sizes_key: Option<(usize, MetricsKey)>,
+    /// `sizes` 对应的 (显示行数, 度量, 过滤结构版本)
+    sizes_key: Option<(usize, MetricsKey, u64)>,
     /// `size_vec` 对应的度量
     size_vec_key: Option<MetricsKey>,
     /// `size_vec` 的高度和（贴底计算用，避免每次全表求和）
     content_h: f32,
+    // ── 搜索 / 过滤 ────────────────────────────────────────────────────
+    /// 搜索框状态；首帧在 `render` 里创建（`InputState::new` 需要 `Window`）
+    search_input: Option<Entity<InputState>>,
+    /// 查询原文（编译结果随选项变化重算）
+    query_raw: String,
+    search_opts: SearchOptions,
+    search: SearchQuery,
+    /// 是否只显示命中行
+    filter_on: bool,
+    /// 过滤后的显示行表（仅 `filter_on && search.is_active()` 时生效）
+    filter_index: FilterIndex,
+    /// 缓冲头部被裁剪、但尺寸表还没扣减的显示行数
+    pending_head_drop: usize,
+    /// 下一次尺寸同步强制整表重算（查询 / 过滤变化后显示行整体换了一批）
+    sizes_dirty: bool,
 }
 
 impl LogPanel {
@@ -325,6 +365,14 @@ impl LogPanel {
             sizes_key: None,
             size_vec_key: None,
             content_h: 0.0,
+            search_input: None,
+            query_raw: String::new(),
+            search_opts: SearchOptions::default(),
+            search: SearchQuery::default(),
+            filter_on: false,
+            filter_index: FilterIndex::new(),
+            pending_head_drop: 0,
+            sizes_dirty: false,
         }
     }
 
@@ -369,14 +417,94 @@ impl LogPanel {
         }
         // 先按「当前实际位置」判定是否贴底：用户上滚后这里会变成 false
         let at_bottom = self.is_at_bottom();
-        self.buffer.extend(lines);
+        let start = self.buffer.len();
+        let outcome = self.buffer.extend(lines);
+        self.apply_batch_to_filter(start, &outcome);
         let dropped_px = self.sync_sizes();
+        // 换行模式下续写行会改变折行行数，按覆盖下标就地修正尺寸表
+        if self.recv.wrap {
+            for &ix in &outcome.changed {
+                self.refresh_row_size(ix as usize);
+            }
+        }
         if at_bottom {
             self.follow_bottom();
         } else if dropped_px > 0.0 {
             self.compensate_scroll(dropped_px);
         }
         cx.notify();
+    }
+
+    // ── 过滤表维护 ──────────────────────────────────────────────────────
+
+    /// 过滤是否生效：与参照实现一致，**没有查询或正则可编译**时即便开关打开也不过滤。
+    fn filtering(&self) -> bool {
+        self.filter_on && self.search.is_active()
+    }
+
+    /// 显示行数：过滤生效时是命中行数，否则是缓冲行数。
+    fn row_count(&self) -> usize {
+        if self.filtering() {
+            self.filter_index.len()
+        } else {
+            self.buffer.len()
+        }
+    }
+
+    /// 显示行 → 日志行。
+    fn line_at(&self, ix: usize) -> Option<&LogLine> {
+        if self.filtering() {
+            self.filter_index
+                .get(ix)
+                .and_then(|buffer_ix| self.buffer.get(buffer_ix))
+        } else {
+            self.buffer.get(ix)
+        }
+    }
+
+    /// 按当前查询整表重建过滤结果。
+    fn rebuild_filter(&mut self) {
+        if !self.filtering() {
+            self.filter_index.clear();
+            return;
+        }
+        let buffer = &self.buffer;
+        let search = &self.search;
+        let hex = self.recv.hex;
+        self.filter_index.rebuild(buffer.len(), |ix| {
+            buffer
+                .get(ix)
+                .is_some_and(|line| search.is_match(body_of(line, hex)))
+        });
+    }
+
+    /// 一批行写入缓冲后同步过滤表（只在过滤生效时维护）。
+    fn apply_batch_to_filter(&mut self, start: usize, outcome: &AppendOutcome) {
+        if !self.filtering() {
+            return;
+        }
+        let evicted = outcome.evicted;
+        if evicted > 0 {
+            self.pending_head_drop += self.filter_index.on_evict(evicted);
+        }
+
+        let buffer = &self.buffer;
+        let search = &self.search;
+        let hex = self.recv.hex;
+        let hit = |ix: usize| {
+            buffer
+                .get(ix)
+                .is_some_and(|line| search.is_match(body_of(line, hex)))
+        };
+
+        // 续写行可能翻转命中状态：就地插入 / 移除，避免整表重建
+        for &ix in &outcome.changed {
+            self.filter_index.update(ix as usize, hit(ix as usize));
+        }
+
+        // 新增行紧跟在缓冲末尾（头部裁剪已由 on_evict 处理）
+        let from = start.saturating_sub(evicted);
+        self.filter_index.on_append(from, self.buffer.len(), hit);
     }
 
     // ── 状态入口 ────────────────────────────────────────────────────────
@@ -387,7 +515,10 @@ impl LogPanel {
         self.invis = settings.invis;
         self.style = RowStyle::new(settings);
         self.palette = LogPalette::for_theme(settings.theme);
-        self.buffer.set_max_lines(settings.log_max_lines);
+        let evicted = self.buffer.set_max_lines(settings.log_max_lines);
+        if evicted > 0 && self.filtering() {
+            self.pending_head_drop += self.filter_index.on_evict(evicted);
+        }
         let _ = self.sync_sizes();
         cx.notify();
     }
@@ -397,8 +528,13 @@ impl LogPanel {
         if self.recv == *recv {
             return;
         }
+        // HEX 开关会改变正文，过滤结果必须整表重算
+        let hex_changed = self.recv.hex != recv.hex;
         self.recv = recv.clone();
         self.paused = recv.paused;
+        if hex_changed {
+            self.rebuild_filter();
+        }
         let _ = self.sync_sizes();
         cx.notify();
     }
@@ -418,6 +554,9 @@ impl LogPanel {
     /// 清空日志。
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.buffer.clear();
+        self.filter_index.clear();
+        self.pending_head_drop = 0;
+        self.sizes_key = None;
         let _ = self.sync_sizes();
         cx.notify();
     }
@@ -433,6 +572,57 @@ impl LogPanel {
         let max = self.scroll.max_offset().y.as_f32();
         let cur = self.scroll.offset().y.as_f32();
         (cur - max) <= STICK_THRESHOLD_PX
+    }
+
+    // ── 搜索 / 过滤 ─────────────────────────────────────────────────────
+
+    /// 首帧创建搜索框状态并订阅输入变化。
+    ///
+    /// `InputState::new` 要 `&mut Window`，面板是在 `cx.new` 里造的（没有 Window），
+    /// 因此放到第一次渲染时惰性创建；订阅随输入框一起存活，`detach` 后不随句柄销毁。
+    fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_input.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索…"));
+        cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.query_raw = state.read(cx).value().to_string();
+                this.apply_search(cx);
+            }
+        })
+        .detach();
+        self.search_input = Some(input);
+    }
+
+    /// 重新编译查询并刷新过滤结果，同时回到顶部（过滤后旧位置已无意义）。
+    fn apply_search(&mut self, cx: &mut Context<Self>) {
+        self.search = SearchQuery::new(&self.query_raw, self.search_opts);
+        self.rebuild_filter();
+        self.reset_scroll_top();
+        self.sizes_dirty = true;
+        let _ = self.sync_sizes();
+        cx.notify();
+    }
+
+    /// 切换一个搜索开关（区分大小写 / 全字 / 正则）。
+    fn toggle_search_flag(&mut self, flag: SearchFlag, cx: &mut Context<Self>) {
+        self.search_opts = self.search_opts.toggled(flag);
+        self.apply_search(cx);
+    }
+
+    /// 切换「只显示命中行」。
+    fn toggle_filter(&mut self, cx: &mut Context<Self>) {
+        self.filter_on = !self.filter_on;
+        self.rebuild_filter();
+        self.reset_scroll_top();
+        self.sizes_dirty = true;
+        let _ = self.sync_sizes();
+        cx.notify();
+    }
+
+    fn reset_scroll_top(&mut self) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
     // ── 滚动 ────────────────────────────────────────────────────────────
@@ -470,38 +660,65 @@ impl LogPanel {
 
     // ── 行尺寸表 ────────────────────────────────────────────────────────
 
-    /// 把 `size_vec` 对齐到缓冲，并按需生成新的 `Rc` 快照。
+    /// 把 `size_vec` 对齐到**显示行**（过滤生效时是命中行，否则是缓冲），
+    /// 并按需生成新的 `Rc` 快照。
     ///
     /// 返回本次因为**头部丢弃**而移除的高度（像素），供滚动补偿使用。
     ///
     /// 维护策略：
     /// - 行数与度量都没变 → 直接返回，`sizes` 保持同一个 `Rc`（零成本）；
     /// - 只是行数变化 → 在自有 `Vec` 上增量 `push` / 头部 `drain`；
-    /// - 度量变化（字号、换行、宽度…）→ 整表重算（只在设置变化时发生）。
+    /// - 度量变化（字号、换行、宽度…）或过滤结果整体换了 → 整表重算。
     ///
     /// 无论哪种情况，`Rc` 快照都只在**真正变化**时重建，不随每帧重建。
     fn sync_sizes(&mut self) -> f32 {
-        let n = self.buffer.len();
+        let n = self.row_count();
         let key = self.metrics_key();
-        if self.sizes_key == Some((n, key)) {
-            return 0.0;
+        let epoch = if self.filtering() {
+            self.filter_index.epoch()
+        } else {
+            0
+        };
+        let mut dropped = 0.0;
+
+        // 过滤模式下缓冲头部被裁剪：先按显示行扣掉尺寸表头部，再比对剩余部分
+        if self.pending_head_drop > 0 {
+            let take = self.pending_head_drop.min(self.size_vec.len());
+            if take > 0 {
+                dropped = self.size_vec.drain(..take).map(|s| s.height.as_f32()).sum();
+                self.content_h -= dropped;
+            }
+            self.pending_head_drop = 0;
+            self.sizes_key = None;
         }
 
-        let mut dropped = 0.0;
-        if self.size_vec_key != Some(key) {
-            // 度量变了：旧尺寸全部作废
+        let wanted = (n, key, epoch);
+        if self.sizes_key == Some(wanted) && !self.sizes_dirty {
+            return dropped;
+        }
+
+        let epoch_changed = matches!(self.sizes_key, Some(prev) if prev.2 != epoch);
+        let rebuild = self.sizes_dirty
+            || self.size_vec_key != Some(key)
+            // 过滤生效时，显示行减少或整体换批都不能沿用旧尺寸
+            || (self.filtering() && (self.size_vec.len() > n || epoch_changed));
+
+        if rebuild {
+            // 整表重算时按新的显示行重新累计，头部扣减的像素不再参与滚动补偿
+            dropped = 0.0;
             self.size_vec.clear();
             self.content_h = 0.0;
-            self.size_vec_key = Some(key);
+            self.pending_head_drop = 0;
         } else if self.size_vec.len() > n {
-            let extra = self.size_vec.len() - n;
-            dropped = self
-                .size_vec
-                .drain(..extra)
-                .map(|s| s.height.as_f32())
-                .sum();
-            self.content_h -= dropped;
+            // 非过滤模式：多出来的只可能是被上限裁掉的头部行
+            let over = self.size_vec.len() - n;
+            let px_dropped: f32 = self.size_vec.drain(..over).map(|s| s.height.as_f32()).sum();
+            self.content_h -= px_dropped;
+            dropped += px_dropped;
         }
+
+        self.size_vec_key = Some(key);
+        self.sizes_dirty = false;
 
         while self.size_vec.len() < n {
             let ix = self.size_vec.len();
@@ -511,8 +728,34 @@ impl LogPanel {
         }
 
         self.sizes = Rc::new(self.size_vec.clone());
-        self.sizes_key = Some((n, key));
+        self.sizes_key = Some(wanted);
         dropped
+    }
+
+    /// 单行内容被覆盖后修正尺寸（只在换行模式下行高会变）。
+    fn refresh_row_size(&mut self, buffer_ix: usize) {
+        if buffer_ix >= self.buffer.len() {
+            return;
+        }
+        let display_ix = if self.filtering() {
+            match self.filter_index.position(buffer_ix) {
+                Some(pos) => pos,
+                None => return,
+            }
+        } else {
+            buffer_ix
+        };
+        if display_ix >= self.size_vec.len() {
+            return;
+        }
+        let h = self.estimate_row_h(display_ix);
+        let old = self.size_vec[display_ix].height.as_f32();
+        if (h - old).abs() < 0.5 {
+            return;
+        }
+        self.size_vec[display_ix] = size(px(0.), px(h));
+        self.content_h += h - old;
+        self.sizes = Rc::new(self.size_vec.clone());
     }
 
     fn metrics_key(&self) -> MetricsKey {
@@ -537,7 +780,7 @@ impl LogPanel {
             return base;
         }
         let width = self.scroll.bounds().size.width.as_f32();
-        let Some(line) = self.buffer.get(ix) else {
+        let Some(line) = self.line_at(ix) else {
             return base;
         };
         if width <= 0.0 {
@@ -564,16 +807,7 @@ impl LogPanel {
 
     /// 正文：SYS 行恒用文本，其余按 hex 开关取用 core 算好的结果。
     fn body_text<'a>(&self, line: &'a LogLine) -> &'a str {
-        match line.dir {
-            LineDir::Sys => &line.text,
-            _ => {
-                if self.recv.hex {
-                    &line.hex_text
-                } else {
-                    &line.text
-                }
-            }
-        }
+        body_of(line, self.recv.hex)
     }
 
     fn render_row(&self, line: &LogLine, height: f32) -> Div {
@@ -653,14 +887,14 @@ impl LogPanel {
                 if seg.is_empty() {
                     continue;
                 }
-                parts.push(if is_tag {
-                    self.render_invis_tag(&seg)
+                if is_tag {
+                    parts.push(self.render_invis_tag(&seg));
                 } else {
-                    div().child(seg)
-                });
+                    self.push_text(&mut parts, &seg);
+                }
             }
-        } else if !body.is_empty() {
-            parts.push(div().child(body.to_string()));
+        } else {
+            self.push_text(&mut parts, body);
         }
 
         // TX 行的结尾符恒以 CR / LF 标签显示（行高固定，不能直接渲染控制字符）
@@ -668,18 +902,39 @@ impl LogPanel {
             if seg.is_empty() {
                 continue;
             }
-            parts.push(if is_tag {
-                self.render_invis_tag(&seg)
+            if is_tag {
+                parts.push(self.render_invis_tag(&seg));
             } else {
-                div().child(seg)
-            });
+                self.push_text(&mut parts, &seg);
+            }
         }
 
-        if parts.len() == 1 && !self.invis && eol.is_empty() {
+        if parts.len() == 1 && !self.invis && eol.is_empty() && !self.search.is_active() {
             // 纯文本快路径：不套 flex，直接让文字自然折行 / 省略
             return el.child(body.to_string());
         }
         el.flex().flex_wrap().items_baseline().children(parts)
+    }
+
+    /// 追加一段普通文本；搜索命中时按区间拆成带底色的片段。
+    fn push_text(&self, parts: &mut Vec<Div>, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.search.is_active() {
+            parts.push(div().child(text.to_string()));
+            return;
+        }
+        for (hit, seg) in self.search.runs(text) {
+            if seg.is_empty() {
+                continue;
+            }
+            if hit {
+                parts.push(div().rounded(px(3.)).bg(self.style.hit).child(seg));
+            } else {
+                parts.push(div().child(seg));
+            }
+        }
     }
 
     fn render_invis_tag(&self, label: &str) -> Div {
@@ -710,10 +965,102 @@ impl LogPanel {
             "已暂停".to_string()
         })
     }
+
+    // ── 工具栏 ──────────────────────────────────────────────────────────
+
+    /// 搜索工具栏：查询框 + 区分大小写 / 全字 / 正则 / 只看命中。
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.design();
+        let colors = theme.colors;
+
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(ROW_PAD_X))
+            .py(px(6.))
+            .flex_none()
+            .border_b_1()
+            .border_color(colors.hairline);
+
+        if let Some(input) = self.search_input.as_ref() {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .max_w(px(220.))
+                    .child(text_input(input, cx)),
+            );
+        }
+
+        let on_case = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.toggle_search_flag(SearchFlag::CaseSensitive, cx)
+        });
+        let on_word = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.toggle_search_flag(SearchFlag::WholeWord, cx)
+        });
+        let on_regex = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.toggle_search_flag(SearchFlag::Regex, cx)
+        });
+        let on_filter = cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_filter(cx));
+
+        row = row
+            .child(chip(
+                ElementId::Name("log-search-case".into()),
+                "Aa",
+                self.search_opts.case_sensitive,
+                cx,
+                on_case,
+            ))
+            .child(chip(
+                ElementId::Name("log-search-word".into()),
+                "ab",
+                self.search_opts.whole_word,
+                cx,
+                on_word,
+            ))
+            .child(chip(
+                ElementId::Name("log-search-regex".into()),
+                ".*",
+                self.search_opts.regex,
+                cx,
+                on_regex,
+            ))
+            .child(chip(
+                ElementId::Name("log-search-filter".into()),
+                "筛选",
+                self.filter_on,
+                cx,
+                on_filter,
+            ));
+
+        if self.search.is_invalid() {
+            row = row.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(colors.err)
+                    .child("正则无效"),
+            );
+        } else if self.filtering() {
+            row = row.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(colors.dim_2)
+                    .child(format!(
+                        "{} / {} 行",
+                        self.filter_index.len(),
+                        self.buffer.len()
+                    )),
+            );
+        }
+
+        row
+    }
 }
 
 impl Render for LogPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_search_input(window, cx);
         let _ = self.sync_sizes();
         self.snap_scroll_offset();
 
@@ -726,7 +1073,7 @@ impl Render for LogPanel {
             |this, range, _window, _cx| {
                 let mut rows = Vec::with_capacity(range.len());
                 for ix in range {
-                    let Some(line) = this.buffer.get(ix) else {
+                    let Some(line) = this.line_at(ix) else {
                         continue;
                     };
                     let h = this
@@ -742,6 +1089,7 @@ impl Render for LogPanel {
         .track_scroll(&self.scroll);
 
         let hint = self.pause_hint();
+        let toolbar = self.render_toolbar(cx);
         let mut panel = div()
             .flex()
             .flex_col()
@@ -749,6 +1097,8 @@ impl Render for LogPanel {
             .bg(self.palette.panel)
             .font_family(self.mono_family.clone())
             .text_size(px(self.style.font_size));
+
+        panel = panel.child(toolbar);
 
         if let Some(hint) = hint {
             panel = panel.child(

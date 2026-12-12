@@ -18,6 +18,7 @@
 pub mod event;
 pub mod hex;
 pub mod registry;
+pub mod search;
 pub mod types;
 
 mod codec;

@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use serialtools_core::types::LogLine;
 
 /// 一次批量写入的结果。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppendOutcome {
     /// 新追加的行数
     pub appended: usize,
@@ -27,6 +27,8 @@ pub struct AppendOutcome {
     pub stale: usize,
     /// 因超出上限被丢弃的最早行数
     pub evicted: usize,
+    /// 内容被覆盖的行下标：续写行可能改变命中状态或折行高度，面板要按这些下标重判
+    pub changed: Vec<u32>,
 }
 
 /// 日志行环形缓冲。
@@ -86,40 +88,45 @@ impl LogBuffer {
         let mut out = AppendOutcome::default();
         for line in batch {
             match self.insert(line) {
-                Insert::Appended => out.appended += 1,
-                Insert::Overwritten => out.overwritten += 1,
-                Insert::Stale => out.stale += 1,
+                (Insert::Appended, _) => out.appended += 1,
+                (Insert::Overwritten, Some(ix)) => {
+                    out.overwritten += 1;
+                    out.changed.push(ix as u32);
+                }
+                (Insert::Overwritten, None) => out.overwritten += 1,
+                (Insert::Stale, _) => out.stale += 1,
             }
         }
         out.evicted = self.evict_to_limit();
         out
     }
 
-    /// 写入单行。
-    fn insert(&mut self, line: LogLine) -> Insert {
+    /// 写入单行；覆盖时返回被覆盖的行下标。
+    fn insert(&mut self, line: LogLine) -> (Insert, Option<usize>) {
         match self.lines.back() {
             None => {
                 self.lines.push_back(line);
-                Insert::Appended
+                (Insert::Appended, None)
             }
             Some(last) if line.id > last.id => {
                 self.lines.push_back(line);
-                Insert::Appended
+                (Insert::Appended, None)
             }
             Some(last) if line.id == last.id => {
                 // 最常见的情形：无断帧规则时，每批数据都续写最后一行
+                let ix = self.lines.len() - 1;
                 if let Some(slot) = self.lines.back_mut() {
                     *slot = line;
                 }
-                Insert::Overwritten
+                (Insert::Overwritten, Some(ix))
             }
             Some(_) => match self.lines.binary_search_by_key(&line.id, |l| l.id) {
                 Ok(ix) => {
                     self.lines[ix] = line;
-                    Insert::Overwritten
+                    (Insert::Overwritten, Some(ix))
                 }
                 // id 落在缓冲之外（目标行已被截断）或缓冲乱序：丢弃，避免重复行
-                Err(_) => Insert::Stale,
+                Err(_) => (Insert::Stale, None),
             },
         }
     }
@@ -237,5 +244,20 @@ mod tests {
         b.clear();
         assert!(b.is_empty());
         assert!(b.get(0).is_none());
+    }
+
+    #[test]
+    fn overwrite_reports_changed_indices() {
+        let mut b = LogBuffer::new(100);
+        b.extend(vec![line(1, "a"), line(2, "b")]);
+
+        // 续写最后一行：下标是末尾
+        let out = b.extend(vec![line(2, "B!")]);
+        assert_eq!(out.changed, vec![1]);
+
+        // 续写更早的行：二分定位到的下标
+        let out = b.extend(vec![line(1, "A!")]);
+        assert_eq!(out.changed, vec![0]);
+        assert_eq!(b.get(0).unwrap().text, "A!");
     }
 }

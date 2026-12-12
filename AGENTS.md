@@ -21,7 +21,7 @@
 - **提交信息**用中文，格式 `类型: 摘要`（如 `fix:` / `feat:` / `build:` / `refactor:` / `docs:`）。
 - **不提交构建产物**：`target/`、`gen/`、`dist/`、`node_modules/`、根目录 `*.exe` 已在 `.gitignore` 中。
 - **不写死本机路径**：构建脚本按环境变量或现场探测决定工具链位置，不提交含绝对路径的脚本。
-- **工具链**：Node.js 22+、Rust stable + Cargo（GPUI 要求 Rust 1.95+）、MSVC + Windows SDK。
+- **工具链**：Node.js 22+、Rust stable + Cargo（GPUI 要求 Rust 1.100+）、MSVC + Windows SDK。
 - **国内镜像**：npm 用腾讯云镜像；cargo 用 rsproxy（腾讯镜像站不提供 crates.io 索引）。
 
 ## 目录结构

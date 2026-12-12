@@ -14,7 +14,7 @@ GPUI/
 │   │   ├── src/types.rs    # 数据模型，镜像 Tauri2 的 types.ts（契约，不可改签名）
 │   │   ├── src/event.rs    # CoreEvent / Notifier / RxBatch（契约，不可改签名）
 │   │   ├── src/registry.rs # Registry 公开 API 面（契约，不可改签名）
-│   │   └── src/{serial,net,io,frame,lines,logfile,config,codec,state,hex}.rs
+│   │   └── src/{serial,net,io,frame,lines,logfile,config,codec,state,hex,search}.rs
 │   └── app-gpui/           # GPUI 外壳
 │       ├── src/main.rs     # 装配入口
 │       ├── src/window.rs   # AppShell、无边框窗口、关闭拦截、快捷键
@@ -23,7 +23,7 @@ GPUI/
 │       ├── src/model.rs    # AppModel 状态中心（会话 / 发送 / 配置 / 录制）
 │       ├── src/theme.rs    # 设计令牌 + 主题应用
 │       ├── src/components/ # 基础组件封装（button/card/input/select/switch）
-│       └── src/views/      # 六个区域 + 日志缓冲/收件箱 + 纯函数 util
+│       └── src/views/      # 六个区域 + 日志缓冲/收件箱/过滤表 + 纯函数 util
 └── docs/gpui-refactor-plan.md
 ```
 
@@ -35,21 +35,36 @@ GPUI/
 1.95 实测编译失败）、MSVC、Windows SDK。
 渲染后端是 Direct3D 11（feature level 11.0）。
 
-PowerShell 工具里不能调 `cmd.exe`，因此**手动装配 MSVC 环境**（用 Bash 工具跑 cargo）：
+**日常构建走 `build.ps1`**（会自己探测并装配 MSVC 环境，跑完把可执行文件复制到 `dist\`）：
 
-```bash
-export PATH="/d/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64:/c/Program Files (x86)/Windows Kits/10/bin/10.0.22621.0/x64:$PATH"
-export INCLUDE='D:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\include;C:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\ucrt;C:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\um;C:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\winrt;C:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\cppwinrt'
-export LIB='D:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\lib\x64;C:\Program Files (x86)\Windows Kits\10\Lib\10.0.22621.0\ucrt\x64;C:\Program Files (x86)\Windows Kits\10\Lib\10.0.22621.0\um\x64'
-
-cd D:/Projects/SerialTools/GPUI
-cargo build                       # debug
-cargo build --release             # 发布
-cargo test                        # core 47 项 + app-gpui 18 项
+```powershell
+.\build.ps1            # debug
+.\build.ps1 -Release   # 发布
 ```
 
-`target` 被全局 cargo 配置重定向到 `D:\tools\cargo-target`，产物在
-`D:\tools\cargo-target\debug\serialtools-gpui.exe`（**不是** `GPUI/target/`）。
+产物：`GPUI\dist\serialtools-gpui.exe`（交付物；`dist/` 已被 `.gitignore` 忽略）。
+中间产物仍在 cargo 的 target 目录（本机被全局配置重定向到 `D:\tools\cargo-target`，
+脚本用 `cargo metadata` 查真实路径，不假设位置）。
+
+需要手工跑 cargo 时，先装配 MSVC 环境（位置按本机探测，不要抄固定路径；
+`vswhere` 找安装根，`vcvars64.bat` 一次导出全部变量）：
+
+```powershell
+# 1) 找 VS 安装根（有 Microsoft.VisualStudio.Component.VC.Tools.x86.x64 的实例）
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+# 2) 用 vcvars64 初始化 PATH / INCLUDE / LIB，并导入当前会话
+cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" |
+    ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path ("env:" + $matches[1]) -Value $matches[2] } }
+
+cd D:\Projects\SerialTools\GPUI
+cargo build                       # debug（产物进 target，不自动进 dist）
+cargo build --release             # 发布
+cargo test                        # core 65 项 + app-gpui 40 项
+```
+
+本机实测过两套组合：VS 18 + MSVC 14.52 + SDK 10.0.22621、VS 2022 BuildTools + MSVC 14.44 +
+SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最稳。
 
 ## 编码约定
 
@@ -70,6 +85,11 @@ cargo test                        # core 47 项 + app-gpui 18 项
 - **字体走主题**：日志等宽字体用 `theme::mono_family(cx)`，不硬编码字体名。
   Windows 的 DirectWrite 回退只查系统字体集合，内嵌字体作 fallback 命不中。
 - **纯逻辑与 UI 分离**：不依赖 GPUI 的逻辑放 core，可直接单测。
+- **搜索语义只有一份**：编译 / 匹配 / 高亮分段都在 `core::search`，外壳只负责渲染。
+  非法正则退化为「无匹配」（`is_invalid()` 供界面提示），与 Tauri2 的 `searchRe === undefined` 一致。
+- **过滤表增量维护**：`views::filter_index::FilterIndex` 只在查询 / 选项 / HEX 变化时整表重建，
+  流式追加与续写行走 `on_append` / `update`；不要在每帧或每批重建（30 万行时是 O(n) 灾难）。
+  缓冲头部裁剪通过 `on_evict` 返回的显示行数，让尺寸表同步 `drain` 头部。
 
 ## 已踩过的坑
 
@@ -79,17 +99,20 @@ cargo test                        # core 47 项 + app-gpui 18 项
 | `gpui_kit::init` 之前调 `cx.design()` panic | 主题必须在 `init` 之后应用 |
 | 组件图标渲染为空白 | 入口必须 `.with_assets(gpui_kit::assets::Assets)` |
 | `jiff::Zoned` 找不到 | jiff 1.x 的类型名是 `ZonedDateTime`；`Offset::seconds()`（不是 `seconds_since_utc`） |
-| 编译"成功"但其实失败 | 不要用 `tail` 截断判断成败，看退出码：`cmd 2>&1 \| tail -30; echo "EXIT=${PIPESTATUS[0]}"` |
+| 编译"成功"但其实失败 | 不要用 `tail` 截断判断成败，看退出码（PowerShell 里是 `$LASTEXITCODE`） |
 | PowerShell 跑 cargo 报 `NativeCommandError` | stderr 里的 `Compiling` 被误判成错误；用 Bash 工具跑 cargo |
+| `.ps1` 里中文报「字符串缺少终止符」 | 含中文的 `.ps1` 必须存成 **UTF-8 带 BOM**，PS 5.1 会按 ANSI 读无 BOM 文件 |
 
 ## 当前进度
 
-已完成：core（连接 / 帧组装 / 日志落盘 / 配置 / 编码 / HEX，53 测试）、窗口与标题栏、
+已完成：core（连接 / 帧组装 / 日志落盘 / 配置 / 编码 / HEX / 日志搜索，65 测试）、窗口与标题栏、
 三栏布局、主题与基础组件、六个视图区域（左栏 / 发送区 / 侧栏 / 右栏 / 设置页 / 确认框）、
-`AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键。
+`AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键、
+日志搜索（区分大小写 / 全字 / 正则 / 只看命中 / 命中高亮，40 测试）。
 
-验证状态：`cargo test` 全绿（core 53 + app-gpui 31），`cargo check` 零 warning，
+验证状态：`cargo test` 全绿（core 65 + app-gpui 40），`cargo check` 零 warning，
 `cargo fmt --check` 通过。
 
 待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
-与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（图标 + manifest）。
+与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（图标 + manifest）、
+日志搜索在 30 万行下的输入延迟复核。

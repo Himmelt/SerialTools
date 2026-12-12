@@ -3,6 +3,7 @@
 //! 每个区域一个模块：侧栏、左栏（连接 / 接收 / 发送参数）、日志面板、发送区、
 //! 右栏（预设 / 历史）、设置页；`widgets` 是面板共用的小部件，`util` 是纯函数。
 
+pub mod filter_index;
 pub mod inputs;
 pub mod left_column;
 pub mod log_buffer;

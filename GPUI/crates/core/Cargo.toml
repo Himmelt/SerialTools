@@ -11,3 +11,4 @@ serde_json.workspace = true
 serialport.workspace = true
 encoding_rs.workspace = true
 socket2.workspace = true
+regex.workspace = true
