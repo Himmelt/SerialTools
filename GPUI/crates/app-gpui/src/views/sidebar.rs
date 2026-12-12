@@ -230,8 +230,13 @@ fn session_row(
             this.text_color(theme.colors.dim)
                 .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
         })
-        .on_click(move |_, _, cx| {
-            m.update(cx, |m, cx| m.set_active(&mid, cx));
+        .on_click(move |event: &ClickEvent, _, cx| {
+            // 与 Tauri2 一致：单击切换会话，双击标题进入重命名
+            if event.click_count() >= 2 {
+                m.update(cx, |m, cx| m.enable_renaming(&mid, cx));
+            } else {
+                m.update(cx, |m, cx| m.set_active(&mid, cx));
+            }
         })
         .child(
             div()

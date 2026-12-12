@@ -48,7 +48,31 @@ pub fn history(size: f32) -> Svg {
 
 // ── 标题栏（20×20）──────────────────────────────────────────────────────
 
+const LOGO: &[u8] = include_bytes!("../assets/fluent/logo.svg");
 const PANEL_LEFT: &[u8] = include_bytes!("../assets/fluent/panel-left.svg");
+const MINIMIZE: &[u8] = include_bytes!("../assets/fluent/minimize.svg");
+const MAXIMIZE: &[u8] = include_bytes!("../assets/fluent/maximize.svg");
+const RESTORE: &[u8] = include_bytes!("../assets/fluent/restore.svg");
+
+/// 应用标记（S 形描边，与 Tauri2 的 `LogoMark` 同一路径）。
+pub fn logo(size: f32) -> Svg {
+    glyph(LOGO, size)
+}
+
+/// 最小化窗口。
+pub fn minimize(size: f32) -> Svg {
+    glyph(MINIMIZE, size)
+}
+
+/// 最大化窗口。
+pub fn maximize(size: f32) -> Svg {
+    glyph(MAXIMIZE, size)
+}
+
+/// 还原窗口。
+pub fn restore(size: f32) -> Svg {
+    glyph(RESTORE, size)
+}
 const PANEL_RIGHT: &[u8] = include_bytes!("../assets/fluent/panel-right.svg");
 const SUN: &[u8] = include_bytes!("../assets/fluent/sun.svg");
 const MOON: &[u8] = include_bytes!("../assets/fluent/moon.svg");

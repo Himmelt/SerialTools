@@ -317,6 +317,10 @@ pub fn color_preview(label: &str, fg: &str, bg: &str, cx: &App) -> Div {
 }
 
 /// 可点色块（主题色候选）。
+///
+/// 用「外圈实心圆 + 内圈实心圆」画圆环，而不是给圆形节点加 1px 描边：
+/// GPUI 的圆角描边在 125% 缩放下按四段弧栅格化，细描边容易出现毛边；
+/// 两个实心圆叠出来的边缘更顺滑（选中时外圈用前景色，未选中用分隔线色）。
 pub fn swatch(
     id: impl Into<ElementId>,
     hex: &str,
@@ -326,19 +330,23 @@ pub fn swatch(
 ) -> impl IntoElement {
     let theme = cx.design();
     let color = crate::theme::parse_hex_or(hex, theme.colors.ctl);
+    let ring = if selected {
+        theme.colors.text
+    } else {
+        theme.colors.hairline
+    };
     div()
         .id(id)
         .w(px(20.))
         .h(px(20.))
+        .flex_none()
         .rounded(px(10.))
-        .bg(color)
+        .bg(ring)
+        .flex()
+        .items_center()
+        .justify_center()
         .cursor(CursorStyle::PointingHand)
-        .when(selected, |this| {
-            this.border_2().border_color(theme.colors.text)
-        })
-        .when(!selected, |this| {
-            this.border_1().border_color(theme.colors.hairline)
-        })
+        .child(div().w(px(16.)).h(px(16.)).rounded(px(8.)).bg(color))
         .on_click(handler)
 }
 

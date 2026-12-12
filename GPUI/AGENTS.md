@@ -111,6 +111,8 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 | 编译"成功"但其实失败 | 不要用 `tail` 截断判断成败，看退出码（PowerShell 里是 `$LASTEXITCODE`） |
 | PowerShell 跑 cargo 报 `NativeCommandError` | stderr 里的 `Compiling` 被误判成错误；用 Bash 工具跑 cargo |
 | `.ps1` 里中文报「字符串缺少终止符」 | 含中文的 `.ps1` 必须存成 **UTF-8 带 BOM**，PS 5.1 会按 ANSI 读无 BOM 文件 |
+| `rc.exe` 报 `RC2135: file not found`，路径里少了几个字符 | `.rc` 字符串按 C 转义解析，路径里的 `\` 必须写成 `\\`（`\a`、`\i` 会被吃掉） |
+| 窗口变矮时卡片被压扁，按钮压到下一张卡上 | 非 `grow` 的 `Card` 要 `flex_none()`：按内容撑高、由列滚动，而不是被 flex 压缩 |
 | 点击面板按钮 panic：`cannot update LogPanel while it is already being updated` | 面板内事件的回调里不能直接 `model.update`（模型会再回头更新面板）；用 `App::defer` 排到本轮更新之后 |
 
 ## 当前进度
@@ -120,13 +122,14 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 `AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键、
 日志搜索（区分大小写 / 全字 / 正则 / 只看命中 / 命中高亮）、
 设置页取色器（主题色 + 标签前景/背景）与数值滑块、设置页「打开目录」（日志 / 录制）、
-侧栏 / 标题栏图标换成与 Tauri2 同源的 Fluent SVG、
+侧栏 / 标题栏图标换成与 Tauri2 同源的 Fluent SVG（含彩色 logo 与窗口控制图标）、
 日志工具栏（暂停 / 打开记录文件 / 导出 / 录制 / 清空）、
-历史日志页（侧栏入口，日志 / 录制文件列表、刷新、打开、删除、一键清空，48 测试）。
+历史日志页（侧栏入口，日志 / 录制文件列表、刷新、打开、删除、一键清空，48 测试）、
+exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）。
 
 验证状态：`cargo test` 全绿（core 65 + app-gpui 48），`cargo check` 零 warning，
 `cargo fmt --check` 通过。
 
 待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
-与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（图标 + manifest）、
-日志搜索在 30 万行下的输入延迟复核、标题栏彩色 logo。
+与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（manifest / 安装器）、
+日志搜索在 30 万行下的输入延迟复核。

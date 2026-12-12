@@ -74,6 +74,9 @@ impl RenderOnce for Card {
                 this.shadow(theme.card_shadows())
             })
             .when(self.grow, |this| this.flex_1())
+            // 非 grow 卡片按内容撑高，不参与纵向压缩：左栏三张卡在窗口变矮时
+            // 应整列滚动，而不是把卡片压扁、内容（如「打开连接」）溢出到下一张卡上
+            .when(!self.grow, |this| this.flex_none())
             .children(self.children)
     }
 }

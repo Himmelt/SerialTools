@@ -20,8 +20,8 @@ use crate::icons;
 /// 标题栏左侧的应用名。
 pub const APP_NAME: &str = "SerialTools";
 
-/// 窗口控制按钮宽度（与 gpui-component 的标题栏一致）。
-const CONTROL_WIDTH: Pixels = px(35.);
+/// 窗口控制按钮宽度（与 Tauri2 的 `.win-controls .tb-btn { width: 46px }` 一致）。
+const CONTROL_WIDTH: Pixels = px(46.);
 /// 标题栏工具按钮宽度。
 const TOOL_BUTTON_WIDTH: Pixels = px(30.);
 
@@ -184,8 +184,8 @@ pub fn render_title_bar<H: TitleBarHost>(
             WindowControlArea::Min,
             false,
             colors,
-            Icon::new(IconName::WindowMinimize)
-                .small()
+            icons::minimize(18.)
+                .text_color(colors.foreground)
                 .into_any_element(),
             on_minimize,
         ))
@@ -195,14 +195,12 @@ pub fn render_title_bar<H: TitleBarHost>(
             false,
             colors,
             if maximized {
-                Icon::new(IconName::WindowRestore)
-                    .small()
-                    .into_any_element()
+                icons::restore(18.)
             } else {
-                Icon::new(IconName::WindowMaximize)
-                    .small()
-                    .into_any_element()
-            },
+                icons::maximize(18.)
+            }
+            .text_color(colors.foreground)
+            .into_any_element(),
             on_maximize,
         ))
         .child(window_control(
@@ -210,27 +208,49 @@ pub fn render_title_bar<H: TitleBarHost>(
             WindowControlArea::Close,
             true,
             colors,
-            Icon::new(IconName::WindowClose).small().into_any_element(),
+            // 关闭按钮悬停时底色变红、前景转白，用会继承 `text_color` 的组件图标
+            Icon::new(IconName::WindowClose)
+                .with_size(px(18.))
+                .into_any_element(),
             on_close,
         ))
 }
 
-/// 应用图标标记：强调色圆角方块里的字母 S。
+/// 应用标记：强调色圆角方块 + S 形描边 + 右上角青色圆点
+/// （与 Tauri2 的 `LogoMark` 同一路径，`.logo` 30px / `.logo-mark` 22px）。
 fn logo(colors: BarColors) -> AnyElement {
+    /// Tauri2 `LogoMark` 里圆点的位置（相对 22px 标记）。
+    const DOT: f32 = 3.4;
     div()
-        .w(px(16.))
-        .h(px(16.))
-        .rounded(px(4.))
+        .w(px(30.))
+        .h(px(30.))
+        .flex_none()
+        .rounded(px(8.))
         .bg(colors.accent)
         .flex()
         .items_center()
         .justify_center()
         .child(
             div()
-                .text_size(px(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors.accent_foreground)
-                .child("S"),
+                .relative()
+                .w(px(22.))
+                .h(px(22.))
+                .child(
+                    icons::logo(22.)
+                        .text_color(colors.accent_foreground)
+                        .into_any_element(),
+                )
+                // 圆点圆心在 SVG 的 (365.8, 136.4)，换算到 22px 标记上约在右上角
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(17.))
+                        .top(px(0.))
+                        .w(px(DOT))
+                        .h(px(DOT))
+                        .rounded(px(DOT / 2.))
+                        .bg(crate::theme::parse_hex_or("#2dd4bf", colors.accent)),
+                ),
         )
         .into_any_element()
 }
