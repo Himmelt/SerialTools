@@ -106,6 +106,126 @@ pub fn confirm_overlay(
         .into_any_element()
 }
 
+/// 快捷键说明弹窗：遮罩 + 居中卡片，逐行「说明 / 组合键」。
+///
+/// `rows` 的每一项是 `(说明, 组合键)`；组合键按 `+` 拆成小键帽，`双击`／`滚轮`
+/// 这类单段文本整段显示。内容过高时卡片内部滚动。
+pub fn shortcuts_overlay(
+    rows: &[(String, String)],
+    cx: &App,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = cx.design();
+
+    let mut list = div()
+        .id("shortcuts-list")
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .max_h(px(420.))
+        .overflow_y_scroll();
+
+    for (label, combo) in rows {
+        let mut keys = div().flex().items_center().gap(px(3.)).flex_none();
+        for part in combo.split('+').filter(|p| !p.trim().is_empty()) {
+            keys = keys.child(
+                div()
+                    .px(px(5.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(3.))
+                    .bg(theme.colors.ctl)
+                    .text_size(px(10.5))
+                    .text_color(theme.colors.text)
+                    .child(part.trim().to_string()),
+            );
+        }
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .py(px(4.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.colors.dim)
+                        .child(label.clone()),
+                )
+                .child(keys),
+        );
+    }
+
+    div()
+        .id("shortcuts-overlay")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.colors.overlay)
+        .occlude()
+        .child(
+            div()
+                .id("shortcuts-card")
+                .occlude()
+                .w(px(440.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(16.))
+                .rounded(theme.metrics.radius)
+                .bg(theme.colors.panel)
+                .border_1()
+                .border_color(theme.colors.hairline)
+                .shadow(theme.pop_shadows())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.colors.text)
+                                .child("快捷键"),
+                        )
+                        .child(
+                            div()
+                                .id("shortcuts-close")
+                                .h(theme.metrics.ctl_h)
+                                .px(px(12.))
+                                .flex()
+                                .items_center()
+                                .rounded(theme.metrics.radius_ctl)
+                                .bg(theme.colors.ctl)
+                                .text_size(px(12.5))
+                                .text_color(theme.colors.text)
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(theme.colors.ctl_hover))
+                                .on_click(on_close)
+                                .child("关闭"),
+                        ),
+                )
+                .child(hint_row("按 Esc 或点「关闭」退出", cx))
+                .child(list),
+        )
+        .into_any_element()
+}
+
+/// 弹窗底部的小字提示。
+fn hint_row(text: &str, cx: &App) -> Div {
+    let theme = cx.design();
+    div()
+        .text_size(px(11.5))
+        .text_color(theme.colors.dim_2)
+        .child(text.to_string())
+}
+
 /// 轻提示：窗口底部居中的胶囊。
 pub fn toast_overlay(text: &str, cx: &App) -> AnyElement {
     let theme = cx.design();

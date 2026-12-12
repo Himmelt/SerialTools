@@ -15,7 +15,9 @@ use gpui_kit::component::slider::Slider;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use serialtools_core::types::{shortcut_label, style_presets, ShortcutId, StyleId, ThemeMode};
+use serialtools_core::types::{
+    shortcut_label, style_presets, Settings, ShortcutId, StyleId, ThemeMode,
+};
 
 use crate::components::{switch_row, text_input, Card, StButton};
 use crate::model::{AppModel, SettingsTab};
@@ -43,6 +45,23 @@ const SHORTCUTS: [ShortcutId; 9] = [
     ShortcutId::ToggleConfig,
     ShortcutId::ToggleRight,
 ];
+
+/// 快捷键说明用的行：设置里的组合键 + 两条固定说明
+/// （与 Tauri2 `TitleBar.tsx` 的 `shortcutRows` 一致）。
+pub fn shortcut_rows(settings: &Settings) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = SHORTCUTS
+        .iter()
+        .map(|id| {
+            (
+                shortcut_label(*id).to_string(),
+                settings.shortcuts.get(id).cloned().unwrap_or_default(),
+            )
+        })
+        .collect();
+    rows.push(("日志字号".into(), "Ctrl+滚轮".into()));
+    rows.push(("重命名选项卡".into(), "双击".into()));
+    rows
+}
 
 /// 渲染设置页主体（不含侧栏）。
 pub fn render_settings_page(

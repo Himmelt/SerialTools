@@ -73,6 +73,40 @@ pub fn maximize(size: f32) -> Svg {
 pub fn restore(size: f32) -> Svg {
     glyph(RESTORE, size)
 }
+
+const KEYBOARD: &[u8] = include_bytes!("../assets/fluent/keyboard.svg");
+
+/// 快捷键说明入口。
+pub fn keyboard(size: f32) -> Svg {
+    glyph(KEYBOARD, size)
+}
+
+// ── 日志工具栏的显示开关 ────────────────────────────────────────────────
+
+const FILTER: &[u8] = include_bytes!("../assets/fluent/filter.svg");
+const WRAP: &[u8] = include_bytes!("../assets/fluent/wrap.svg");
+const INVIS: &[u8] = include_bytes!("../assets/fluent/invis.svg");
+const CLOCK: &[u8] = include_bytes!("../assets/fluent/clock.svg");
+
+/// 只显示命中行。
+pub fn filter(size: f32) -> Svg {
+    glyph(FILTER, size)
+}
+
+/// 自动换行。
+pub fn wrap(size: f32) -> Svg {
+    glyph(WRAP, size)
+}
+
+/// 不可见字符标签。
+pub fn invis(size: f32) -> Svg {
+    glyph(INVIS, size)
+}
+
+/// 显示时间戳。
+pub fn clock(size: f32) -> Svg {
+    glyph(CLOCK, size)
+}
 const PANEL_RIGHT: &[u8] = include_bytes!("../assets/fluent/panel-right.svg");
 const SUN: &[u8] = include_bytes!("../assets/fluent/sun.svg");
 const MOON: &[u8] = include_bytes!("../assets/fluent/moon.svg");

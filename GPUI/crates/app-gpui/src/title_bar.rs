@@ -51,6 +51,14 @@ pub trait TitleBarHost: Sized + 'static {
         false
     }
 
+    /// 快捷键说明弹窗是否打开。
+    fn shortcuts_open(&self) -> bool {
+        false
+    }
+
+    /// 打开 / 关闭快捷键说明弹窗。
+    fn toggle_shortcuts(&mut self, _cx: &mut Context<Self>) {}
+
     /// 当前是否为暗色主题。
     fn is_dark(&self) -> bool {
         false
@@ -98,10 +106,12 @@ pub fn render_title_bar<H: TitleBarHost>(
     let maximized = window.is_maximized();
     let show_theme = host.show_theme_toggle();
     let is_dark = host.is_dark();
+    let shortcuts_open = host.shortcuts_open();
 
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
     let on_toggle_theme = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_theme(cx));
+    let on_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_shortcuts(cx));
     let on_minimize = cx.listener(|_this, _: &ClickEvent, window, _cx| window.minimize_window());
     let on_maximize = cx.listener(|_this, _: &ClickEvent, window, _cx| window.zoom_window());
     let on_close = cx.listener(|this, _: &ClickEvent, window, cx| this.request_close(window, cx));
@@ -146,6 +156,14 @@ pub fn render_title_bar<H: TitleBarHost>(
                     )
                 }),
         )
+        // 侧栏折叠：Tauri2 把它放在标题左侧、拖拽区之外
+        .child(tool_button(
+            "title-bar-toggle-side",
+            !side_collapsed,
+            colors,
+            panel_icon(true, colors.foreground),
+            on_toggle_side,
+        ))
         // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
         .child(
             div()
@@ -156,11 +174,13 @@ pub fn render_title_bar<H: TitleBarHost>(
         )
         // 工具按钮：必须是拖拽区的兄弟节点，否则点击会被 HTCAPTION 吞掉
         .child(tool_button(
-            "title-bar-toggle-side",
-            !side_collapsed,
+            "title-bar-shortcuts",
+            shortcuts_open,
             colors,
-            panel_icon(true, colors.foreground),
-            on_toggle_side,
+            icons::keyboard(18.)
+                .text_color(colors.foreground)
+                .into_any_element(),
+            on_shortcuts,
         ))
         .child(tool_button(
             "title-bar-toggle-right",

@@ -1009,8 +1009,8 @@ impl LogPanel {
             row = row.child(
                 div()
                     .flex_1()
-                    .min_w(px(80.))
-                    .max_w(px(220.))
+                    .min_w(px(140.))
+                    .max_w(px(280.))
                     .child(text_input(input, cx)),
             );
         }
@@ -1025,6 +1025,30 @@ impl LogPanel {
             this.toggle_search_flag(SearchFlag::Regex, cx)
         });
         let on_filter = cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_filter(cx));
+        let on_wrap = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            let wrap = this.recv.wrap;
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| {
+                    model.update(cx, |m, cx| m.patch_recv(cx, |r| r.wrap = !wrap));
+                });
+            }
+        });
+        let on_ts = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            let ts = this.recv.ts;
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| {
+                    model.update(cx, |m, cx| m.patch_recv(cx, |r| r.ts = !ts));
+                });
+            }
+        });
+        let on_invis = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            let invis = this.invis;
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| {
+                    model.update(cx, |m, cx| m.update_settings(cx, |s| s.invis = !invis));
+                });
+            }
+        });
 
         row = row
             .child(chip(
@@ -1048,13 +1072,29 @@ impl LogPanel {
                 cx,
                 on_regex,
             ))
-            .child(chip(
-                ElementId::Name("log-search-filter".into()),
-                "筛选",
+            // 以下四个与 Tauri2 的第一行一致：筛选 / 自动换行 / 不可见字符 / 时间戳
+            .child(self.action_button(
+                "log-toggle-filter",
                 self.filter_on,
+                icons::filter(16.),
                 cx,
                 on_filter,
-            ));
+            ))
+            .child(self.action_button(
+                "log-toggle-wrap",
+                self.recv.wrap,
+                icons::wrap(16.),
+                cx,
+                on_wrap,
+            ))
+            .child(self.action_button(
+                "log-toggle-invis",
+                self.invis,
+                icons::invis(16.),
+                cx,
+                on_invis,
+            ))
+            .child(self.action_button("log-toggle-ts", self.recv.ts, icons::clock(16.), cx, on_ts));
 
         if self.search.is_invalid() {
             row = row.child(

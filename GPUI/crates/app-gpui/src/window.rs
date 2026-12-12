@@ -198,6 +198,8 @@ pub struct AppShell {
     dark: bool,
     /// 设置页的取色器 / 滑块状态（首次打开设置页时创建）
     controls: SettingsControls,
+    /// 快捷键说明弹窗是否打开
+    shortcuts_open: bool,
 }
 
 impl AppShell {
@@ -216,6 +218,7 @@ impl AppShell {
             session_label: None,
             dark: false,
             controls: SettingsControls::new(),
+            shortcuts_open: false,
         }
     }
 
@@ -696,6 +699,13 @@ impl AppShell {
     }
 
     fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_open && ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            self.shortcuts_open = false;
+            cx.notify();
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.model.read(cx).capturing.is_some() {
             if let Some(combo) = util::combo_from_keystroke(&ev.keystroke) {
                 self.model.update(cx, |m, cx| m.capture_shortcut(combo, cx));
@@ -965,6 +975,15 @@ impl TitleBarHost for AppShell {
         true
     }
 
+    fn shortcuts_open(&self) -> bool {
+        self.shortcuts_open
+    }
+
+    fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts_open = !self.shortcuts_open;
+        cx.notify();
+    }
+
     fn is_dark(&self) -> bool {
         self.dark
     }
@@ -1012,6 +1031,14 @@ impl Render for AppShell {
             .as_ref()
             .map(|request| self.render_confirm(request, cx));
 
+        let shortcuts = self
+            .shortcuts_open
+            .then(|| settings_page::shortcut_rows(self.model.read(cx).settings()));
+        let close_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.shortcuts_open = false;
+            cx.notify();
+        });
+
         div()
             .id("app-shell")
             .relative()
@@ -1035,6 +1062,9 @@ impl Render for AppShell {
                 )
             })
             .when_some(confirm_el, |this, el| this.child(el))
+            .when_some(shortcuts, |this, rows| {
+                this.child(modal::shortcuts_overlay(&rows, cx, close_shortcuts))
+            })
             .when_some(toast, |this, text| {
                 this.child(modal::toast_overlay(&text, cx))
             })
