@@ -12,6 +12,6 @@ pub mod switch;
 
 pub use button::{ButtonKind, StButton};
 pub use card::Card;
-pub use input::{mono_textarea, new_textarea_state, text_input};
+pub use input::{mono_textarea, new_textarea_state, search_input, text_input};
 pub use select::{new_select_state, select, SelectOption, StSelectState};
 pub use switch::switch_row;

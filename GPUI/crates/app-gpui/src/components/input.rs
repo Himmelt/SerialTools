@@ -34,6 +34,21 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .text_size(px(font::SIZE))
 }
 
+/// 搜索框：右侧留出 88px 给浮在框内的 Aa / ab / .* 开关
+/// （对应 `.searchbox .input { padding-right: 88px }`）。
+pub fn search_input(state: &Entity<InputState>, cx: &App) -> Input {
+    let theme = cx.design();
+    let input = Input::new(state);
+    Styled::h(input, px(28.))
+        .pl(px(10.))
+        .pr(px(88.))
+        .py(px(0.))
+        .rounded(theme.metrics.radius_ctl)
+        .bg(theme.colors.panel_2)
+        .border_color(theme.colors.hairline)
+        .text_size(px(font::SIZE))
+}
+
 /// 等宽多行文本框（`textarea.input`）：占满高度，等宽字体。
 pub fn mono_textarea(state: &Entity<TextareaState>, cx: &App) -> Textarea {
     let theme = cx.design();

@@ -20,21 +20,21 @@ use std::time::Duration;
 use gpui_kit::base::async_util::Receiver;
 use gpui_kit::base::{v_virtual_list, VirtualListScrollHandle};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use serialtools_core::event::RxBatch;
 use serialtools_core::search::{SearchFlag, SearchOptions, SearchQuery};
 use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings, ThemeMode};
 
-use crate::components::text_input;
+use crate::components::search_input;
 use crate::icons;
 use crate::model::AppModel;
-use crate::theme::DesignTheme as _;
+use crate::theme::{mono_family, DesignTheme as _};
 
 use super::filter_index::FilterIndex;
 use super::log_buffer::{AppendOutcome, LogBuffer};
 use super::log_inbox::LogInbox;
-use super::widgets::chip;
 
 /// 合并窗口：约 60 fps。窗口内到达的所有批次合成一次刷新。
 pub const FLUSH_WINDOW: Duration = Duration::from_millis(16);
@@ -996,24 +996,14 @@ impl LogPanel {
         let mut column = div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(6.))
             .px(px(ROW_PAD_X))
             .py(px(6.))
             .flex_none()
             .border_b_1()
             .border_color(colors.hairline);
 
-        let mut row = div().flex().items_center().gap(px(6.));
-
-        if let Some(input) = self.search_input.as_ref() {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(140.))
-                    .max_w(px(280.))
-                    .child(text_input(input, cx)),
-            );
-        }
+        let mut row = div().flex().items_center().gap(px(8.));
 
         let on_case = cx.listener(|this, _: &ClickEvent, _w, cx| {
             this.toggle_search_flag(SearchFlag::CaseSensitive, cx)
@@ -1050,28 +1040,48 @@ impl LogPanel {
             }
         });
 
+        if let Some(input) = self.search_input.as_ref() {
+            let toggles = div()
+                .absolute()
+                .right(px(4.))
+                .top(px(0.))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(1.))
+                .child(self.search_toggle(
+                    "log-search-case",
+                    "Aa",
+                    self.search_opts.case_sensitive,
+                    cx,
+                    on_case,
+                ))
+                .child(self.search_toggle(
+                    "log-search-word",
+                    "ab",
+                    self.search_opts.whole_word,
+                    cx,
+                    on_word,
+                ))
+                .child(self.search_toggle(
+                    "log-search-regex",
+                    ".*",
+                    self.search_opts.regex,
+                    cx,
+                    on_regex,
+                ));
+            row = row.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(140.))
+                    .max_w(px(280.))
+                    .child(search_input(input, cx))
+                    .child(toggles),
+            );
+        }
+
         row = row
-            .child(chip(
-                ElementId::Name("log-search-case".into()),
-                "Aa",
-                self.search_opts.case_sensitive,
-                cx,
-                on_case,
-            ))
-            .child(chip(
-                ElementId::Name("log-search-word".into()),
-                "ab",
-                self.search_opts.whole_word,
-                cx,
-                on_word,
-            ))
-            .child(chip(
-                ElementId::Name("log-search-regex".into()),
-                ".*",
-                self.search_opts.regex,
-                cx,
-                on_regex,
-            ))
             // 以下四个与 Tauri2 的第一行一致：筛选 / 自动换行 / 不可见字符 / 时间戳
             .child(self.action_button(
                 "log-toggle-filter",
@@ -1212,7 +1222,45 @@ impl LogPanel {
         )
     }
 
-    /// 动作按钮：24px 方形，悬停变底色，激活态用强调色。
+    /// 搜索框内的开关（`.sbtn`）：20px 高、等宽小字，激活时用强调色。
+    fn search_toggle<F>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        cx: &App,
+        handler: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    {
+        let theme = cx.design();
+        div()
+            .id(id)
+            .h(px(20.))
+            .min_w(px(26.))
+            .px(px(3.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor(CursorStyle::PointingHand)
+            .font_family(mono_family(cx))
+            .text_size(px(11.5))
+            .when(on, |this| {
+                this.bg(theme.colors.ctl_hover)
+                    .text_color(theme.accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!on, |this| {
+                this.text_color(theme.colors.dim)
+                    .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
+            })
+            .on_click(handler)
+            .child(label)
+    }
+
+    /// 动作按钮：`.ibtn` 尺寸（30×28、圆角 8），激活态用强调色 + 强调色描边。
     fn action_button<F>(
         &self,
         id: &'static str,
@@ -1228,12 +1276,19 @@ impl LogPanel {
         let color = if on { theme.accent } else { theme.colors.dim };
         div()
             .id(id)
-            .w(px(26.))
-            .h(px(24.))
+            .w(px(30.))
+            .h(px(28.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.metrics.radius_sm)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if on {
+                theme.accent
+            } else {
+                Hsla::transparent_black()
+            })
+            .when(on, |this| this.bg(theme.colors.panel))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme.colors.ctl_hover))
             .on_click(handler)

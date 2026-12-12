@@ -52,7 +52,7 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(10.))
                 .child(
                     div()
                         .flex()
@@ -91,7 +91,7 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.))
                         .text_color(theme.colors.dim_2)
                         .child("Ctrl+Enter 发送"),
                 )
