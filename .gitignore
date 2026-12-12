@@ -1,13 +1,11 @@
-# 构建产物
+# 构建产物（两个子项目通用，匹配任意层级）
 target/
-src-tauri/target/
-src-tauri/gen/
+gen/
 dist/
+node_modules/
+
 # 误放在根目录的构建产物
-/serialtools.exe
 /*.exe
-ui-react/node_modules/
-ui-react/dist/
 
 # 日志
 *.log
