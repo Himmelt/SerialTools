@@ -993,15 +993,7 @@ impl LogPanel {
         let theme = cx.design();
         let colors = theme.colors;
 
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .px(px(ROW_PAD_X))
-            .py(px(6.))
-            .flex_none()
-            .border_b_1()
-            .border_color(colors.hairline);
+        let mut column = div().flex().flex_col().gap(px(6.)).flex_none();
 
         let mut row = div().flex().items_center().gap(px(8.));
 
@@ -1328,11 +1320,12 @@ impl Render for LogPanel {
 
         let hint = self.pause_hint();
         let toolbar = self.render_toolbar(cx);
+        let theme = cx.design();
         let mut panel = div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(self.palette.panel)
+            .gap(px(6.))
             .font_family(self.mono_family.clone())
             .text_size(px(self.style.font_size));
 
@@ -1342,8 +1335,7 @@ impl Render for LogPanel {
             panel = panel.child(
                 div()
                     .flex_none()
-                    .px(px(ROW_PAD_X))
-                    .py(px(2.))
+                    .px(px(2.))
                     .text_size(px(12.))
                     .text_color(self.palette.hint)
                     .whitespace_nowrap()
@@ -1351,7 +1343,24 @@ impl Render for LogPanel {
             );
         }
 
-        panel.child(div().flex_1().min_h(px(0.)).child(list))
+        // 日志本体是一张卡片（`.logs`：面板底色 + 描边 + 圆角 + 阴影，内边距由行内边距承担）
+        panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .bg(self.palette.panel)
+                .rounded(theme.metrics.radius)
+                .overflow_hidden()
+                .when(theme.metrics.card_border, |this| {
+                    this.border_1().border_color(theme.colors.hairline)
+                })
+                .when(theme.metrics.card_shadow, |this| {
+                    this.shadow(theme.card_shadows())
+                })
+                .child(div().flex_1().min_h(px(0.)).child(list)),
+        )
     }
 }
 

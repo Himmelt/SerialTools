@@ -36,12 +36,6 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
         .flex_col()
         .h_full()
         .gap(px(6.))
-        .p(px(8.))
-        .bg(theme.colors.panel)
-        .rounded(theme.metrics.radius)
-        .when(theme.metrics.card_border, |this| {
-            this.border_1().border_color(theme.colors.hairline)
-        })
         .child(
             div()
                 .flex_1()

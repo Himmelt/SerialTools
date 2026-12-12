@@ -78,14 +78,28 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
     Card::new()
         .flush()
         .grow()
+        // `.rhead`：12 / 14 内边距，标题与操作分开
         .child(
             div()
                 .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .flex_none()
+                .px(px(14.))
+                .py(px(12.))
+                .child(header),
+        )
+        .child(
+            // `.rbody`：左右 14、底部 14，行距 8
+            div()
+                .flex()
                 .flex_col()
-                .gap(px(6.))
-                .p(px(10.))
-                .h_full()
-                .child(header)
+                .flex_1()
+                .min_h(px(0.))
+                .gap(px(8.))
+                .px(px(14.))
+                .pb(px(14.))
                 .when(form_open, |this| this.child(preset_form(model, inputs, cx)))
                 .child(
                     div()
@@ -225,11 +239,12 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(6.))
-        .py(px(5.))
+        .px(px(8.))
+        .py(px(7.))
         .rounded(theme.metrics.radius_sm)
+        .bg(theme.colors.ctl)
         .when(looping, |this| this.bg(theme.tint_tx))
-        .hover(|s| s.bg(theme.colors.hover))
+        .hover(|s| s.bg(theme.colors.ctl_hover))
         .child({
             let pid = pid.clone();
             let checked = p.checked;
@@ -362,25 +377,31 @@ pub fn render_history(model: &Entity<AppModel>, cx: &App) -> AnyElement {
         .child(
             div()
                 .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .flex_none()
+                .px(px(14.))
+                .py(px(12.))
+                .child(widgets::card_title("历史发送", cx))
+                .child(widgets::text_button(
+                    "history-clear",
+                    "清空历史",
+                    cx,
+                    move |_, _, cx| {
+                        m_clear.update(cx, |m, cx| m.clear_history(cx));
+                    },
+                )),
+        )
+        .child(
+            div()
+                .flex()
                 .flex_col()
-                .gap(px(6.))
-                .p(px(10.))
-                .h_full()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(widgets::card_title("历史发送", cx))
-                        .child(widgets::text_button(
-                            "history-clear",
-                            "清空历史",
-                            cx,
-                            move |_, _, cx| {
-                                m_clear.update(cx, |m, cx| m.clear_history(cx));
-                            },
-                        )),
-                )
+                .flex_1()
+                .min_h(px(0.))
+                .gap(px(8.))
+                .px(px(14.))
+                .pb(px(14.))
                 .child(
                     div()
                         .id("history-scroll")
@@ -428,11 +449,12 @@ fn history_row(model: &Entity<AppModel>, sid: &str, h: &HistoryItem, cx: &App) -
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(6.))
-        .py(px(5.))
+        .px(px(8.))
+        .py(px(7.))
         .rounded(theme.metrics.radius_sm)
+        .bg(theme.colors.ctl)
         .when(looping, |this| this.bg(theme.tint_tx))
-        .hover(|s| s.bg(theme.colors.hover))
+        .hover(|s| s.bg(theme.colors.ctl_hover))
         .child(
             div()
                 .flex_1()
