@@ -7,22 +7,26 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, Tab};
 
 use crate::components::{text_input, Card};
+use crate::icons;
 use crate::model::{AppModel, Page};
 use crate::theme::font;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
 
-fn tab_icon(tab: Tab) -> IconName {
+/// 会话类型图标（与 Tauri2 的 `PlugIcon` / `GlobeIcon` 同一份 SVG）。
+///
+/// `svg()` 只在自身 `text_color` 有值时才绘制，所以颜色必须显式传进来，
+/// 不能指望从父元素继承。
+fn tab_icon(tab: Tab, size: f32, color: Hsla) -> impl IntoElement {
     match tab {
-        Tab::Serial => IconName::Cpu,
-        Tab::Net => IconName::Globe,
+        Tab::Serial => icons::plug(size).text_color(color),
+        Tab::Net => icons::globe(size).text_color(color),
     }
 }
 
@@ -89,7 +93,7 @@ pub fn render_sidebar(
                 .on_click(move |_, _, cx| {
                     m.update(cx, |m, cx| m.add_session(cx));
                 })
-                .child(Icon::new(IconName::Plus).xsmall())
+                .child(icons::add(17.).text_color(theme.colors.dim))
                 .child("新建接口会话"),
         );
     }
@@ -123,7 +127,11 @@ pub fn render_sidebar(
                         .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
                 })
                 .on_click(move |_, _, cx| m.update(cx, |m, cx| m.toggle_config_page(cx)))
-                .child(Icon::new(IconName::Settings).xsmall())
+                .child(icons::settings(17.).text_color(if on_settings {
+                    theme.colors.text
+                } else {
+                    theme.colors.dim
+                }))
                 .when(!collapsed, |this| this.child(label))
         });
 
@@ -201,12 +209,15 @@ fn session_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(if active {
-                    theme.accent
-                } else {
-                    theme.colors.dim
-                })
-                .child(Icon::new(tab_icon(tab)).xsmall()),
+                .child(tab_icon(
+                    tab,
+                    17.,
+                    if active {
+                        theme.accent
+                    } else {
+                        theme.colors.dim
+                    },
+                )),
         )
         .child(
             div()
@@ -293,15 +304,15 @@ fn collapsed_row(
         .on_click(move |_, _, cx| {
             m.update(cx, |m, cx| m.set_active(&mid, cx));
         })
-        .child(
-            div()
-                .text_color(match status {
-                    ConnStatus::Idle => theme.colors.dim,
-                    ConnStatus::Waiting => theme.colors.warn,
-                    ConnStatus::Connected => theme.colors.ok,
-                })
-                .child(Icon::new(tab_icon(tab)).small()),
-        )
+        .child(tab_icon(
+            tab,
+            17.,
+            match status {
+                ConnStatus::Idle => theme.colors.dim,
+                ConnStatus::Waiting => theme.colors.warn,
+                ConnStatus::Connected => theme.colors.ok,
+            },
+        ))
         .into_any_element()
 }
 

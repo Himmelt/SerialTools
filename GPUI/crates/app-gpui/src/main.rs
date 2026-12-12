@@ -13,6 +13,7 @@ use gpui_kit::*;
 use serialtools_core::Registry;
 
 mod components;
+mod icons;
 mod layout;
 mod model;
 mod theme;

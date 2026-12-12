@@ -15,6 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, TITLE_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::icons;
+
 /// 标题栏左侧的应用名。
 pub const APP_NAME: &str = "SerialTools";
 
@@ -233,34 +235,24 @@ fn logo(colors: BarColors) -> AnyElement {
         .into_any_element()
 }
 
-/// 侧栏 / 右栏折叠图标：圆角框里一条竖带，左侧或右侧。
+/// 侧栏 / 右栏折叠图标：与 Tauri2 的 `PanelLeftIcon` / `PanelRightIcon` 同一份 SVG。
 fn panel_icon(left: bool, color: Hsla) -> AnyElement {
-    let strip = div().w(px(4.5)).h_full().bg(color);
-    let rest = div().flex_1().h_full();
-    let row = div()
-        .w(px(15.))
-        .h(px(12.))
-        .border_1()
-        .border_color(color)
-        .rounded(px(2.))
-        .overflow_hidden()
-        .flex()
-        .flex_row();
-    if left {
-        row.child(strip).child(rest).into_any_element()
+    let icon = if left {
+        icons::panel_left(18.)
     } else {
-        row.child(rest).child(strip).into_any_element()
-    }
+        icons::panel_right(18.)
+    };
+    icon.text_color(color).into_any_element()
 }
 
-/// 明暗主题图标：亮色是实心圆，暗色是圆环。
+/// 明暗主题图标（Tauri2 的 `SunIcon` / `MoonIcon`）。
 fn theme_icon(dark: bool, color: Hsla) -> AnyElement {
-    let base = div().w(px(12.)).h(px(12.)).rounded(px(6.));
-    if dark {
-        base.border_1().border_color(color).into_any_element()
+    let icon = if dark {
+        icons::moon(18.)
     } else {
-        base.bg(color).into_any_element()
-    }
+        icons::sun(18.)
+    };
+    icon.text_color(color).into_any_element()
 }
 
 /// 标题栏工具按钮：普通可点击元素，不上报 control area。

@@ -16,7 +16,9 @@ GPUI/
 │   │   ├── src/registry.rs # Registry 公开 API 面（契约，不可改签名）
 │   │   └── src/{serial,net,io,frame,lines,logfile,config,codec,state,hex,search}.rs
 │   └── app-gpui/           # GPUI 外壳
+│       ├── assets/fluent/  # 与 Tauri2 同一批 Fluent / Office SVG 图标
 │       ├── src/main.rs     # 装配入口
+│       ├── src/icons.rs    # 图标入口：内嵌 SVG + 显式着色
 │       ├── src/window.rs   # AppShell、无边框窗口、关闭拦截、快捷键
 │       ├── src/title_bar.rs# 自绘标题栏
 │       ├── src/layout.rs   # 三栏布局 + LayoutHost 槽位
@@ -84,6 +86,9 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
   （Tauri2 的 `1a271b2` 修的就是这个，别把它带回来）。
 - **字体走主题**：日志等宽字体用 `theme::mono_family(cx)`，不硬编码字体名。
   Windows 的 DirectWrite 回退只查系统字体集合，内嵌字体作 fallback 命不中。
+- **图标用 `icons` 模块**：`svg().data(...)` 只在**自身** `text_color` 有值时绘制，
+  颜色不会从父元素继承——每个图标都要在调用处显式着色（见 `views/sidebar.rs`）。
+  图标 SVG 与 `Tauri2/ui-react/src/components/{icons,TitleBar}.tsx` 同源，改一边要同步另一边。
 - **纯逻辑与 UI 分离**：不依赖 GPUI 的逻辑放 core，可直接单测。
 - **搜索语义只有一份**：编译 / 匹配 / 高亮分段都在 `core::search`，外壳只负责渲染。
   非法正则退化为「无匹配」（`is_invalid()` 供界面提示），与 Tauri2 的 `searchRe === undefined` 一致。
@@ -113,7 +118,8 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 三栏布局、主题与基础组件、六个视图区域（左栏 / 发送区 / 侧栏 / 右栏 / 设置页 / 确认框）、
 `AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键、
 日志搜索（区分大小写 / 全字 / 正则 / 只看命中 / 命中高亮）、
-设置页取色器（主题色 + 标签前景/背景）与数值滑块（44 测试）。
+设置页取色器（主题色 + 标签前景/背景）与数值滑块、
+侧栏 / 标题栏图标换成与 Tauri2 同源的 Fluent SVG（44 测试）。
 
 验证状态：`cargo test` 全绿（core 65 + app-gpui 44），`cargo check` 零 warning，
 `cargo fmt --check` 通过。

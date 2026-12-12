@@ -1,8 +1,8 @@
 # GPUI 重构 交接备忘
 
-> 状态：**第四轮完成**（2026-12-12）。第一轮把 `views/` 六个区域 + 状态中心 + 数据面铺开；
-> 第二轮修掉红灯、补齐接收选项接线、清零 warning、跑通 `cargo fmt`；
-> 第三轮补上日志搜索；第四轮把设置页的取色器与滑块对齐 Tauri2。
+> 状态：**第五轮完成**（2026-12-12）。第一轮铺开六个区域 + 状态中心 + 数据面；
+> 第二轮修红灯、补接收选项、清 warning；第三轮补日志搜索；第四轮把设置页取色器/滑块对齐 Tauri2；
+> 第五轮把侧栏与标题栏图标换成与 Tauri2 同源的 Fluent SVG。
 > 当前 `cargo test` 全绿（core 65 + app-gpui 44），`cargo check` 零 warning。
 
 ## 1. 本轮新增/改动的文件
@@ -81,6 +81,23 @@
   表单行距 4–18、日志行圆角 0–12、日志行内距 0–6、日志字号 10–20（0.5）、缓冲行数 100–10000（100）。
 - 尚存差异：设置页「打开目录」按钮（Tauri2 用系统文件管理器打开日志/录制目录）在 GPUI 侧还没有对应实现。
 
+### 1.4 第五轮改动（2026-12-12）：图标与 Tauri2 同源
+
+| 改动 | 说明 |
+|---|---|
+| `assets/fluent/*.svg`（新增 8 个） | 从 `Tauri2/ui-react/src/components/{icons,TitleBar}.tsx` 原样抽出的 Fluent / Office 路径：plug、globe、settings、add、panel-left、panel-right、sun、moon |
+| `src/icons.rs`（新增） | `svg().data(include_bytes!(...))` 渲染单色图标；**颜色必须显式传入**（见下） |
+| `views/sidebar.rs` | 会话图标（插头 / 地球）、新建（加号）、设置（齿轮）换成同源 SVG，尺寸 17px |
+| `title_bar.rs` | 侧栏/右栏折叠、明暗主题三个按钮换成同源 SVG，尺寸 18px；窗口最小化/最大化/关闭仍是 `gpui-kit` 图标 |
+
+关键坑：GPUI 的 `Svg` 只在**自身** `style.text.color` 有值时才绘制（`elements/svg.rs` 的 paint 分支），
+颜色**不会**从父元素继承。第一版只给父容器设了 `text_color`，结果整排图标空白；
+现在每个图标都在调用处 `.text_color(...)`。另外 `paint_svg` 是**按 alpha 遮罩**上色，
+SVG 里的颜色值本身不生效，logo 那种多彩图标会退化成单色（所以标题栏 logo 暂时仍是自绘方块 + S）。
+
+验证方式：启动后截屏 + 4/8 倍最近邻放大逐块核对（侧栏可见插头/地球/加号，标题栏可见
+带竖条的面板框与太阳/月亮，窗口控制为横线/方框/叉号）。
+
 ## 2. 已接线的数据面
 
 - core `Notifier` → `LogInbox`（16 ms 合并）→ `AppModel` 按会话 `sid` 分派 → 对应 `LogPanel`
@@ -117,8 +134,9 @@
 1. Windows 真机走查：中文 / 微软拼音候选框 / 115200 连续接收 / 30 万行滚动帧率 /
    无边框拖拽与 Snap Layouts（对应重构方案 §5 的 P1 五项硬指标）。
 2. 视觉对齐：拿 Tauri2 截图逐栏比对间距/字号（`theme.rs` 设计令牌够用，缺的补令牌）。
-   图标是剩下的主要差异：Tauri2 内联 Fluent / Office SVG，GPUI 走 `gpui-kit` 内置 `Icon`；
-   要完全一致需要给 `gpui-kit` 注册自定义 `AssetSource` 并抄同一批 SVG 路径。
+   侧栏 / 标题栏折叠 / 主题切换的图标已与 Tauri2 同源；剩下的差异是标题栏 logo
+   （Tauri2 是「S 形描边 + 青色圆点」的彩色 SVG，GPUI 的 `paint_svg` 按 alpha 遮罩单色渲染，
+   要还原需要自定义绘制或双层叠色）与窗口最小化/最大化/关闭（仍用 `gpui-kit` 图标）。
 3. 搜索性能复核：30 万行下每键重算过滤表（O(n) 正则匹配）的输入延迟；
    若超预算，可加 60~120 ms 防抖，或把 `runs()` 的字符串分配改成借用切片。
 4. 性能复核：满速 10k 行/秒下日志面板帧预算、虚拟列表尺寸表 `Rc` 复用是否仍命中。
