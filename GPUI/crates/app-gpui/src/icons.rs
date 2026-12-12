@@ -66,3 +66,48 @@ pub fn sun(size: f32) -> Svg {
 pub fn moon(size: f32) -> Svg {
     glyph(MOON, size)
 }
+
+// ── 日志工具栏（20×20）──────────────────────────────────────────────────
+
+const PAUSE: &[u8] = include_bytes!("../assets/fluent/pause.svg");
+const PLAY: &[u8] = include_bytes!("../assets/fluent/play.svg");
+const OPEN: &[u8] = include_bytes!("../assets/fluent/open.svg");
+const EXPORT: &[u8] = include_bytes!("../assets/fluent/export.svg");
+const RECORD: &[u8] = include_bytes!("../assets/fluent/record.svg");
+const STOP: &[u8] = include_bytes!("../assets/fluent/stop.svg");
+const CLEAR: &[u8] = include_bytes!("../assets/fluent/clear.svg");
+
+/// 暂停显示。
+pub fn pause(size: f32) -> Svg {
+    glyph(PAUSE, size)
+}
+
+/// 继续显示。
+pub fn play(size: f32) -> Svg {
+    glyph(PLAY, size)
+}
+
+/// 用系统关联程序打开日志文件。
+pub fn open(size: f32) -> Svg {
+    glyph(OPEN, size)
+}
+
+/// 导出日志。
+pub fn export(size: f32) -> Svg {
+    glyph(EXPORT, size)
+}
+
+/// 开始录制。
+pub fn record(size: f32) -> Svg {
+    glyph(RECORD, size)
+}
+
+/// 停止录制。
+pub fn stop(size: f32) -> Svg {
+    glyph(STOP, size)
+}
+
+/// 清空日志。
+pub fn clear(size: f32) -> Svg {
+    glyph(CLEAR, size)
+}

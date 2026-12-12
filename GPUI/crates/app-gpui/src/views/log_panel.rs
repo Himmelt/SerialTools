@@ -27,6 +27,8 @@ use serialtools_core::search::{SearchFlag, SearchOptions, SearchQuery};
 use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings, ThemeMode};
 
 use crate::components::text_input;
+use crate::icons;
+use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 
 use super::filter_index::FilterIndex;
@@ -335,6 +337,13 @@ pub struct LogPanel {
     pending_head_drop: usize,
     /// 下一次尺寸同步强制整表重算（查询 / 过滤变化后显示行整体换了一批）
     sizes_dirty: bool,
+    // ── 工具栏动作 ──────────────────────────────────────────────────────
+    /// 所在会话的模型（工具栏按钮经由它调动作）
+    model: Option<Entity<AppModel>>,
+    /// 模型变化时重绘：录制状态、暂停待显示数等存在模型里
+    _model_sub: Option<Subscription>,
+    /// 本面板对应的会话 id
+    sid: Option<String>,
 }
 
 impl LogPanel {
@@ -373,6 +382,9 @@ impl LogPanel {
             filter_index: FilterIndex::new(),
             pending_head_drop: 0,
             sizes_dirty: false,
+            model: None,
+            _model_sub: None,
+            sid: None,
         }
     }
 
@@ -403,9 +415,17 @@ impl LogPanel {
         self.inbox.clone()
     }
 
-    /// 只接收指定会话的批次（`None` = 全部）。
-    pub fn set_session(&self, session: Option<String>) {
-        self.inbox.set_session(session);
+    /// 只接收指定会话的批次（`None` = 全部）；同时记住会话 id 供工具栏使用。
+    pub fn set_session(&mut self, session: Option<String>) {
+        self.inbox.set_session(session.clone());
+        self.sid = session;
+    }
+
+    /// 绑定所在会话的模型：工具栏按钮要调 `toggle_pause` / `export_log` 等动作，
+    /// 同时观察模型变化（录制状态、暂停待显示数存在模型里）后重绘。
+    pub fn attach(&mut self, model: Entity<AppModel>, cx: &mut Context<Self>) {
+        self._model_sub = Some(cx.observe(&model, |_this, _model, cx| cx.notify()));
+        self.model = Some(model);
     }
 
     /// 合并窗口到期：取走收件箱 → 一次写入缓冲 → 一次 `notify`。
@@ -968,20 +988,22 @@ impl LogPanel {
 
     // ── 工具栏 ──────────────────────────────────────────────────────────
 
-    /// 搜索工具栏：查询框 + 区分大小写 / 全字 / 正则 / 只看命中。
+    /// 工具栏：搜索行 + 动作行（与 Tauri2 的 `.toolbar` 两行结构一致）。
     fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.design();
         let colors = theme.colors;
 
-        let mut row = div()
+        let mut column = div()
             .flex()
-            .items_center()
-            .gap(px(6.))
+            .flex_col()
+            .gap(px(4.))
             .px(px(ROW_PAD_X))
             .py(px(6.))
             .flex_none()
             .border_b_1()
             .border_color(colors.hairline);
+
+        let mut row = div().flex().items_center().gap(px(6.));
 
         if let Some(input) = self.search_input.as_ref() {
             row = row.child(
@@ -1054,7 +1076,128 @@ impl LogPanel {
             );
         }
 
-        row
+        column = column.child(row);
+        if let Some(actions) = self.render_actions(cx) {
+            column = column.child(actions);
+        }
+        column
+    }
+
+    /// 动作行：暂停 / 继续、打开记录文件、导出、录制、清空。
+    ///
+    /// 顺序与 Tauri2 的 `.toolbar-row.actions` 一致；导出走系统「另存为」对话框，
+    /// 「打开」用系统关联程序打开自动记录文件。
+    fn render_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let model = self.model.clone()?;
+        let sid = self.sid.clone()?;
+        let paused = self.paused;
+        let recording = model
+            .read(cx)
+            .session(&sid)
+            .map(|session| session.rec_path.is_some())
+            .unwrap_or(false);
+
+        // 面板自己的按钮不能在本实体更新过程中回调 `model`：模型会再回头更新面板，
+        // 触发 "already being updated" panic。统一用 `App::defer` 排到本轮更新之后。
+        let on_pause = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| model.update(cx, |m, cx| m.toggle_pause(cx)));
+            }
+        });
+        let on_open = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| model.update(cx, |m, cx| m.reveal_log(cx)));
+            }
+        });
+        let on_export = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| model.update(cx, |m, cx| m.export_log(cx)));
+            }
+        });
+        let on_record = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| {
+                    model.update(cx, |m, cx| {
+                        let direct = m.settings().record_direct_manual;
+                        m.toggle_record_ui(direct, cx);
+                    });
+                });
+            }
+        });
+        let on_clear = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| model.update(cx, |m, cx| m.clear_log(cx)));
+            }
+        });
+
+        let pause_icon = if paused {
+            icons::play(16.)
+        } else {
+            icons::pause(16.)
+        };
+        let record_icon = if recording {
+            icons::stop(16.)
+        } else {
+            icons::record(16.)
+        };
+
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(self.action_button("log-action-pause", paused, pause_icon, cx, on_pause))
+                .child(self.action_button("log-action-open", false, icons::open(16.), cx, on_open))
+                .child(self.action_button(
+                    "log-action-export",
+                    false,
+                    icons::export(16.),
+                    cx,
+                    on_export,
+                ))
+                .child(self.action_button(
+                    "log-action-record",
+                    recording,
+                    record_icon,
+                    cx,
+                    on_record,
+                ))
+                .child(self.action_button(
+                    "log-action-clear",
+                    false,
+                    icons::clear(16.),
+                    cx,
+                    on_clear,
+                )),
+        )
+    }
+
+    /// 动作按钮：24px 方形，悬停变底色，激活态用强调色。
+    fn action_button<F>(
+        &self,
+        id: &'static str,
+        on: bool,
+        icon: Svg,
+        cx: &App,
+        handler: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    {
+        let theme = cx.design();
+        let color = if on { theme.accent } else { theme.colors.dim };
+        div()
+            .id(id)
+            .w(px(26.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.metrics.radius_sm)
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme.colors.ctl_hover))
+            .on_click(handler)
+            .child(icon.text_color(color))
     }
 }
 

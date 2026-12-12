@@ -1,9 +1,9 @@
 # GPUI 重构 交接备忘
 
-> 状态：**第五轮完成**（2026-12-12）。第一轮铺开六个区域 + 状态中心 + 数据面；
-> 第二轮修红灯、补接收选项、清 warning；第三轮补日志搜索；第四轮把设置页取色器/滑块对齐 Tauri2；
-> 第五轮把侧栏与标题栏图标换成与 Tauri2 同源的 Fluent SVG。
-> 当前 `cargo test` 全绿（core 65 + app-gpui 44），`cargo check` 零 warning。
+> 状态：**第六轮完成**（2026-12-12）。第一轮铺开六个区域 + 状态中心 + 数据面；
+> 第二轮修红灯、补接收选项；第三轮日志搜索；第四轮设置页取色器/滑块；
+> 第五轮侧栏/标题栏图标同源；第六轮补齐日志工具栏动作。
+> 当前 `cargo test` 全绿（core 65 + app-gpui 46），`cargo check` 零 warning。
 
 ## 1. 本轮新增/改动的文件
 
@@ -97,6 +97,24 @@ SVG 里的颜色值本身不生效，logo 那种多彩图标会退化成单色�
 
 验证方式：启动后截屏 + 4/8 倍最近邻放大逐块核对（侧栏可见插头/地球/加号，标题栏可见
 带竖条的面板框与太阳/月亮，窗口控制为横线/方框/叉号）。
+
+### 1.5 第六轮改动（2026-12-12）：日志工具栏动作
+
+| 改动 | 说明 |
+|---|---|
+| `assets/fluent/{pause,play,open,export,record,stop,clear}.svg` | 从 Tauri2 `LogPanel.tsx` 抽出的同一批图标 |
+| `src/icons.rs` | 新增 7 个日志工具栏图标 |
+| `views/log_panel.rs` | 工具栏改两行：搜索行 + 动作行（暂停/继续、打开记录文件、导出、录制/停止、清空），点击态用强调色；`attach()` 观察 `AppModel`，录制状态从会话 `rec_path` 读 |
+| `core/src/registry.rs` | 新增 `log_path()`（自动记录文件路径）与 `log_export(id, dest)`（复制自动记录文件） |
+| `app-gpui/src/model.rs` | 新增 `reveal_log`（`App::open_with_system`）、`export_log`（`prompt_for_new_path` + `log_export`）、`export_file_name` 及单测；`toggle_record` 拆出无窗口的 `toggle_record_ui` 供面板调用 |
+
+关键坑：面板自己的点击回调里直接 `model.update(...)` 会 panic
+`cannot update LogPanel while it is already being updated`（模型回头更新面板时重入）。
+现在统一 `cx.defer(move |cx| model.update(...))` 排到本轮更新之后。
+
+验证方式：启动后模拟点击并截屏核对——点「暂停」后首图标变为播放三角且出现橙色「已暂停」，
+点「导出」弹出系统另存为（默认名 `[监听_502] 2026-12-12_185522.log`，落在日志目录），
+其余按钮无崩溃。
 
 ## 2. 已接线的数据面
 

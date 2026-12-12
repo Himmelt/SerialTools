@@ -340,6 +340,30 @@ fn default_serial() -> SerialParams {
     }
 }
 
+/// 导出默认文件名：`[端口] 2026-12-12_173012.log`（与 Tauri2 的导出命名一致）。
+fn export_file_name(label: &str) -> String {
+    export_file_name_at(label, &util::now_stamp())
+}
+
+/// 按给定时间戳拼导出文件名；时间戳格式见 [`util::now_stamp`]。
+fn export_file_name_at(label: &str, stamp: &str) -> String {
+    let safe: String = label
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .take(24)
+        .collect();
+    let safe = safe.trim();
+    let safe = if safe.is_empty() { "log" } else { safe };
+
+    let (date, time) = stamp.split_once(' ').unwrap_or((stamp, ""));
+    let hhmmss: String = time.chars().filter(char::is_ascii_digit).take(6).collect();
+    format!("[{safe}] {date}_{hhmmss}.log")
+}
+
 fn make_session(name: &str, presets: &[Preset]) -> Session {
     Session {
         id: new_session_id(),
@@ -936,12 +960,14 @@ impl AppModel {
         }
         let settings = self.settings.clone();
         let tz = self.tz_min;
+        let model_entity = cx.entity();
         let panel = cx.new(|cx| {
             let mut panel = LogPanel::with_settings(settings, cx);
             panel.set_tz_offset_minutes(tz);
+            panel.attach(model_entity, cx);
             panel
         });
-        panel.read(cx).set_session(Some(id.to_string()));
+        panel.update(cx, |panel, _| panel.set_session(Some(id.to_string())));
         if let Some(recv) = self.session(id).map(|s| s.recv.clone()) {
             panel.update(cx, |panel, cx| panel.set_recv_options(&recv, cx));
         }
@@ -1299,6 +1325,13 @@ impl AppModel {
     // ── 录制 ────────────────────────────────────────────────────────────
 
     pub fn toggle_record(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_record_ui(direct, cx);
+        window.prevent_default();
+        cx.notify();
+    }
+
+    /// 开始 / 停止录制（不涉及窗口，供面板按钮在 `App::defer` 里调用）。
+    pub fn toggle_record_ui(&mut self, direct: bool, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
         let Some(s) = self.session(&id).cloned() else {
             return;
@@ -1346,8 +1379,44 @@ impl AppModel {
             .ok();
         })
         .detach();
-        window.prevent_default();
-        cx.notify();
+    }
+
+    // ── 日志导出 / 打开 ──────────────────────────────────────────────────
+
+    /// 用系统关联程序打开当前会话的自动记录文件。
+    pub fn reveal_log(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        match self.registry.log_path(&id) {
+            Some(path) => cx.open_with_system(std::path::Path::new(&path)),
+            None => self.toast("还没有自动记录的日志文件", cx),
+        }
+    }
+
+    /// 把当前会话的自动记录文件另存到用户选择的位置。
+    pub fn export_log(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let label = self
+            .active()
+            .map(AppModel::display_name)
+            .unwrap_or_else(|| "log".to_string());
+        let name = export_file_name(&label);
+        let dir = std::path::PathBuf::from(&self.default_dirs.log_dir);
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+        let registry = self.registry.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(path))) => Some(path.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            let Some(dest) = picked else { return };
+            let result = registry.log_export(&id, &dest);
+            this.update(cx, |model, cx| match result {
+                Ok(bytes) => model.toast(&format!("已导出 {:.1} KB", bytes as f64 / 1024.0), cx),
+                Err(e) => model.toast(&e, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ── 预设 / 历史 ────────────────────────────────────────────────────
@@ -1645,8 +1714,24 @@ fn record_history(s: &mut Session, item: &SendItem) {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_delta, ConfirmRequest, LogFileState};
+    use super::{export_file_name_at, file_delta, ConfirmRequest, LogFileState};
     use serialtools_core::types::{LineDir, LogLine};
+
+    #[test]
+    fn export_name_matches_tauri_layout() {
+        let name = export_file_name_at("COM3", "2026-12-12 17-30-12-123");
+        assert_eq!(name, "[COM3] 2026-12-12_173012.log");
+    }
+
+    #[test]
+    fn export_name_sanitizes_illegal_characters() {
+        let name = export_file_name_at("TCP :502", "2026-12-12 08-05-01-000");
+        assert_eq!(name, "[TCP _502] 2026-12-12_080501.log");
+        // 空名字回退成 log，超长按 24 字符截断
+        assert!(export_file_name_at("  ", "2026-12-12 00-00-00-000").starts_with("[log] "));
+        let long = export_file_name_at(&"x".repeat(40), "2026-12-12 00-00-00-000");
+        assert_eq!(long, format!("[{}] 2026-12-12_000000.log", "x".repeat(24)));
+    }
 
     fn line(id: u64, text: &str, eol: Option<&str>) -> LogLine {
         LogLine {

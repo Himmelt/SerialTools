@@ -291,6 +291,25 @@ impl Registry {
         std::fs::copy(&src, dest).map_err(|e| format!("复制失败：{e}"))
     }
 
+    /// 当前自动记录文件路径；还没连接过（或没写过）时返回 `None`。
+    pub fn log_path(&self, id: &str) -> Option<String> {
+        self.existing_log(id).and_then(|log| {
+            log.lock_ok()
+                .auto_path
+                .clone()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+    }
+
+    /// 把自动记录文件复制到 `dest`，返回字节数（界面「导出日志」）。
+    pub fn log_export(&self, id: &str, dest: &str) -> Result<u64, String> {
+        let src = self
+            .existing_log(id)
+            .and_then(|log| log.lock_ok().auto_path.clone())
+            .ok_or("该会话还没有打开过连接，暂无可导出的日志")?;
+        std::fs::copy(&src, dest).map_err(|e| format!("复制失败：{e}"))
+    }
+
     /// 把文本写到指定路径（手动导出日志）。
     pub fn save_log(&self, path: &str, content: &str) -> Result<(), String> {
         std::fs::write(path, content).map_err(|e| format!("写入 {} 失败: {}", path, e))
