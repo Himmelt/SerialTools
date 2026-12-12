@@ -207,7 +207,6 @@ fn session_row(
     let m = model.clone();
     let mid = id.to_string();
     let close_id = id.to_string();
-    let rename_id = id.to_string();
     let status_color = match status {
         ConnStatus::Connected => theme.colors.ok,
         ConnStatus::Waiting => theme.colors.warn,
@@ -273,26 +272,6 @@ fn session_row(
                 .rounded(px(3.))
                 .when(status != ConnStatus::Idle, |this| this.bg(status_color)),
         )
-        .child({
-            let m = model.clone();
-            div()
-                .id(ElementId::Name(format!("sess-rename-{rename_id}").into()))
-                .flex_none()
-                .w(px(16.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.))
-                .text_size(px(10.5))
-                .text_color(theme.colors.dim_2)
-                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    m.update(cx, |m, cx| m.enable_renaming(&rename_id, cx));
-                })
-                .child("改")
-        })
         .child({
             let m = model.clone();
             div()

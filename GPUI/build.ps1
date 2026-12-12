@@ -62,7 +62,16 @@ try {
     Copy-Item -LiteralPath $exe -Destination $dest -Force
 }
 catch {
-    throw "复制到 $dest 失败（目标被占用？关闭正在运行的 SerialTools 后重试）：$($_.Exception.Message)"
+    # 目标被正在运行的实例占用：把旧文件改名让位（进程继续用旧映像），再复制新产物
+    $backup = Join-Path $dist ("serialtools-gpui.{0}.bak.exe" -f (Get-Date -Format 'HHmmss'))
+    try {
+        Move-Item -LiteralPath $dest -Destination $backup -Force
+        Copy-Item -LiteralPath $exe -Destination $dest -Force
+        Write-Warning "旧产物被占用，已改名保留：$backup（关闭旧窗口后可删除）"
+    }
+    catch {
+        throw "复制到 ${dest} 失败（目标被占用？关闭正在运行的 SerialTools 后重试）：$($_.Exception.Message)"
+    }
 }
 
 $size = [math]::Round((Get-Item -LiteralPath $dest).Length / 1MB, 1)

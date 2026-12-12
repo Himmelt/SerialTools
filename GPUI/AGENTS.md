@@ -45,6 +45,8 @@ GPUI/
 ```
 
 产物：`GPUI\dist\serialtools-gpui.exe`（交付物；`dist/` 已被 `.gitignore` 忽略）。
+若目标正被运行中的实例占用，脚本会把旧文件改名成 `serialtools-gpui.<时间>.bak.exe` 再复制，
+不会中断正在运行的窗口（那个 `.bak.exe` 可在关闭旧窗口后手动删除）。
 中间产物仍在 cargo 的 target 目录（本机被全局配置重定向到 `D:\tools\cargo-target`，
 脚本用 `cargo metadata` 查真实路径，不假设位置）。
 
