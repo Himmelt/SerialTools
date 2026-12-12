@@ -24,7 +24,7 @@ use crate::io::send_core;
 use crate::logfile::{self, SessionLog};
 use crate::net::open_net_core;
 use crate::serial::{list_ports as enumerate_ports, open_serial_core};
-use crate::state::{close_session, LockExt, SharedSession, SessionState};
+use crate::state::{close_session, LockExt, SessionState, SharedSession};
 use crate::types::{AppConfig, NetParams, RecvOptions, SerialParams};
 
 /// 可用串口。
@@ -244,7 +244,12 @@ impl Registry {
     }
 
     /// 开始录制。`path` 为空时写入默认录制目录。返回实际路径。
-    pub fn record_start(&self, id: &str, stamp: &str, path: Option<&str>) -> Result<String, String> {
+    pub fn record_start(
+        &self,
+        id: &str,
+        stamp: &str,
+        path: Option<&str>,
+    ) -> Result<String, String> {
         let path = match path.map(str::trim).filter(|p| !p.is_empty()) {
             Some(p) => PathBuf::from(p),
             None => {

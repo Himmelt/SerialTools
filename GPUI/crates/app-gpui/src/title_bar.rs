@@ -136,7 +136,12 @@ pub fn render_title_bar<H: TitleBarHost>(
                         .child(APP_NAME),
                 )
                 .when_some(session_label, |this, label| {
-                    this.child(div().text_size(px(12.)).text_color(colors.muted).child(label))
+                    this.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.muted)
+                            .child(label),
+                    )
                 }),
         )
         // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
@@ -177,7 +182,9 @@ pub fn render_title_bar<H: TitleBarHost>(
             WindowControlArea::Min,
             false,
             colors,
-            Icon::new(IconName::WindowMinimize).small().into_any_element(),
+            Icon::new(IconName::WindowMinimize)
+                .small()
+                .into_any_element(),
             on_minimize,
         ))
         .child(window_control(
@@ -186,9 +193,13 @@ pub fn render_title_bar<H: TitleBarHost>(
             false,
             colors,
             if maximized {
-                Icon::new(IconName::WindowRestore).small().into_any_element()
+                Icon::new(IconName::WindowRestore)
+                    .small()
+                    .into_any_element()
             } else {
-                Icon::new(IconName::WindowMaximize).small().into_any_element()
+                Icon::new(IconName::WindowMaximize)
+                    .small()
+                    .into_any_element()
             },
             on_maximize,
         ))
@@ -272,11 +283,7 @@ where
         .items_center()
         .justify_center()
         .cursor(CursorStyle::PointingHand)
-        .text_color(if on {
-            colors.foreground
-        } else {
-            colors.muted
-        })
+        .text_color(if on { colors.foreground } else { colors.muted })
         .hover(|style| style.bg(colors.hover).text_color(colors.foreground))
         .active(|style| style.bg(colors.active))
         .on_click(on_click)

@@ -127,7 +127,9 @@ fn spawn_accept(
                         old.store(true, Ordering::Relaxed);
                     }
                     s.stop = Some(client_stop.clone());
-                    s.writer = Some(Arc::new(Mutex::new(Box::new(stream) as Box<dyn Write + Send>)));
+                    s.writer = Some(Arc::new(Mutex::new(
+                        Box::new(stream) as Box<dyn Write + Send>
+                    )));
                     s.info = Some(info.clone());
                 }
 
@@ -180,7 +182,7 @@ fn spawn_accept(
             }
             Err(_) => {
                 /* 监听线程异常退出（非用户主动关闭）：清掉后端状态并通知外壳，
-                   否则界面会一直显示「监听中」，实际已经不再接收连接。 */
+                否则界面会一直显示「监听中」，实际已经不再接收连接。 */
                 if !listener_stop.load(Ordering::Relaxed) {
                     let id = {
                         let mut s = session.lock_ok();
@@ -242,7 +244,9 @@ pub(crate) fn open_net_core(
                 local,
             };
             let mut s = session.lock_ok();
-            s.writer = Some(Arc::new(Mutex::new(Box::new(stream) as Box<dyn Write + Send>)));
+            s.writer = Some(Arc::new(Mutex::new(
+                Box::new(stream) as Box<dyn Write + Send>
+            )));
             s.stop = Some(stop);
             s.info = Some(info.clone());
             info
@@ -255,9 +259,7 @@ pub(crate) fn open_net_core(
             };
             let listener = TcpListener::bind((bind_host, cfg.port))
                 .map_err(|e| format!("监听 {}:{} 失败: {}", bind_host, cfg.port, e))?;
-            listener
-                .set_nonblocking(true)
-                .map_err(|e| e.to_string())?;
+            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
             let local = listener.local_addr().ok().map(|a| a.to_string());
             let listener_stop = Arc::new(AtomicBool::new(false));
             let info = ConnInfo {
@@ -285,8 +287,9 @@ pub(crate) fn open_net_core(
             } else {
                 cfg.local_host.trim().to_string()
             };
-            let sock = UdpSocket::bind((bind_host.as_str(), cfg.local_port))
-                .map_err(|e| format!("绑定本地地址 {}:{} 失败: {}", bind_host, cfg.local_port, e))?;
+            let sock = UdpSocket::bind((bind_host.as_str(), cfg.local_port)).map_err(|e| {
+                format!("绑定本地地址 {}:{} 失败: {}", bind_host, cfg.local_port, e)
+            })?;
             sock.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
                 .map_err(|e| e.to_string())?;
             let local = sock.local_addr().ok().map(|a| a.to_string());
@@ -320,7 +323,9 @@ pub(crate) fn open_net_core(
                 reply_to_source: cfg.reply_to_source,
             };
             let mut s = session.lock_ok();
-            s.writer = Some(Arc::new(Mutex::new(Box::new(writer) as Box<dyn Write + Send>)));
+            s.writer = Some(Arc::new(Mutex::new(
+                Box::new(writer) as Box<dyn Write + Send>
+            )));
             s.stop = Some(stop);
             s.info = Some(info.clone());
             info

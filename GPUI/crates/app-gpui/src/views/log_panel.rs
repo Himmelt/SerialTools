@@ -18,10 +18,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::async_util::Receiver;
-use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::base::{v_virtual_list, VirtualListScrollHandle};
 use gpui_kit::*;
 
-use serialtools_core::event::{CoreEvent, Notifier, RxBatch};
+use serialtools_core::event::RxBatch;
 use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings, ThemeMode};
 
 use super::log_buffer::LogBuffer;
@@ -35,8 +35,6 @@ pub const STICK_THRESHOLD_PX: f32 = 60.0;
 pub const LINE_HEIGHT_RATIO: f32 = 1.55;
 /// 等宽字体字符宽度占字号的估算比例（仅用于换行模式估算行高）。
 pub const CHAR_WIDTH_RATIO: f32 = 0.6;
-/// 日志区等宽字体。
-pub const MONO_FONT: &str = "Cascadia Mono";
 /// 行内左右内边距（与 Tauri2 的 `--ln-pad: {logPadY}px 8px` 一致）。
 const ROW_PAD_X: f32 = 8.0;
 /// 时间戳与方向标签、标签与正文之间的间距（`.ln { gap: 8px }`）。
@@ -274,7 +272,6 @@ pub struct LogPanel {
     style: RowStyle,
     palette: LogPalette,
     /// 外壳注入的配色；`set_settings` 时不被主题默认值覆盖
-    palette_override: Option<LogPalette>,
     /// 等宽字体族：由主题提供（`theme::mono_family`），不硬编码，
     /// 这样中文等 CJK 字形的回退策略只需在主题里改一处
     mono_family: SharedString,
@@ -301,11 +298,6 @@ pub struct LogPanel {
 }
 
 impl LogPanel {
-    /// 用默认设置创建。
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::with_settings(Settings::default(), cx)
-    }
-
     /// 用给定设置创建。
     pub fn with_settings(settings: Settings, cx: &mut Context<Self>) -> Self {
         let (inbox, rx) = LogInbox::new();
@@ -322,7 +314,6 @@ impl LogPanel {
             recv: RecvOptions::default(),
             style,
             palette,
-            palette_override: None,
             mono_family: crate::theme::mono_family(cx),
             paused: false,
             pending_count: 0,
@@ -359,24 +350,6 @@ impl LogPanel {
         self.inbox.push(&batch.session, batch.lines, batch.bytes);
     }
 
-    /// 数据面入口：只处理 [`CoreEvent::Rx`]，其余变体交给外壳的其他部分。
-    /// **任意线程可调用**。
-    pub fn handle_core_event(&self, event: CoreEvent) {
-        if let CoreEvent::Rx(batch) = event {
-            self.push_batch(batch);
-        }
-    }
-
-    /// 生成给 core 的 [`Notifier`]（在 UI 线程上调用一次，之后可跨线程使用）。
-    pub fn notifier(&self) -> Notifier {
-        let inbox = self.inbox.clone();
-        Arc::new(move |event: CoreEvent| {
-            if let CoreEvent::Rx(batch) = event {
-                inbox.push(&batch.session, batch.lines, batch.bytes);
-            }
-        })
-    }
-
     /// 收件箱句柄：外壳的数据面直接往这里塞行（任意线程可调用）。
     pub fn inbox(&self) -> Arc<LogInbox> {
         self.inbox.clone()
@@ -385,11 +358,6 @@ impl LogPanel {
     /// 只接收指定会话的批次（`None` = 全部）。
     pub fn set_session(&self, session: Option<String>) {
         self.inbox.set_session(session);
-    }
-
-    /// 立即取走收件箱并刷新（不等下一个合并窗口）。
-    pub fn flush_now(&mut self, cx: &mut Context<Self>) {
-        self.flush_inbox(cx);
     }
 
     /// 合并窗口到期：取走收件箱 → 一次写入缓冲 → 一次 `notify`。
@@ -418,9 +386,7 @@ impl LogPanel {
         self.settings = settings.clone();
         self.invis = settings.invis;
         self.style = RowStyle::new(settings);
-        self.palette = self
-            .palette_override
-            .unwrap_or_else(|| LogPalette::for_theme(settings.theme));
+        self.palette = LogPalette::for_theme(settings.theme);
         self.buffer.set_max_lines(settings.log_max_lines);
         let _ = self.sync_sizes();
         cx.notify();
@@ -428,6 +394,9 @@ impl LogPanel {
 
     /// 应用接收选项（hex / 时间戳 / 自动换行）。
     pub fn set_recv_options(&mut self, recv: &RecvOptions, cx: &mut Context<Self>) {
+        if self.recv == *recv {
+            return;
+        }
         self.recv = recv.clone();
         self.paused = recv.paused;
         let _ = self.sync_sizes();
@@ -438,21 +407,6 @@ impl LogPanel {
     pub fn set_paused(&mut self, paused: bool, pending_count: u64, cx: &mut Context<Self>) {
         self.paused = paused;
         self.pending_count = pending_count;
-        cx.notify();
-    }
-
-    /// 只更新待显示行数。
-    pub fn set_pending_count(&mut self, pending_count: u64, cx: &mut Context<Self>) {
-        if self.pending_count != pending_count {
-            self.pending_count = pending_count;
-            cx.notify();
-        }
-    }
-
-    /// 覆盖日志区基础配色（主题由别的模块实现时可注入）；后续 `set_settings` 不会覆盖它。
-    pub fn set_palette(&mut self, palette: LogPalette, cx: &mut Context<Self>) {
-        self.palette_override = Some(palette);
-        self.palette = palette;
         cx.notify();
     }
 
@@ -468,19 +422,9 @@ impl LogPanel {
         cx.notify();
     }
 
-    /// 当前行数。
-    pub fn line_count(&self) -> usize {
-        self.buffer.len()
-    }
-
     /// 累计收到的原始字节数。
     pub fn total_bytes(&self) -> u64 {
         self.total_bytes
-    }
-
-    /// 滚动句柄（外壳可用它做「回到底部」等操作）。
-    pub fn scroll_handle(&self) -> &VirtualListScrollHandle {
-        &self.scroll
     }
 
     /// 当前是否贴底。
@@ -489,12 +433,6 @@ impl LogPanel {
         let max = self.scroll.max_offset().y.as_f32();
         let cur = self.scroll.offset().y.as_f32();
         (cur - max) <= STICK_THRESHOLD_PX
-    }
-
-    /// 立即贴底。
-    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
-        self.follow_bottom();
-        cx.notify();
     }
 
     // ── 滚动 ────────────────────────────────────────────────────────────
@@ -614,7 +552,10 @@ impl LogPanel {
         let per_line = (avail / char_w).floor().max(1.0);
         // 结尾符以 CR / LF 标签显示，每个标签按 3 个字符宽度估算
         let chars = self.body_text(line).chars().count() as f32
-            + line.eol.as_deref().map_or(0.0, |e| e.chars().count() as f32 * 3.0);
+            + line
+                .eol
+                .as_deref()
+                .map_or(0.0, |e| e.chars().count() as f32 * 3.0);
         let rows = (chars / per_line).ceil().max(1.0);
         (base + (rows - 1.0) * self.style.line_h).round()
     }
@@ -830,7 +771,7 @@ impl Render for LogPanel {
 mod tests {
     // 刻意不用 `use super::*`：父模块的 `use gpui_kit::*` 会把 GPUI 的 `test`
     // 属性宏带进来，遮蔽内置的 `#[test]`（宏展开时递归爆栈）。
-    use super::{RowStyle, fmt_ts, invis_parts};
+    use super::{fmt_ts, invis_parts, RowStyle};
     use serialtools_core::types::Settings;
 
     #[test]

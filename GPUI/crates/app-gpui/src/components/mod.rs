@@ -9,11 +9,9 @@ pub mod card;
 pub mod input;
 pub mod select;
 pub mod switch;
-pub mod tag;
 
 pub use button::{ButtonKind, StButton};
 pub use card::Card;
-pub use input::{mono_textarea, new_input_state, new_textarea_state, text_input};
-pub use select::{SelectOption, StSelectState, new_select_state, select};
-pub use switch::{switch, switch_row};
-pub use tag::{DirTagStyle, dir_label, dir_tag, dir_tag_themed, invis_tag, InvisKind};
+pub use input::{mono_textarea, new_textarea_state, text_input};
+pub use select::{new_select_state, select, SelectOption, StSelectState};
+pub use switch::switch_row;

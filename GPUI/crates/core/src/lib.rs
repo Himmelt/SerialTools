@@ -16,6 +16,7 @@
 //! 外壳只需要依赖 [`registry::Registry`] 与 [`event::CoreEvent`]。
 
 pub mod event;
+pub mod hex;
 pub mod registry;
 pub mod types;
 
@@ -35,9 +36,9 @@ mod tests;
 pub use event::{ConnInfo, CoreEvent, ExitHook, Notifier, RxBatch};
 pub use registry::{Dirs, HistoryFile, PortItem, Registry};
 pub use types::{
-    AppConfig, ConnStatus, Density, DelimiterFrameRule, FrameConfig, FrameInclude, GapFrameRule,
+    AppConfig, ConnStatus, DelimiterFrameRule, Density, FrameConfig, FrameInclude, GapFrameRule,
     HistoryItem, LineDir, LogLine, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
-    Session, SessionParams, SessionSnapshot, SerialParams, Settings, ShortcutId, Shortcuts,
+    SerialParams, Session, SessionParams, SessionSnapshot, Settings, ShortcutId, Shortcuts,
     StyleId, StylePreset, StyleValues, Tab, ThemeMode,
 };
 

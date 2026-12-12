@@ -14,15 +14,16 @@ GPUI/
 │   │   ├── src/types.rs    # 数据模型，镜像 Tauri2 的 types.ts（契约，不可改签名）
 │   │   ├── src/event.rs    # CoreEvent / Notifier / RxBatch（契约，不可改签名）
 │   │   ├── src/registry.rs # Registry 公开 API 面（契约，不可改签名）
-│   │   └── src/{serial,net,io,frame,lines,logfile,config,codec,state}.rs
+│   │   └── src/{serial,net,io,frame,lines,logfile,config,codec,state,hex}.rs
 │   └── app-gpui/           # GPUI 外壳
 │       ├── src/main.rs     # 装配入口
-│       ├── src/window.rs   # AppShell、无边框窗口、关闭拦截
+│       ├── src/window.rs   # AppShell、无边框窗口、关闭拦截、快捷键
 │       ├── src/title_bar.rs# 自绘标题栏
 │       ├── src/layout.rs   # 三栏布局 + LayoutHost 槽位
+│       ├── src/model.rs    # AppModel 状态中心（会话 / 发送 / 配置 / 录制）
 │       ├── src/theme.rs    # 设计令牌 + 主题应用
-│       ├── src/components/ # 基础组件封装（button/card/input/select/switch/tag）
-│       └── src/views/      # 日志面板（log_panel / log_buffer / log_inbox）
+│       ├── src/components/ # 基础组件封装（button/card/input/select/switch）
+│       └── src/views/      # 六个区域 + 日志缓冲/收件箱 + 纯函数 util
 └── docs/gpui-refactor-plan.md
 ```
 
@@ -30,7 +31,8 @@ GPUI/
 
 ## 构建
 
-工具链：Rust stable（**1.95+**，gpui 要求）、MSVC、Windows SDK。
+工具链：Rust stable（**1.100+**；`gpui-pre` 0.3.16 用到 `trim_prefix` / `drop_guard`，
+1.95 实测编译失败）、MSVC、Windows SDK。
 渲染后端是 Direct3D 11（feature level 11.0）。
 
 PowerShell 工具里不能调 `cmd.exe`，因此**手动装配 MSVC 环境**（用 Bash 工具跑 cargo）：
@@ -82,8 +84,12 @@ cargo test                        # core 47 项 + app-gpui 18 项
 
 ## 当前进度
 
-已完成：core（连接 / 帧组装 / 日志落盘 / 配置 / 编码，47 测试）、窗口与标题栏、
-三栏布局骨架、主题与基础组件、日志面板（18 测试）。
+已完成：core（连接 / 帧组装 / 日志落盘 / 配置 / 编码 / HEX，53 测试）、窗口与标题栏、
+三栏布局、主题与基础组件、六个视图区域（左栏 / 发送区 / 侧栏 / 右栏 / 设置页 / 确认框）、
+`AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键。
 
-待补：连接参数（左栏）、发送区、会话列表（侧栏）、预设与历史（右栏）、
-设置页、关闭确认框、数据面接线（core 事件 → 日志面板）。
+验证状态：`cargo test` 全绿（core 53 + app-gpui 31），`cargo check` 零 warning，
+`cargo fmt --check` 通过。
+
+待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
+与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（图标 + manifest）。

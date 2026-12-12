@@ -11,16 +11,16 @@ use std::rc::Rc;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::SelectEvent;
-use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, TITLE_BAR_HEIGHT};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use serialtools_core::types::{NetMode, Tab, ThemeMode};
 
-use crate::layout::{ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind, render_layout};
+use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
 use crate::model::{AppModel, ConfirmRequest, Page};
-use crate::title_bar::{TitleBarHost, render_title_bar};
-use crate::views::inputs::{Inputs, SelectOption, StSelectState, port_options};
+use crate::title_bar::{render_title_bar, TitleBarHost};
+use crate::views::inputs::{port_options, Inputs, SelectOption, StSelectState};
 use crate::views::util;
 use crate::views::{left_column, modal, right_panel, send_bar, settings_page, sidebar};
 
@@ -106,26 +106,6 @@ pub fn fit_bounds(desired: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pix
     Bounds::new(origin, size(px(width), px(height)))
 }
 
-/// 窗口已打开后的兜底：仍然超出屏幕时收缩到屏幕内。
-pub fn fit_and_center(window: &mut Window, cx: &App) {
-    if window.is_maximized() {
-        return;
-    }
-    let Some(display) = window.display(cx).or_else(|| cx.primary_display()) else {
-        return;
-    };
-    let bounds = window.window_bounds().get_bounds();
-    let fitted = fit_bounds(bounds, display.bounds());
-    if fitted.size != bounds.size {
-        window.resize(fitted.size);
-    }
-}
-
-/// 退出整个应用（Tauri2 的 `force_exit`）。
-pub fn quit_app(cx: &mut App) {
-    cx.quit();
-}
-
 // ── 关闭拦截 ────────────────────────────────────────────────────────────
 
 /// 注册关闭拦截：标题栏 ✕、Alt+F4、任务栏关闭都会走到这里。
@@ -204,7 +184,6 @@ pub struct AppShell {
     drag: Option<ResizeDrag>,
     close_guard_installed: bool,
     subscriptions_installed: bool,
-    before_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// 上一次把模型值写回控件时的状态签名
     sync_key: Option<SyncKey>,
     /// 上一次重建端口下拉时的候选签名
@@ -226,17 +205,12 @@ impl AppShell {
             drag: None,
             close_guard_installed: false,
             subscriptions_installed: false,
-            before_close: None,
             sync_key: None,
             ports_sig: None,
             page: Page::Session,
             session_label: None,
             dark: false,
         }
-    }
-
-    pub fn model(&self) -> &Entity<AppModel> {
-        &self.model
     }
 
     /// 刷新给无上下文 trait 方法使用的缓存字段。
@@ -249,27 +223,12 @@ impl AppShell {
         self.dark = app.settings().theme == ThemeMode::Dark;
     }
 
-    /// 窗口真正关闭前调用（刷新各会话状态、停止录制等）。
-    pub fn on_before_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.before_close = Some(Rc::new(f));
-        self
-    }
-
     /// 用户确认后真正关闭窗口。
     pub fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.model.update(cx, |m, _| m.save_config_now());
-        if let Some(hook) = self.before_close.clone() {
-            hook(window, cx);
-        }
         self.model.update(cx, |m, cx| m.cancel_confirm(cx));
         window.remove_window();
         cx.quit();
-    }
-
-    fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(hook) = self.before_close.clone() {
-            hook(window, cx);
-        }
     }
 
     /// 主动请求关闭（与标题栏 ✕ / Alt+F4 走同一套判定）。
@@ -320,9 +279,8 @@ impl AppShell {
                     m.set_confirm(ConfirmRequest::ExitApp { open_count: open }, cx)
                 });
             },
-            |view, window, cx| {
+            |view, _window, cx| {
                 view.model.update(cx, |m, _| m.save_config_now());
-                view.flush_before_close(window, cx);
                 cx.quit();
             },
         );
@@ -356,7 +314,8 @@ impl AppShell {
                     return;
                 };
                 let value = state.read(cx).value().to_string();
-                this.model.update(cx, |m, cx| m.rename_session(&id, &value, cx));
+                this.model
+                    .update(cx, |m, cx| m.rename_session(&id, &value, cx));
             }
         })
         .detach();
@@ -366,19 +325,24 @@ impl AppShell {
         cx.subscribe_in(&net_host, window, |this, state, ev: &InputEvent, _w, cx| {
             if matches!(ev, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
-                this.model.update(cx, |m, cx| m.patch_net(cx, |p| p.host = v));
+                this.model
+                    .update(cx, |m, cx| m.patch_net(cx, |p| p.host = v));
             }
         })
         .detach();
 
         let local_host = self.inputs.local_host.clone();
-        cx.subscribe_in(&local_host, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let v = state.read(cx).value().to_string();
-                this.model
-                    .update(cx, |m, cx| m.patch_net(cx, |p| p.local_host = v));
-            }
-        })
+        cx.subscribe_in(
+            &local_host,
+            window,
+            |this, state, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = state.read(cx).value().to_string();
+                    this.model
+                        .update(cx, |m, cx| m.patch_net(cx, |p| p.local_host = v));
+                }
+            },
+        )
         .detach();
 
         let net_port = self.inputs.net_port.clone();
@@ -394,15 +358,19 @@ impl AppShell {
         .detach();
 
         let local_port = self.inputs.local_port.clone();
-        cx.subscribe_in(&local_port, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let v = state.read(cx).value().to_string();
-                if let Some(port) = left_column::parse_port(&v, true) {
-                    this.model
-                        .update(cx, |m, cx| m.patch_net(cx, |p| p.local_port = port));
+        cx.subscribe_in(
+            &local_port,
+            window,
+            |this, state, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = state.read(cx).value().to_string();
+                    if let Some(port) = left_column::parse_port(&v, true) {
+                        this.model
+                            .update(cx, |m, cx| m.patch_net(cx, |p| p.local_port = port));
+                    }
                 }
-            }
-        })
+            },
+        )
         .detach();
 
         let gap_ms = self.inputs.gap_ms.clone();
@@ -410,8 +378,9 @@ impl AppShell {
             if matches!(ev, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
-                    this.model
-                        .update(cx, |m, cx| m.patch_recv(cx, |r| r.frame_rules.gap.gap_ms = ms));
+                    this.model.update(cx, |m, cx| {
+                        m.patch_recv(cx, |r| r.frame_rules.gap.gap_ms = ms)
+                    });
                 }
             }
         })
@@ -432,25 +401,33 @@ impl AppShell {
         .detach();
 
         let delim_start = self.inputs.delim_start.clone();
-        cx.subscribe_in(&delim_start, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let v = state.read(cx).value().to_string();
-                this.model.update(cx, |m, cx| {
-                    m.patch_recv(cx, |r| r.frame_rules.delimiter.start_hex = v)
-                });
-            }
-        })
+        cx.subscribe_in(
+            &delim_start,
+            window,
+            |this, state, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = state.read(cx).value().to_string();
+                    this.model.update(cx, |m, cx| {
+                        m.patch_recv(cx, |r| r.frame_rules.delimiter.start_hex = v)
+                    });
+                }
+            },
+        )
         .detach();
 
         let delim_end = self.inputs.delim_end.clone();
-        cx.subscribe_in(&delim_end, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let v = state.read(cx).value().to_string();
-                this.model.update(cx, |m, cx| {
-                    m.patch_recv(cx, |r| r.frame_rules.delimiter.end_hex = v)
-                });
-            }
-        })
+        cx.subscribe_in(
+            &delim_end,
+            window,
+            |this, state, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = state.read(cx).value().to_string();
+                    this.model.update(cx, |m, cx| {
+                        m.patch_recv(cx, |r| r.frame_rules.delimiter.end_hex = v)
+                    });
+                }
+            },
+        )
         .detach();
 
         let accent = self.inputs.accent.clone();
@@ -474,34 +451,62 @@ impl AppShell {
             this.model
                 .update(cx, |m, cx| m.patch_serial(cx, |p| p.baud = v.to_string()));
         });
-        self.bind_select(window, cx, &self.inputs.data_bits.clone(), |this, v, _w, cx| {
-            this.model
-                .update(cx, |m, cx| m.patch_serial(cx, |p| p.data_bits = v.to_string()));
-        });
-        self.bind_select(window, cx, &self.inputs.parity.clone(), |this, v, _w, cx| {
-            this.model
-                .update(cx, |m, cx| m.patch_serial(cx, |p| p.parity = v.to_string()));
-        });
-        self.bind_select(window, cx, &self.inputs.stop_bits.clone(), |this, v, _w, cx| {
-            this.model
-                .update(cx, |m, cx| m.patch_serial(cx, |p| p.stop_bits = v.to_string()));
-        });
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.data_bits.clone(),
+            |this, v, _w, cx| {
+                this.model.update(cx, |m, cx| {
+                    m.patch_serial(cx, |p| p.data_bits = v.to_string())
+                });
+            },
+        );
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.parity.clone(),
+            |this, v, _w, cx| {
+                this.model
+                    .update(cx, |m, cx| m.patch_serial(cx, |p| p.parity = v.to_string()));
+            },
+        );
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.stop_bits.clone(),
+            |this, v, _w, cx| {
+                this.model.update(cx, |m, cx| {
+                    m.patch_serial(cx, |p| p.stop_bits = v.to_string())
+                });
+            },
+        );
         self.bind_select(window, cx, &self.inputs.flow.clone(), |this, v, _w, cx| {
             this.model
                 .update(cx, |m, cx| m.patch_serial(cx, |p| p.flow = v.to_string()));
         });
-        self.bind_select(window, cx, &self.inputs.net_mode.clone(), |this, v, _w, cx| {
-            let mode = match v {
-                "tcp-server" => NetMode::TcpServer,
-                "udp" => NetMode::Udp,
-                _ => NetMode::TcpClient,
-            };
-            this.model.update(cx, |m, cx| m.patch_net(cx, |p| p.mode = mode));
-        });
-        self.bind_select(window, cx, &self.inputs.encoding.clone(), |this, v, _w, cx| {
-            this.model
-                .update(cx, |m, cx| m.patch_recv(cx, |r| r.encoding = v.to_string()));
-        });
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.net_mode.clone(),
+            |this, v, _w, cx| {
+                let mode = match v {
+                    "tcp-server" => NetMode::TcpServer,
+                    "udp" => NetMode::Udp,
+                    _ => NetMode::TcpClient,
+                };
+                this.model
+                    .update(cx, |m, cx| m.patch_net(cx, |p| p.mode = mode));
+            },
+        );
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.encoding.clone(),
+            |this, v, _w, cx| {
+                this.model
+                    .update(cx, |m, cx| m.patch_recv(cx, |r| r.encoding = v.to_string()));
+            },
+        );
         self.bind_select(window, cx, &self.inputs.eol.clone(), |this, v, _w, cx| {
             this.model
                 .update(cx, |m, cx| m.patch_send(cx, |s| s.eol = v.to_string()));
@@ -799,8 +804,7 @@ impl LayoutHost for AppShell {
         let viewport = window.viewport_size();
         let gap = self.layout.pane_gap;
         let avail_width = f32::from(viewport.width) - gap * 5.0;
-        let avail_height =
-            f32::from(viewport.height) - f32::from(TITLE_BAR_HEIGHT) - gap * 3.0;
+        let avail_height = f32::from(viewport.height) - f32::from(TITLE_BAR_HEIGHT) - gap * 3.0;
 
         self.drag = Some(ResizeDrag::new(
             kind,
@@ -850,7 +854,9 @@ impl LayoutHost for AppShell {
 
     fn log_slot(&self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.model.read(cx).active_id().to_string();
-        self.model.update(cx, |m, cx| m.panel_for(&id, cx)).into_any_element()
+        self.model
+            .update(cx, |m, cx| m.panel_for(&id, cx))
+            .into_any_element()
     }
 
     fn send_slot(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -934,9 +940,8 @@ impl Render for AppShell {
         let on_up = cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_resize(window, cx));
         let on_up_out =
             cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_resize(window, cx));
-        let on_key = cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-            this.handle_key(ev, window, cx)
-        });
+        let on_key =
+            cx.listener(|this, ev: &KeyDownEvent, window, cx| this.handle_key(ev, window, cx));
 
         let background = cx.theme().background;
 

@@ -52,23 +52,17 @@ impl LogBuffer {
         self.lines.len()
     }
 
+    /// 按下标取行（虚拟列表按可见区间取用，不克隆整段）。
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
 
-    /// 按下标取行（虚拟列表按可见区间取用，不克隆整段）。
     pub fn get(&self, ix: usize) -> Option<&LogLine> {
         self.lines.get(ix)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &LogLine> {
-        self.lines.iter()
-    }
-
-    pub fn max_lines(&self) -> usize {
-        self.max_lines
-    }
-
+    #[cfg(test)]
     pub fn evicted_total(&self) -> u64 {
         self.evicted_total
     }

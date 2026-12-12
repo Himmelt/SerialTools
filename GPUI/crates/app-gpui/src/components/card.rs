@@ -7,7 +7,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::theme::{AppTheme, DesignTheme as _, font};
+use crate::theme::DesignTheme as _;
 
 /// 卡片默认内边距（`.card { padding: 14px }`）。
 const PADDING: f32 = 14.0;
@@ -15,10 +15,8 @@ const PADDING: f32 = 14.0;
 /// 统一样式的卡片容器。
 #[derive(IntoElement)]
 pub struct Card {
-    title: Option<SharedString>,
     grow: bool,
     flush: bool,
-    padding: Option<Pixels>,
     children: Vec<AnyElement>,
 }
 
@@ -31,18 +29,10 @@ impl Default for Card {
 impl Card {
     pub fn new() -> Self {
         Self {
-            title: None,
             grow: false,
             flush: false,
-            padding: None,
             children: Vec::new(),
         }
-    }
-
-    /// 卡片标题：11px、大写、次要色（`.card-h h4`）。
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
-        self
     }
 
     /// 占满剩余空间（`.card.grow`）。
@@ -56,12 +46,6 @@ impl Card {
         self.flush = true;
         self
     }
-
-    /// 覆盖内边距。
-    pub fn padding(mut self, padding: impl Into<Pixels>) -> Self {
-        self.padding = Some(padding.into());
-        self
-    }
 }
 
 impl ParentElement for Card {
@@ -73,9 +57,7 @@ impl ParentElement for Card {
 impl RenderOnce for Card {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.design();
-        let padding = self
-            .padding
-            .unwrap_or(if self.flush { px(0.) } else { px(PADDING) });
+        let padding = if self.flush { px(0.) } else { px(PADDING) };
 
         div()
             .flex()
@@ -92,27 +74,6 @@ impl RenderOnce for Card {
                 this.shadow(theme.card_shadows())
             })
             .when(self.grow, |this| this.flex_1())
-            .when_some(self.title, |this, title| {
-                this.child(card_header(title, theme))
-            })
             .children(self.children)
     }
-}
-
-/// 卡片标题行（`.card-h`）。
-fn card_header(title: SharedString, theme: &AppTheme) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(font::CAPTION_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.dim)
-                .whitespace_nowrap()
-                // CSS 的 `text-transform: uppercase` 在 GPUI 里没有对应物，直接转字符串
-                .child(SharedString::from(title.to_uppercase())),
-        )
 }

@@ -112,14 +112,11 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
                         })
                         .child(if paused { "继续" } else { "暂停" }),
                 )
-                .child(
-                    StButton::new("send-go")
-                        .primary()
-                        .label("发送")
-                        .on_click(move |_, _, cx| {
-                            m_send.update(cx, |m, cx| m.send_draft(cx));
-                        }),
-                ),
+                .child(StButton::new("send-go").primary().label("发送").on_click(
+                    move |_, _, cx| {
+                        m_send.update(cx, |m, cx| m.send_draft(cx));
+                    },
+                )),
         )
         .into_any_element()
 }

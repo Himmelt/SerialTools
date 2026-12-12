@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::types::AppConfig;
 
 const CONFIG_FILE: &str = "serialtools.json";
+#[cfg(windows)]
 const LEGACY_DIR: &str = "com.serialtools.app";
 
 /// 应用数据根目录：Windows 下固定用 `%APPDATA%\SerialTools`，

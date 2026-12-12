@@ -10,8 +10,8 @@
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 
-pub use crate::components::{SelectOption, StSelectState};
 use crate::components::{new_select_state, new_textarea_state};
+pub use crate::components::{SelectOption, StSelectState};
 
 /// 波特率候选（与 Tauri2 的 `BAUDS` 一致）。
 pub const BAUDS: [&str; 11] = [
@@ -39,7 +39,10 @@ pub fn parity_options() -> Vec<SelectOption> {
 }
 
 pub fn stop_bit_options() -> Vec<SelectOption> {
-    ["1", "2"].iter().map(|v| SelectOption::simple(*v)).collect()
+    ["1", "2"]
+        .iter()
+        .map(|v| SelectOption::simple(*v))
+        .collect()
 }
 
 pub fn flow_options() -> Vec<SelectOption> {
@@ -164,11 +167,6 @@ impl Inputs {
             encoding: new_select_state(encoding_options(), None, window, cx),
             eol: new_select_state(eol_options(), None, window, cx),
         }
-    }
-
-    /// 输入框当前文本。
-    pub fn text(&self, state: &Entity<InputState>, cx: &App) -> String {
-        state.read(cx).value().to_string()
     }
 }
 

@@ -44,7 +44,11 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
         .child(widgets::card_title("发送预设", cx))
         .child(widgets::text_button(
             "preset-add-toggle",
-            if form_open { "收起" } else { "＋ 新增预设" },
+            if form_open {
+                "收起"
+            } else {
+                "＋ 新增预设"
+            },
             cx,
             move |_, _, cx| {
                 m_toggle_form.update(cx, |m, cx| {
@@ -54,11 +58,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
             },
         ));
 
-    let mut list = div()
-        .id("preset-list")
-        .flex()
-        .flex_col()
-        .gap(px(4.));
+    let mut list = div().id("preset-list").flex().flex_col().gap(px(4.));
 
     if presets.is_empty() {
         list = list.child(
@@ -340,11 +340,7 @@ pub fn render_history(model: &Entity<AppModel>, cx: &App) -> AnyElement {
 
     let m_clear = model.clone();
 
-    let mut list = div()
-        .id("history-list")
-        .flex()
-        .flex_col()
-        .gap(px(4.));
+    let mut list = div().id("history-list").flex().flex_col().gap(px(4.));
 
     if history.is_empty() {
         list = list.child(

@@ -11,11 +11,6 @@ use gpui_kit::*;
 
 use crate::theme::DesignTheme as _;
 
-/// 单独的开关。
-pub fn switch(id: impl Into<ElementId>, checked: bool, cx: &App) -> Switch {
-    Switch::new(id).checked(checked).color(cx.design().accent)
-}
-
 /// 「标签 + 开关」一行（`.sw`）。
 ///
 /// `on_change` 是受控回调：拿到想要的新值后写回状态并 `cx.notify()`。

@@ -12,7 +12,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use serialtools_core::types::{Settings, pane};
+use serialtools_core::types::{pane, Settings};
 
 // ── 拖拽现场 ────────────────────────────────────────────────────────────
 
@@ -78,17 +78,6 @@ impl LayoutState {
             send_height: settings.send_height.max(pane::SEND_MIN_H),
             pane_gap: settings.density.pane_gap.max(0.0),
         }
-    }
-
-    /// 把当前尺寸写回配置（拖动松手、折叠切换后调用）。
-    pub fn write_into(&self, settings: &mut Settings) {
-        settings.side_w = self.side_w;
-        settings.left_w = self.left_w;
-        settings.right_w = self.right_w;
-        settings.side_collapsed = self.side_collapsed;
-        settings.right_collapsed = self.right_collapsed;
-        settings.preset_ratio = self.preset_ratio;
-        settings.send_height = self.send_height;
     }
 
     /// 实际渲染的侧栏宽度：收起时是可见窄条。
@@ -170,8 +159,7 @@ impl ResizeDrag {
                     ResizeKind::Left => (self.start.left_w, pane::LEFT_MIN, 1.0),
                     _ => (self.start.right_w, pane::RIGHT_MIN, -1.0),
                 };
-                let total =
-                    self.start.side_width() + self.start.left_w + self.start.right_width();
+                let total = self.start.side_width() + self.start.left_w + self.start.right_width();
                 let others = total - start;
                 let max = (self.avail_width - others - pane::MID_MIN).max(min);
                 let raw = start + sign * dx;
@@ -233,7 +221,12 @@ pub trait LayoutHost: Sized + 'static {
     );
 
     /// 指针移动：按位移量重算尺寸（只改本地状态，不写配置）。
-    fn update_resize(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>);
+    fn update_resize(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
 
     /// 松手：结束拖动并回写配置。
     fn end_resize(&mut self, window: &mut Window, cx: &mut Context<Self>);
@@ -390,7 +383,6 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
     let right_w = px(state.right_width());
     let send_h = px(state.send_height);
 
-
     div()
         .id("layout")
         .flex()
@@ -416,12 +408,7 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
             on_side,
         ))
         // 左栏
-        .child(pane_column(
-            "pane-left",
-            left_w,
-            px(pane::LEFT_MIN),
-            left,
-        ))
+        .child(pane_column("pane-left", left_w, px(pane::LEFT_MIN), left))
         .child(gutter(
             "gutter-left",
             ResizeKind::Left,

@@ -1,9 +1,12 @@
-//! 视图层纯函数：时间戳、HEX 解析、结尾符、发送项键、快捷键组合。
+//! 视图层纯函数：时间戳、快捷键组合；HEX / 结尾符由 `serialtools_core::hex` 提供。
 //!
 //! 这些函数不依赖 GPUI 的渲染上下文（`combo_*` 只用到 `Keystroke` 这个纯数据类型），
 //! 因此可以直接单测。行为与 `Tauri2/ui-react/src/utils.ts` 逐条对齐。
 
 use std::time::{SystemTime, UNIX_EPOCH};
+
+// HEX / 结尾符是纯逻辑，放在 core 里以便不依赖 GPUI 直接单测。
+pub use serialtools_core::hex::{eol_text, item_key, parse_hex, to_hex};
 
 /// 当前毫秒时间戳。
 pub fn now_ms() -> u64 {
@@ -29,84 +32,6 @@ pub fn fmt_clock(ms: u64, tz_offset_min: i32) -> String {
     let m = (total / 60_000) % 60;
     let s = (total / 1_000) % 60;
     format!("{h:02}:{m:02}:{s:02}")
-}
-
-/// 严格解析 HEX：只允许空白 / 逗号 / 连字符 / `0x` 前缀。
-///
-/// 与 Tauri2 的 `parseHex` 一致：非法字符直接报错，避免把写错的字节悄悄发出去。
-pub fn parse_hex(input: &str) -> Result<Vec<u8>, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
-        if c.is_ascii_whitespace() || c == ',' || c == '-' {
-            i += 1;
-            continue;
-        }
-        let mut digits = String::new();
-        if c == '0' && i + 1 < bytes.len() && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
-            i += 2;
-            while i < bytes.len() && (bytes[i] as char).is_ascii_hexdigit() && digits.len() < 2 {
-                digits.push(bytes[i] as char);
-                i += 1;
-            }
-            if digits.is_empty() {
-                return Err(format!("第 {i} 处 \"0x\" 后缺少十六进制数字"));
-            }
-        } else {
-            while i < bytes.len() && (bytes[i] as char).is_ascii_hexdigit() && digits.len() < 2 {
-                digits.push(bytes[i] as char);
-                i += 1;
-            }
-        }
-        if digits.is_empty() {
-            return Err(format!(
-                "含非法字符 \"{}\"，HEX 只允许 0-9 / A-F，可用空格或逗号分隔",
-                bytes.get(i).map(|b| *b as char).unwrap_or(c)
-            ));
-        }
-        if digits.len() == 1
-            && bytes
-                .get(i)
-                .map(|b| (*b as char).is_ascii_hexdigit())
-                .unwrap_or(false)
-        {
-            return Err(format!(
-                "\"{}{}\" 不是合法的字节，HEX 每字节需两位",
-                digits, bytes[i] as char
-            ));
-        }
-        out.push(u8::from_str_radix(&digits, 16).map_err(|_| "HEX 解析失败".to_string())?);
-    }
-    Ok(out)
-}
-
-/// 字节 → `AA 55 0D 0A`。
-pub fn to_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 3);
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        out.push_str(&format!("{b:02X}"));
-    }
-    out
-}
-
-/// 配置里的结尾符写法（`\r\n`）→ 真正的字节。
-pub fn eol_text(eol: &str) -> &'static str {
-    match eol {
-        "\\r\\n" => "\r\n",
-        "\\n" => "\n",
-        "\\r" => "\r",
-        _ => "",
-    }
-}
-
-/// 发送项的去重键：`H:AA 55||` / `T:AT+OK|\r\n`。
-pub fn item_key(hex: bool, text: &str, eol: &str) -> String {
-    format!("{}:{}|{}", if hex { 'H' } else { 'T' }, text, eol)
 }
 
 /// 快捷键按键名归一化：`Esc` / `Escape` 视为同一个键。
@@ -176,50 +101,17 @@ pub fn combo_from_keystroke(keystroke: &gpui_kit::Keystroke) -> Option<String> {
     if keystroke.modifiers.platform {
         parts.push("Meta".to_string());
     }
-    parts.push(if key == " " { "Space".into() } else { key.to_string() });
+    parts.push(if key == " " {
+        "Space".into()
+    } else {
+        key.to_string()
+    });
     Some(parts.join("+"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_hex_accepts_common_separators() {
-        assert_eq!(parse_hex("AA 55").unwrap(), vec![0xAA, 0x55]);
-        assert_eq!(parse_hex("0x01,0x02").unwrap(), vec![1, 2]);
-        assert_eq!(parse_hex("0a-0b\t0c").unwrap(), vec![10, 11, 12]);
-        assert!(parse_hex("").unwrap().is_empty());
-    }
-
-    #[test]
-    fn parse_hex_rejects_bad_input() {
-        assert!(parse_hex("GG").is_err());
-        assert!(parse_hex("0x").is_err());
-        // 单个 nibble 后面还跟着数字：每字节必须两位
-        assert!(parse_hex("123").is_err());
-    }
-
-    #[test]
-    fn to_hex_is_uppercase_and_spaced() {
-        assert_eq!(to_hex(&[0xaa, 0x0d, 0x0a]), "AA 0D 0A");
-        assert_eq!(to_hex(&[]), "");
-    }
-
-    #[test]
-    fn eol_text_maps_config_values() {
-        assert_eq!(eol_text("\\r\\n"), "\r\n");
-        assert_eq!(eol_text("\\n"), "\n");
-        assert_eq!(eol_text("\\r"), "\r");
-        assert_eq!(eol_text(""), "");
-    }
-
-    #[test]
-    fn item_key_distinguishes_hex_and_eol() {
-        assert_eq!(item_key(true, "AA", ""), "H:AA|");
-        assert_eq!(item_key(false, "OK", "\\r\\n"), "T:OK|\\r\\n");
-        assert_ne!(item_key(false, "OK", ""), item_key(false, "OK", "\\n"));
-    }
 
     #[test]
     fn combo_matches_modifiers_and_key() {

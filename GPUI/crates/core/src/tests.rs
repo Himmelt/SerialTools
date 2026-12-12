@@ -13,7 +13,8 @@ use std::time::Duration;
 use crate::codec::decode_bytes;
 use crate::event::{ConnInfo, CoreEvent, Notifier, RxBatch};
 use crate::frame::{
-    feed_frame, force_flush, frame_config_signature, parse_hex_pattern, FramerState, MAX_FRAME_BYTES,
+    feed_frame, force_flush, frame_config_signature, parse_hex_pattern, FramerState,
+    MAX_FRAME_BYTES,
 };
 use crate::lines::{to_hex, RxPipeline};
 use crate::logfile;
@@ -21,7 +22,7 @@ use crate::net::local_bind_addr;
 use crate::state::{LockExt, SessionState, SharedSession};
 use crate::types::{
     AppConfig, DelimiterFrameRule, FrameConfig, FrameInclude, GapFrameRule, LineDir, NetMode,
-    NetParams, RecvOptions, SerialParams, Settings, Session, SessionSnapshot,
+    NetParams, RecvOptions, SerialParams, Session, SessionSnapshot, Settings,
 };
 use crate::Registry;
 
@@ -162,7 +163,10 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn parse_hex_pattern_accepts_many_spellings_and_rejects_odd_length() {
-    assert_eq!(parse_hex_pattern("AA 55 0D 0A"), vec![0xAA, 0x55, 0x0D, 0x0A]);
+    assert_eq!(
+        parse_hex_pattern("AA 55 0D 0A"),
+        vec![0xAA, 0x55, 0x0D, 0x0A]
+    );
     assert_eq!(parse_hex_pattern("aa550d0a"), vec![0xAA, 0x55, 0x0D, 0x0A]);
     assert_eq!(parse_hex_pattern("0xAA, 0x55"), vec![0xAA, 0x55]);
     assert!(parse_hex_pattern("").is_empty());
@@ -391,14 +395,23 @@ fn tcp_server_accepts_multiple_clients() {
     let port = local_port(&info);
 
     let c1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    assert!(matches!(recv_event(&rx, "第一个客户端接入"), CoreEvent::Opened { .. }));
+    assert!(matches!(
+        recv_event(&rx, "第一个客户端接入"),
+        CoreEvent::Opened { .. }
+    ));
 
     // 第二个客户端：监听线程必须仍然活着（回归 H1）
     let c2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    assert!(matches!(recv_event(&rx, "第二个客户端接入"), CoreEvent::Opened { .. }));
+    assert!(matches!(
+        recv_event(&rx, "第二个客户端接入"),
+        CoreEvent::Opened { .. }
+    ));
 
     let mut c3 = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    assert!(matches!(recv_event(&rx, "第三个客户端接入"), CoreEvent::Opened { .. }));
+    assert!(matches!(
+        recv_event(&rx, "第三个客户端接入"),
+        CoreEvent::Opened { .. }
+    ));
 
     // 数据应从最新客户端到达
     c3.write_all(b"hi").unwrap();
@@ -426,7 +439,10 @@ fn tcp_server_returns_to_waiting_after_client_leaves() {
     let port = local_port(&info);
 
     let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    assert!(matches!(recv_event(&rx, "客户端接入"), CoreEvent::Opened { .. }));
+    assert!(matches!(
+        recv_event(&rx, "客户端接入"),
+        CoreEvent::Opened { .. }
+    ));
 
     drop(client);
     match recv_event(&rx, "退回监听中") {
@@ -436,7 +452,10 @@ fn tcp_server_returns_to_waiting_after_client_leaves() {
 
     // 回到监听中后仍可再次接入
     let _again = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    assert!(matches!(recv_event(&rx, "再次接入"), CoreEvent::Opened { .. }));
+    assert!(matches!(
+        recv_event(&rx, "再次接入"),
+        CoreEvent::Opened { .. }
+    ));
 
     reg.close("s1");
 }
@@ -449,7 +468,11 @@ fn tcp_client_roundtrip() {
     let reg = Registry::new();
     let (notifier, rx) = test_notifier();
     let info = reg
-        .open_net("s1", &net_cfg(NetMode::TcpClient, "127.0.0.1", port), notifier)
+        .open_net(
+            "s1",
+            &net_cfg(NetMode::TcpClient, "127.0.0.1", port),
+            notifier,
+        )
         .unwrap();
     assert!(!info.waiting);
     assert_eq!(info.kind, "tcp-client");
@@ -479,15 +502,22 @@ fn tcp_client_passive_close_clears_session_info() {
 
     let reg = Registry::new();
     let (notifier, rx) = test_notifier();
-    reg.open_net("s1", &net_cfg(NetMode::TcpClient, "127.0.0.1", port), notifier)
-        .unwrap();
+    reg.open_net(
+        "s1",
+        &net_cfg(NetMode::TcpClient, "127.0.0.1", port),
+        notifier,
+    )
+    .unwrap();
     let (server_side, _) = listener.accept().unwrap();
 
     assert!(reg.status("s1").is_some(), "连接建立后 info 应置位");
     assert_eq!(reg.open_count(), 1);
 
     drop(server_side); // 对端主动关闭
-    assert!(matches!(recv_event(&rx, "被动断开"), CoreEvent::Closed { .. }));
+    assert!(matches!(
+        recv_event(&rx, "被动断开"),
+        CoreEvent::Closed { .. }
+    ));
 
     assert!(
         reg.status("s1").is_none(),
@@ -505,7 +535,11 @@ fn udp_loopback_and_reply_to_source() {
     let reg = Registry::new();
     let (notifier, rx) = test_notifier();
     let info = reg
-        .open_net("s1", &net_cfg(NetMode::Udp, "127.0.0.1", peer_port), notifier)
+        .open_net(
+            "s1",
+            &net_cfg(NetMode::Udp, "127.0.0.1", peer_port),
+            notifier,
+        )
         .unwrap();
     // 端口填 0 时必须回显真实端口（回归 M7）
     assert_ne!(local_port(&info), 0);
@@ -559,7 +593,10 @@ fn tcp_client_binds_requested_local_port() {
     let info = reg.open_net("s1", &cfg, notifier).unwrap();
 
     assert!(
-        info.local.as_deref().unwrap_or("").ends_with(&format!(":{want}")),
+        info.local
+            .as_deref()
+            .unwrap_or("")
+            .ends_with(&format!(":{want}")),
         "本地端口应为 {want}，实际 {:?}",
         info.local
     );
@@ -685,7 +722,9 @@ impl Write for StoreProbe {
 #[test]
 fn flush_failure_is_not_a_send_failure() {
     let session: SharedSession = Arc::new(Mutex::new(SessionState::default()));
-    let store = Arc::new(Mutex::new(FlushBroken { written: Vec::new() }));
+    let store = Arc::new(Mutex::new(FlushBroken {
+        written: Vec::new(),
+    }));
     {
         let mut s = session.lock_ok();
         s.writer = Some(Arc::new(Mutex::new(
@@ -699,7 +738,10 @@ fn flush_failure_is_not_a_send_failure() {
         });
     }
 
-    assert_eq!(crate::io::send_core(&session, b"AT\r\n".to_vec()).unwrap(), 4);
+    assert_eq!(
+        crate::io::send_core(&session, b"AT\r\n".to_vec()).unwrap(),
+        4
+    );
     assert_eq!(store.lock_ok().written.as_slice(), b"AT\r\n".as_slice());
 }
 
@@ -710,8 +752,12 @@ fn paused_session_reports_bytes_but_no_lines() {
 
     let reg = Registry::new();
     let (notifier, rx) = test_notifier();
-    reg.open_net("s1", &net_cfg(NetMode::TcpClient, "127.0.0.1", port), notifier)
-        .unwrap();
+    reg.open_net(
+        "s1",
+        &net_cfg(NetMode::TcpClient, "127.0.0.1", port),
+        notifier,
+    )
+    .unwrap();
     let (mut server_side, _) = listener.accept().unwrap();
 
     reg.set_paused("s1", true);
@@ -742,8 +788,12 @@ fn close_flushes_unframed_residue() {
 
     let reg = Registry::new();
     let (notifier, rx) = test_notifier();
-    reg.open_net("s1", &net_cfg(NetMode::TcpClient, "127.0.0.1", port), notifier)
-        .unwrap();
+    reg.open_net(
+        "s1",
+        &net_cfg(NetMode::TcpClient, "127.0.0.1", port),
+        notifier,
+    )
+    .unwrap();
     let (mut server_side, _) = listener.accept().unwrap();
 
     reg.set_recv_options("s1", recv_with(gap_only(5000)));
@@ -767,7 +817,10 @@ fn close_flushes_unframed_residue() {
 fn encode_never_emits_numeric_character_references() {
     // 回归 H4：无法映射的字符不能变成 "&#NNNN;"
     assert_eq!(Registry::encode_text("中A", "ascii").unwrap(), b"?A");
-    assert_eq!(Registry::encode_text("中", "gbk").unwrap(), vec![0xD6, 0xD0]);
+    assert_eq!(
+        Registry::encode_text("中", "gbk").unwrap(),
+        vec![0xD6, 0xD0]
+    );
     assert_eq!(Registry::encode_text("😀", "gbk").unwrap(), vec![b'?']);
     assert_eq!(
         Registry::encode_text("中😀", "gbk").unwrap(),
@@ -781,13 +834,28 @@ fn encode_never_emits_numeric_character_references() {
 
 #[test]
 fn encode_is_case_insensitive_and_covers_common_encodings() {
-    assert_eq!(Registry::encode_text("中", "UTF-8").unwrap(), "中".as_bytes());
-    assert_eq!(Registry::encode_text("中", "GBK").unwrap(), vec![0xD6, 0xD0]);
+    assert_eq!(
+        Registry::encode_text("中", "UTF-8").unwrap(),
+        "中".as_bytes()
+    );
+    assert_eq!(
+        Registry::encode_text("中", "GBK").unwrap(),
+        vec![0xD6, 0xD0]
+    );
     // GB18030 是 GBK 的超集
-    assert_eq!(Registry::encode_text("中", "GB18030").unwrap(), vec![0xD6, 0xD0]);
+    assert_eq!(
+        Registry::encode_text("中", "GB18030").unwrap(),
+        vec![0xD6, 0xD0]
+    );
     // encoding_rs 的 UTF-16LE 是只解码编码，这里必须真的按 16-bit 码元发出
-    assert_eq!(Registry::encode_text("A", "UTF-16LE").unwrap(), vec![b'A', 0x00]);
-    assert_eq!(Registry::encode_text("A", "UTF-16BE").unwrap(), vec![0x00, b'A']);
+    assert_eq!(
+        Registry::encode_text("A", "UTF-16LE").unwrap(),
+        vec![b'A', 0x00]
+    );
+    assert_eq!(
+        Registry::encode_text("A", "UTF-16BE").unwrap(),
+        vec![0x00, b'A']
+    );
     assert!(Registry::encode_text("x", "no-such-encoding").is_err());
 }
 
@@ -841,7 +909,10 @@ fn config_round_trip_through_atomic_write() {
     cfg.settings.log_max_lines = 1234;
     let json = serde_json::to_string_pretty(&cfg).unwrap();
     crate::config::write_atomic(&path, &json).unwrap();
-    assert!(!path.with_extension("json.tmp").exists(), "临时文件应已改名");
+    assert!(
+        !path.with_extension("json.tmp").exists(),
+        "临时文件应已改名"
+    );
 
     let back = crate::config::parse_config(&std::fs::read_to_string(&path).unwrap());
     assert_eq!(back.settings.log_dir, cfg.settings.log_dir);
@@ -894,7 +965,10 @@ fn safe_stamp_replaces_illegal_filename_chars() {
         logfile::safe_stamp("2026-12-12 13:35:07.123"),
         "2026-12-12-13-35-07.123"
     );
-    assert_eq!(logfile::safe_stamp("a/b\\c:d*e?f\"g<h>i|j"), "a-b-c-d-e-f-g-h-i-j");
+    assert_eq!(
+        logfile::safe_stamp("a/b\\c:d*e?f\"g<h>i|j"),
+        "a-b-c-d-e-f-g-h-i-j"
+    );
 }
 
 #[test]
@@ -985,6 +1059,9 @@ fn app_data_dir_is_serialtools_under_appdata() {
 fn default_log_path_contains_stamp() {
     let reg = Registry::new();
     let p = reg.default_log_path("2026-12-12 13:35:07");
-    assert!(p.ends_with("serial-log-2026-12-12-13-35-07.txt"), "实际 {p}");
+    assert!(
+        p.ends_with("serial-log-2026-12-12-13-35-07.txt"),
+        "实际 {p}"
+    );
     assert!(reg.default_log_path("").ends_with("serial-log.txt"));
 }

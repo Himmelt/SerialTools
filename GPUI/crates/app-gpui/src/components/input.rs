@@ -7,19 +7,7 @@
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::*;
 
-use crate::theme::{DesignTheme as _, font, mono_family};
-
-/// 新建单行输入框的状态。
-///
-/// 状态是 `Entity<InputState>`，视图持有它并在每帧传给 [`text_input`]。
-pub fn new_input_state(
-    window: &mut Window,
-    cx: &mut App,
-    placeholder: impl Into<SharedString>,
-) -> Entity<InputState> {
-    let placeholder = placeholder.into();
-    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
-}
+use crate::theme::{font, mono_family, DesignTheme as _};
 
 /// 新建多行文本框的状态（发送框）。
 pub fn new_textarea_state(

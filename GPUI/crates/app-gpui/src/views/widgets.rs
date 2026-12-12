@@ -5,7 +5,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -159,33 +158,6 @@ pub fn text_button(
         .child(label.to_string())
 }
 
-/// 图标按钮（`.ibtn`）：`on` 时强调色底。
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    on: bool,
-    cx: &App,
-    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let theme = cx.design();
-    div()
-        .id(id)
-        .w(px(26.))
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.metrics.radius_sm)
-        .cursor(CursorStyle::PointingHand)
-        .when(on, |this| this.bg(theme.accent).text_color(theme.on_accent))
-        .when(!on, |this| {
-            this.text_color(theme.colors.dim)
-                .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
-        })
-        .on_click(handler)
-        .child(Icon::new(icon).small())
-}
-
 /// 数值行：标签 + `−` / 数值 / `+`（对应 Tauri2 的 `Stepper`）。
 pub fn number_row<F>(
     id: &'static str,
@@ -217,22 +189,25 @@ where
         }
     };
 
-    let step_button = |id: ElementId, label: &'static str, handler: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-        div()
-            .id(id)
-            .w(px(22.))
-            .h(px(22.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(3.))
-            .text_size(px(13.))
-            .text_color(theme.colors.dim)
-            .cursor(CursorStyle::PointingHand)
-            .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
-            .on_click(move |ev, w, cx| handler(ev, w, cx))
-            .child(label)
-    };
+    let step_button =
+        |id: ElementId,
+         label: &'static str,
+         handler: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+            div()
+                .id(id)
+                .w(px(22.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .text_size(px(13.))
+                .text_color(theme.colors.dim)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
+                .on_click(move |ev, w, cx| handler(ev, w, cx))
+                .child(label)
+        };
 
     let text = if (value.fract()).abs() < f32::EPSILON {
         format!("{value:.0}{unit}")
@@ -365,12 +340,6 @@ pub fn swatch(
             this.border_1().border_color(theme.colors.hairline)
         })
         .on_click(handler)
-}
-
-/// 分隔线。
-pub fn hairline(cx: &App) -> Div {
-    let theme = cx.design();
-    div().h(px(1.)).w_full().bg(theme.colors.hairline)
 }
 
 /// 纵向分隔线。

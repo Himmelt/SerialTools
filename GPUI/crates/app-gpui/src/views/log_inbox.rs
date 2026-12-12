@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::base::async_util::{Receiver, Sender, unbounded};
+use gpui_kit::base::async_util::{unbounded, Receiver, Sender};
 use serialtools_core::types::LogLine;
 
 /// 线程安全的日志收件箱。
@@ -78,7 +78,8 @@ impl LogInbox {
         (lines, bytes)
     }
 
-    /// 收件箱里尚未取走的行数（诊断用）。
+    /// 收件箱里尚未取走的行数（单测用）。
+    #[cfg(test)]
     pub fn pending_lines(&self) -> usize {
         lock(&self.lines).len()
     }

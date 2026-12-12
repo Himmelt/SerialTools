@@ -5,11 +5,12 @@
 //! - 圆角取 `--radius-ctl`，`pill_buttons` 打开时为胶囊；
 //! - 无描边（CSS `border: 0`），底色与文字色全部来自主题。
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
+};
 use gpui_kit::*;
 
-use crate::theme::{AppTheme, DesignTheme as _, font};
+use crate::theme::{font, AppTheme, DesignTheme as _};
 
 /// 按钮语义。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -21,12 +22,6 @@ pub enum ButtonKind {
     Primary,
     /// `.btn.ghost`：透明底，悬停才出色
     Ghost,
-    /// `.btn.danger`：危险色底
-    Danger,
-    /// 警告色底
-    Warning,
-    /// 成功色底
-    Success,
 }
 
 /// 统一样式的按钮。
@@ -72,18 +67,6 @@ impl StButton {
         self.kind(ButtonKind::Ghost)
     }
 
-    pub fn danger(self) -> Self {
-        self.kind(ButtonKind::Danger)
-    }
-
-    pub fn warning(self) -> Self {
-        self.kind(ButtonKind::Warning)
-    }
-
-    pub fn success(self) -> Self {
-        self.kind(ButtonKind::Success)
-    }
-
     /// 小号按钮（`.btn.sm`）。
     pub fn small(mut self) -> Self {
         self.small = true;
@@ -99,33 +82,6 @@ impl StButton {
     /// 文字标签。不设标签且设了图标时按图标按钮渲染（正方形）。
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
-        self
-    }
-
-    /// 前置图标。
-    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.inner = self.inner.icon(icon);
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.inner = self.inner.disabled(disabled);
-        self
-    }
-
-    /// 选中态（工具栏开关类按钮）。
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.inner = self.inner.selected(selected);
-        self
-    }
-
-    pub fn loading(mut self, loading: bool) -> Self {
-        self.inner = self.inner.loading(loading);
-        self
-    }
-
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.tooltip(tooltip);
         self
     }
 
@@ -173,19 +129,13 @@ impl RenderOnce for StButton {
         button = match self.kind {
             ButtonKind::Default => button,
             ButtonKind::Primary => button.primary(),
-            ButtonKind::Danger => button.danger(),
-            ButtonKind::Warning => button.warning(),
-            ButtonKind::Success => button.success(),
             ButtonKind::Ghost => button.custom(ghost_variant(theme, cx)),
         };
 
         if let Some(label) = self.label {
-            button = button.accessibility_label(label.clone()).child(
-                div()
-                    .text_size(text_size)
-                    .whitespace_nowrap()
-                    .child(label),
-            );
+            button = button
+                .accessibility_label(label.clone())
+                .child(div().text_size(text_size).whitespace_nowrap().child(label));
         }
 
         button

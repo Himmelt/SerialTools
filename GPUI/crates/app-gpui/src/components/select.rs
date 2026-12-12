@@ -11,7 +11,7 @@ use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::IndexPath;
 use gpui_kit::*;
 
-use crate::theme::{DesignTheme as _, font};
+use crate::theme::{font, DesignTheme as _};
 
 /// 下拉选项。
 #[derive(Clone, Debug, PartialEq, Eq)]

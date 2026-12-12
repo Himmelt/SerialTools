@@ -18,11 +18,7 @@ use crate::views::inputs::Inputs;
 use crate::views::widgets::{self, chip, field_row, hint, input_field, number_row};
 
 /// 渲染左栏三张卡片。
-pub fn render_left_column(
-    model: &Entity<AppModel>,
-    inputs: &Rc<Inputs>,
-    cx: &App,
-) -> AnyElement {
+pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let app = model.read(cx);
     let Some(session) = app.active() else {
         return crate::layout::placeholder("连接参数", cx);
@@ -67,7 +63,7 @@ fn conn_card(
     let Some(session) = app.active() else {
         return div().into_any_element();
     };
-    let serial = session.params.serial.clone();
+    let _serial = session.params.serial.clone();
     let net = session.params.net.clone();
     let is_udp = tab == Tab::Net && net.mode == NetMode::Udp;
     let connected = status != ConnStatus::Idle;
@@ -90,7 +86,11 @@ fn conn_card(
         if tab == Tab::Serial { "serial" } else { "net" },
         cx,
         move |value, _, cx| {
-            let tab = if value == "net" { Tab::Net } else { Tab::Serial };
+            let tab = if value == "net" {
+                Tab::Net
+            } else {
+                Tab::Serial
+            };
             m_tab.update(cx, |m, cx| m.set_tab(tab, cx));
         },
     );
@@ -122,44 +122,36 @@ fn conn_card(
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(field_row("数据位", cx, select(&inputs.data_bits, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(field_row("校验", cx, select(&inputs.parity, cx))),
-                    ),
+                    .child(div().flex_1().min_w(px(0.)).child(field_row(
+                        "数据位",
+                        cx,
+                        select(&inputs.data_bits, cx),
+                    )))
+                    .child(div().flex_1().min_w(px(0.)).child(field_row(
+                        "校验",
+                        cx,
+                        select(&inputs.parity, cx),
+                    ))),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(field_row("停止位", cx, select(&inputs.stop_bits, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(field_row("流控", cx, select(&inputs.flow, cx))),
-                    ),
+                    .child(div().flex_1().min_w(px(0.)).child(field_row(
+                        "停止位",
+                        cx,
+                        select(&inputs.stop_bits, cx),
+                    )))
+                    .child(div().flex_1().min_w(px(0.)).child(field_row(
+                        "流控",
+                        cx,
+                        select(&inputs.flow, cx),
+                    ))),
             );
     } else {
-        let m_mode = model.clone();
+        let _m_mode = model.clone();
         body = body
-            .child(field_row(
-                "模式",
-                cx,
-                select(&inputs.net_mode, cx),
-            ))
+            .child(field_row("模式", cx, select(&inputs.net_mode, cx)))
             .child(field_row(
                 if net.mode == NetMode::TcpServer {
                     "监听地址"
@@ -178,7 +170,12 @@ fn conn_card(
                     cx,
                     crate::components::text_input(&inputs.local_host, cx),
                 ))
-                .child(input_field("本地端口", &inputs.local_port, Some("0 = 自动"), cx));
+                .child(input_field(
+                    "本地端口",
+                    &inputs.local_port,
+                    Some("0 = 自动"),
+                    cx,
+                ));
         }
         if is_udp {
             let m_reply = model.clone();
@@ -308,34 +305,26 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
             div()
                 .flex()
                 .gap(px(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .child(switch_row(
-                            "recv-hex",
-                            "HEX 显示",
-                            recv.hex,
-                            cx,
-                            move |v, _, cx| {
-                                m_hex.update(cx, |m, cx| m.patch_recv(cx, |r| r.hex = v));
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .child(switch_row(
-                            "recv-gap-enabled",
-                            "间隔断帧",
-                            gap.enabled,
-                            cx,
-                            move |v, _, cx| {
-                                m_gap.update(cx, |m, cx| {
-                                    m.patch_recv(cx, |r| r.frame_rules.gap.enabled = v)
-                                });
-                            },
-                        )),
-                ),
+                .child(div().flex_1().child(switch_row(
+                    "recv-hex",
+                    "HEX 显示",
+                    recv.hex,
+                    cx,
+                    move |v, _, cx| {
+                        m_hex.update(cx, |m, cx| m.patch_recv(cx, |r| r.hex = v));
+                    },
+                )))
+                .child(div().flex_1().child(switch_row(
+                    "recv-gap-enabled",
+                    "间隔断帧",
+                    gap.enabled,
+                    cx,
+                    move |v, _, cx| {
+                        m_gap.update(cx, |m, cx| {
+                            m.patch_recv(cx, |r| r.frame_rules.gap.enabled = v)
+                        });
+                    },
+                ))),
         )
         .child(field_row("编码", cx, select(&inputs.encoding, cx)))
         .child(input_field("断帧间隔", &inputs.gap_ms, Some("ms"), cx))
@@ -464,7 +453,6 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         ))
         .into_any_element()
 }
-
 
 /// 端口数字校验：只接受 1..=65535。
 pub fn parse_port(text: &str, allow_zero: bool) -> Option<u16> {

@@ -1,4 +1,4 @@
-﻿//! 侧栏：会话列表 + 新建会话 + 设置入口。
+//! 侧栏：会话列表 + 新建会话 + 设置入口。
 //!
 //! 行为参照 `Tauri2/ui-react/src/components/Sidebar.tsx`：
 //! - 单击切换当前会话；行尾「改」按钮进入重命名（回车或失焦提交，Esc 取消）；
@@ -18,7 +18,6 @@ use crate::model::{AppModel, Page};
 use crate::theme::font;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
-use crate::views::widgets;
 
 fn tab_icon(tab: Tab) -> IconName {
     match tab {
@@ -202,7 +201,11 @@ fn session_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(if active { theme.accent } else { theme.colors.dim })
+                .text_color(if active {
+                    theme.accent
+                } else {
+                    theme.colors.dim
+                })
                 .child(Icon::new(tab_icon(tab)).xsmall()),
         )
         .child(

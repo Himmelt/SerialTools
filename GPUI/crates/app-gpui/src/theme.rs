@@ -10,10 +10,12 @@
 //! 业务视图只读 [`AppTheme`]（通过 [`DesignTheme::design`]），不直接碰底层主题字段；
 //! 样式统一由 `crate::components` 里的封装组件按当前主题与密度生成。
 
-use gpui_kit::component::{ActiveTheme as _, Theme as KitTheme, ThemeColor, ThemeMode as KitThemeMode};
+use gpui_kit::component::{
+    ActiveTheme as _, Theme as KitTheme, ThemeColor, ThemeMode as KitThemeMode,
+};
 use gpui_kit::*;
 
-use serialtools_core::types::{Density, LineDir, Settings, StyleId, StyleValues, ThemeMode};
+use serialtools_core::types::{Density, Settings, StyleId, StyleValues, ThemeMode};
 
 // ── 设计令牌：字体 ──────────────────────────────────────────────────────
 
@@ -24,22 +26,10 @@ use serialtools_core::types::{Density, LineDir, Settings, StyleId, StyleValues, 
 /// 才会换字体，手写族名反而更危险。这里只把 CSS 的字体栈记录下来，供确实需要
 /// 指定字体的地方使用。
 pub mod font {
-    /// 界面字体（CSS `--font` 的首选族）。
-    pub const SANS: &str = "Segoe UI";
-    /// 界面字体的中文回退。
-    pub const SANS_CJK: &str = "Microsoft YaHei";
-    /// 等宽字体（CSS `--mono` 的首选族）。
-    pub const MONO: &str = "Cascadia Mono";
-    /// 等宽字体的回退。
-    pub const MONO_FALLBACK: &str = "Consolas";
     /// 基准字号（CSS `--font: 13px/1.6`）。
     pub const SIZE: f32 = 13.0;
-    /// 基准行高倍数。
-    pub const LINE_HEIGHT: f32 = 1.6;
     /// 卡片标题字号（`.card-h h4` / `.cap`：11px）。
     pub const CAPTION_SIZE: f32 = 11.0;
-    /// 次要说明文字字号（`.hint` / `.unit`：12px）。
-    pub const HINT_SIZE: f32 = 12.0;
     /// 小号控件字号（`.btn.sm`：12px）。
     pub const SMALL_SIZE: f32 = 12.0;
 }
@@ -52,11 +42,6 @@ pub mod font {
 /// 而不是 [`font::MONO`] 里记录的 CSS 首选族名。
 pub fn mono_family(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
-}
-
-/// 框架解析出的界面字体族。
-pub fn sans_family(cx: &App) -> SharedString {
-    cx.theme().font_family.clone()
 }
 
 /// `#rrggbb` 数值转颜色。
@@ -75,8 +60,7 @@ fn hex_alpha(value: u32, alpha: f32) -> Hsla {
 /// 解析失败返回 `None`，调用方回退到默认值——配置里写坏一个颜色不该让界面崩掉。
 pub fn parse_hex(text: &str) -> Option<Hsla> {
     let digits = text.trim().trim_start_matches('#');
-    if (digits.len() != 6 && digits.len() != 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if (digits.len() != 6 && digits.len() != 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let channel = |ix: usize| u8::from_str_radix(&digits[ix..ix + 2], 16).ok();
@@ -411,41 +395,6 @@ impl AppTheme {
         }
     }
 
-    /// 方向标签的（前景, 背景）：优先用配置里的标签色。
-    pub fn tag_colors(&self, dir: LineDir) -> (Hsla, Hsla) {
-        match dir {
-            LineDir::Tx => (self.tag_tx_fg, self.tag_tx_bg),
-            LineDir::Rx => (self.tag_rx_fg, self.tag_rx_bg),
-            LineDir::Sys => (self.tag_sys_fg, self.tag_sys_bg),
-        }
-    }
-
-    /// 方向标签的主题色版本：实底（`tag_solid`）用控件底 + 正文色，否则透明底 + 次要色。
-    pub fn themed_tag_colors(&self, dir: LineDir) -> (Hsla, Hsla) {
-        let fg = match dir {
-            LineDir::Tx => self.accent,
-            LineDir::Rx => self.colors.rx,
-            LineDir::Sys => self.colors.sys,
-        };
-        if self.metrics.tag_solid {
-            (self.colors.text, self.colors.ctl)
-        } else {
-            (fg, Hsla::transparent_black())
-        }
-    }
-
-    /// 日志整行底色：`log_tint` 关闭时为透明。
-    pub fn log_line_bg(&self, dir: LineDir) -> Hsla {
-        if !self.metrics.log_tint {
-            return Hsla::transparent_black();
-        }
-        match dir {
-            LineDir::Rx => self.colors.tint_rx,
-            LineDir::Tx => self.tint_tx,
-            LineDir::Sys => Hsla::transparent_black(),
-        }
-    }
-
     /// 卡片阴影：对应 `--shadow-card`。
     ///
     /// GPUI 的 `blur_radius` 是高斯标准差，CSS 的 blur 是它的两倍，这里按一半取值。
@@ -463,12 +412,8 @@ impl AppTheme {
     /// 浮层阴影：对应 `--shadow-pop`（下拉、右键菜单、对话框、轻提示）。
     pub fn pop_shadows(&self) -> Vec<BoxShadow> {
         vec![
-            BoxShadow::new(
-                px(0.),
-                px(self.colors.shadow_pop_y),
-                self.colors.shadow_pop,
-            )
-            .blur_radius(px(self.colors.shadow_pop_y * 4.0 / 3.0 / 2.0)),
+            BoxShadow::new(px(0.), px(self.colors.shadow_pop_y), self.colors.shadow_pop)
+                .blur_radius(px(self.colors.shadow_pop_y * 4.0 / 3.0 / 2.0)),
         ]
     }
 }
@@ -479,19 +424,11 @@ impl Global for AppTheme {}
 pub trait DesignTheme {
     /// 当前主题。必须先调用过 [`apply_theme`]（或 [`ensure_theme`]）。
     fn design(&self) -> &AppTheme;
-
-    /// 主题尚未安装时返回 `None`。
-    fn try_design(&self) -> Option<&AppTheme>;
 }
 
 impl DesignTheme for App {
     fn design(&self) -> &AppTheme {
         self.global::<AppTheme>()
-    }
-
-    fn try_design(&self) -> Option<&AppTheme> {
-        self.has_global::<AppTheme>()
-            .then(|| self.global::<AppTheme>())
     }
 }
 
@@ -503,13 +440,6 @@ impl DesignTheme for App {
 pub fn apply_theme(cx: &mut App, settings: &Settings) {
     let theme = AppTheme::from_settings(settings);
     install(cx, theme);
-}
-
-/// 应用一套风格预设（v1 ~ v4），返回写入的外观值供调用方落盘。
-pub fn apply_style_preset(cx: &mut App, id: StyleId) -> StyleValues {
-    let values = preset_values(id);
-    install(cx, AppTheme::from_values(&values));
-    values
 }
 
 /// 取出某套风格预设的外观值。
@@ -528,23 +458,6 @@ pub fn apply_preset_to_settings(settings: &mut Settings, id: StyleId) {
     settings.accent = values.accent;
     settings.radius = values.radius;
     settings.density = values.density;
-}
-
-/// 主题尚未安装时装一份默认主题（默认 = 「石墨高对比」）。
-pub fn ensure_theme(cx: &mut App) {
-    if !cx.has_global::<AppTheme>() {
-        install(cx, AppTheme::from_settings(&Settings::default()));
-    }
-}
-
-/// 切换明暗（返回切换后的模式）。
-pub fn toggle_mode(cx: &mut App, settings: &mut Settings) -> ThemeMode {
-    settings.theme = match settings.theme {
-        ThemeMode::Light => ThemeMode::Dark,
-        ThemeMode::Dark => ThemeMode::Light,
-    };
-    apply_theme(cx, settings);
-    settings.theme
 }
 
 /// 写入业务全局，并把同一套令牌投影到 gpui-component 的 `Theme`。

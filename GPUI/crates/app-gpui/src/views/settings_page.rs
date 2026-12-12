@@ -12,9 +12,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use serialtools_core::types::{
-    shortcut_label, style_presets, ShortcutId, StyleId, ThemeMode,
-};
+use serialtools_core::types::{shortcut_label, style_presets, ShortcutId, StyleId, ThemeMode};
 
 use crate::components::{switch_row, text_input, Card, StButton};
 use crate::model::{AppModel, SettingsTab};
@@ -23,13 +21,19 @@ use crate::views::inputs::Inputs;
 use crate::views::widgets::{self, chip, hint, number_row, swatch};
 
 /// 主题色候选（与 Tauri2 的 `ACCENTS` 一致）。
-const ACCENTS: [&str; 6] = ["#2563eb", "#5b4be0", "#0f766e", "#e11d74", "#ea580c", "#334155"];
+const ACCENTS: [&str; 6] = [
+    "#2563eb", "#5b4be0", "#0f766e", "#e11d74", "#ea580c", "#334155",
+];
 /// 圆角快捷值。
 const RADII: [f32; 5] = [0., 6., 10., 14., 20.];
 /// 标签前景色候选。
-const TAG_FG: [&str; 6] = ["#0f766e", "#5b4be0", "#dc2626", "#d97706", "#16a34a", "#6b7385"];
+const TAG_FG: [&str; 6] = [
+    "#0f766e", "#5b4be0", "#dc2626", "#d97706", "#16a34a", "#6b7385",
+];
 /// 标签背景色候选。
-const TAG_BG: [&str; 6] = ["#e6f5f3", "#eef0ff", "#fde8e8", "#fdf3e1", "#e8f7ee", "#eef0f3"];
+const TAG_BG: [&str; 6] = [
+    "#e6f5f3", "#eef0ff", "#fde8e8", "#fdf3e1", "#e8f7ee", "#eef0f3",
+];
 
 /// 快捷键顺序（与 `default_shortcuts` 一致）。
 const SHORTCUTS: [ShortcutId; 9] = [
@@ -45,11 +49,7 @@ const SHORTCUTS: [ShortcutId; 9] = [
 ];
 
 /// 渲染设置页主体（不含侧栏）。
-pub fn render_settings_page(
-    model: &Entity<AppModel>,
-    inputs: &Rc<Inputs>,
-    cx: &App,
-) -> AnyElement {
+pub fn render_settings_page(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
     let tab = app.settings_tab;
@@ -191,7 +191,11 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
                 .rounded(theme.metrics.radius_ctl)
                 .bg(theme.colors.panel_2)
                 .border_1()
-                .border_color(if on { theme.accent } else { theme.colors.hairline })
+                .border_color(if on {
+                    theme.accent
+                } else {
+                    theme.colors.hairline
+                })
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.colors.hover))
                 .on_click(move |_, _, cx| {
@@ -371,10 +375,19 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
             },
         ));
     }
-    content = content.child(section("间距与密度", vec![density_box.into_any_element()], cx));
+    content = content.child(section(
+        "间距与密度",
+        vec![density_box.into_any_element()],
+        cx,
+    ));
 
     // 细节开关
-    let mut details = div().id("cfg-details").flex().flex_row().flex_wrap().gap(px(8.));
+    let mut details = div()
+        .id("cfg-details")
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(8.));
     let toggles = [
         ("卡片描边", density.card_border, "border"),
         ("卡片阴影", density.card_shadow, "shadow"),
@@ -408,19 +421,15 @@ fn appearance(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEle
     content = content.child(section("细节", vec![details.into_any_element()], cx));
 
     content = content.child(
-        div()
-            .id("cfg-actions")
-            .flex()
-            .pt(px(8.))
-            .child(
-                StButton::new("cfg-reset-style")
-                    .ghost()
-                    .small()
-                    .label("恢复默认外观")
-                    .on_click(move |_, _, cx| {
-                        m_reset.update(cx, |m, cx| m.apply_style_preset(StyleId::V3, cx));
-                    }),
-            ),
+        div().id("cfg-actions").flex().pt(px(8.)).child(
+            StButton::new("cfg-reset-style")
+                .ghost()
+                .small()
+                .label("恢复默认外观")
+                .on_click(move |_, _, cx| {
+                    m_reset.update(cx, |m, cx| m.apply_style_preset(StyleId::V3, cx));
+                }),
+        ),
     );
 
     content.into_any_element()
@@ -432,87 +441,84 @@ fn storage(model: &Entity<AppModel>, cx: &App) -> AnyElement {
     let settings = app.settings().clone();
     let defaults = app.default_dirs.clone();
 
-    let dir_row = |label: &str,
-                   value: &str,
-                   default_path: &str,
-                   record: bool,
-                   cx: &App| -> AnyElement {
-        let m_pick = model.clone();
-        let m_reset = model.clone();
-        let shown = if value.trim().is_empty() {
-            default_path.to_string()
-        } else {
-            value.to_string()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(120.))
-                            .text_size(px(12.))
-                            .text_color(theme.colors.dim)
-                            .child(label.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(11.5))
-                            .text_color(if value.trim().is_empty() {
-                                theme.colors.dim_2
-                            } else {
-                                theme.colors.text
-                            })
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(shown),
-                    )
-                    .child(widgets::text_button(
-                        ElementId::Name(format!("cfg-pick-{record}").into()),
-                        "选择",
-                        cx,
-                        move |_, _, cx| {
-                            m_pick.update(cx, |m, cx| m.pick_dir(record, cx));
-                        },
-                    ))
-                    .when(!value.trim().is_empty(), |this| {
-                        this.child(widgets::text_button(
-                            ElementId::Name(format!("cfg-reset-dir-{record}").into()),
-                            "重置",
+    let dir_row =
+        |label: &str, value: &str, default_path: &str, record: bool, cx: &App| -> AnyElement {
+            let m_pick = model.clone();
+            let m_reset = model.clone();
+            let shown = if value.trim().is_empty() {
+                default_path.to_string()
+            } else {
+                value.to_string()
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(120.))
+                                .text_size(px(12.))
+                                .text_color(theme.colors.dim)
+                                .child(label.to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(11.5))
+                                .text_color(if value.trim().is_empty() {
+                                    theme.colors.dim_2
+                                } else {
+                                    theme.colors.text
+                                })
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .child(shown),
+                        )
+                        .child(widgets::text_button(
+                            ElementId::Name(format!("cfg-pick-{record}").into()),
+                            "选择",
                             cx,
                             move |_, _, cx| {
-                                m_reset.update(cx, |m, cx| {
-                                    m.update_settings(cx, |s| {
-                                        if record {
-                                            s.record_dir.clear();
-                                        } else {
-                                            s.log_dir.clear();
-                                        }
-                                    })
-                                });
+                                m_pick.update(cx, |m, cx| m.pick_dir(record, cx));
                             },
                         ))
-                    }),
-            )
-            .child(hint(
-                if value.trim().is_empty() {
-                    "默认目录（自动计算）"
-                } else {
-                    "自定义目录"
-                },
-                cx,
-            ))
-            .into_any_element()
-    };
+                        .when(!value.trim().is_empty(), |this| {
+                            this.child(widgets::text_button(
+                                ElementId::Name(format!("cfg-reset-dir-{record}").into()),
+                                "重置",
+                                cx,
+                                move |_, _, cx| {
+                                    m_reset.update(cx, |m, cx| {
+                                        m.update_settings(cx, |s| {
+                                            if record {
+                                                s.record_dir.clear();
+                                            } else {
+                                                s.log_dir.clear();
+                                            }
+                                        })
+                                    });
+                                },
+                            ))
+                        }),
+                )
+                .child(hint(
+                    if value.trim().is_empty() {
+                        "默认目录（自动计算）"
+                    } else {
+                        "自定义目录"
+                    },
+                    cx,
+                ))
+                .into_any_element()
+        };
 
     let m_manual = model.clone();
     let m_shortcut = model.clone();
@@ -619,53 +625,75 @@ fn log_style(model: &Entity<AppModel>, cx: &App) -> AnyElement {
     let m_font = model.clone();
     let m_invis = model.clone();
 
-    let mut content = div()
-        .id("cfg-log")
-        .flex()
-        .flex_col()
-        .child(section(
-            "显示",
-            vec![
-                number_row(
-                    "cfg-log-font",
-                    "日志字号",
-                    settings.log_font_size,
-                    10.,
-                    20.,
-                    0.5,
-                    "px",
-                    cx,
-                    move |v, _, cx| {
-                        m_font.update(cx, |m, cx| {
-                            m.update_settings(cx, |s| s.log_font_size = v)
-                        });
-                    },
-                )
-                .into_any_element(),
-                switch_row(
-                    "cfg-invis",
-                    "显示不可见字符",
-                    settings.invis,
-                    cx,
-                    move |v, _, cx| {
-                        m_invis.update(cx, |m, cx| {
-                            m.update_settings(cx, |s| s.invis = v)
-                        });
-                    },
-                )
-                .into_any_element(),
-            ],
-            cx,
-        ));
+    let mut content = div().id("cfg-log").flex().flex_col().child(section(
+        "显示",
+        vec![
+            number_row(
+                "cfg-log-font",
+                "日志字号",
+                settings.log_font_size,
+                10.,
+                20.,
+                0.5,
+                "px",
+                cx,
+                move |v, _, cx| {
+                    m_font.update(cx, |m, cx| m.update_settings(cx, |s| s.log_font_size = v));
+                },
+            )
+            .into_any_element(),
+            switch_row(
+                "cfg-invis",
+                "显示不可见字符",
+                settings.invis,
+                cx,
+                move |v, _, cx| {
+                    m_invis.update(cx, |m, cx| m.update_settings(cx, |s| s.invis = v));
+                },
+            )
+            .into_any_element(),
+        ],
+        cx,
+    ));
 
     // 标签配色：预览 + 前景 / 背景色板
     let mut rows = div().id("cfg-tags").flex().flex_col().gap(px(6.));
     for (label, fg, bg, fg_key, bg_key) in [
-        ("TX", settings.tag_tx_fg.clone(), settings.tag_tx_bg.clone(), "tx-fg", "tx-bg"),
-        ("RX", settings.tag_rx_fg.clone(), settings.tag_rx_bg.clone(), "rx-fg", "rx-bg"),
-        ("SYS", settings.tag_sys_fg.clone(), settings.tag_sys_bg.clone(), "sys-fg", "sys-bg"),
-        ("LF", settings.lf_fg.clone(), settings.lf_bg.clone(), "lf-fg", "lf-bg"),
-        ("CR", settings.cr_fg.clone(), settings.cr_bg.clone(), "cr-fg", "cr-bg"),
+        (
+            "TX",
+            settings.tag_tx_fg.clone(),
+            settings.tag_tx_bg.clone(),
+            "tx-fg",
+            "tx-bg",
+        ),
+        (
+            "RX",
+            settings.tag_rx_fg.clone(),
+            settings.tag_rx_bg.clone(),
+            "rx-fg",
+            "rx-bg",
+        ),
+        (
+            "SYS",
+            settings.tag_sys_fg.clone(),
+            settings.tag_sys_bg.clone(),
+            "sys-fg",
+            "sys-bg",
+        ),
+        (
+            "LF",
+            settings.lf_fg.clone(),
+            settings.lf_bg.clone(),
+            "lf-fg",
+            "lf-bg",
+        ),
+        (
+            "CR",
+            settings.cr_fg.clone(),
+            settings.cr_bg.clone(),
+            "cr-fg",
+            "cr-bg",
+        ),
     ] {
         rows = rows.child(tag_color_row(model, label, &fg, &bg, fg_key, bg_key, cx));
     }
@@ -673,8 +701,11 @@ fn log_style(model: &Entity<AppModel>, cx: &App) -> AnyElement {
         "标签配色",
         vec![
             rows.into_any_element(),
-            hint("修改后日志里的标签会即时变化；LF 与 CR 已拆分为独立配色。", cx)
-                .into_any_element(),
+            hint(
+                "修改后日志里的标签会即时变化；LF 与 CR 已拆分为独立配色。",
+                cx,
+            )
+            .into_any_element(),
         ],
         cx,
     ));
@@ -778,7 +809,12 @@ fn shortcuts(model: &Entity<AppModel>, cx: &App) -> AnyElement {
     let shortcuts = app.settings().shortcuts.clone();
     let capturing = app.capturing;
 
-    let mut grid = div().id("cfg-shortcuts").flex().flex_row().flex_wrap().gap(px(6.));
+    let mut grid = div()
+        .id("cfg-shortcuts")
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(6.));
     for id in SHORTCUTS {
         let combo = shortcuts.get(&id).cloned().unwrap_or_default();
         let on = capturing == Some(id);
@@ -824,7 +860,11 @@ fn shortcuts(model: &Entity<AppModel>, cx: &App) -> AnyElement {
                 .rounded(theme.metrics.radius_ctl)
                 .bg(theme.colors.panel_2)
                 .border_1()
-                .border_color(if on { theme.accent } else { theme.colors.hairline })
+                .border_color(if on {
+                    theme.accent
+                } else {
+                    theme.colors.hairline
+                })
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.colors.hover))
                 .on_click(move |_, _, cx| {
@@ -910,14 +950,12 @@ fn shortcuts(model: &Entity<AppModel>, cx: &App) -> AnyElement {
         ))
         .child(section(
             "鼠标操作（固定）",
-            vec![
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(mouse_hint("日志字号", "Ctrl + 滚轮", cx))
-                    .child(mouse_hint("重命名选项卡", "双击", cx))
-                    .into_any_element(),
-            ],
+            vec![div()
+                .flex()
+                .gap(px(6.))
+                .child(mouse_hint("日志字号", "Ctrl + 滚轮", cx))
+                .child(mouse_hint("重命名选项卡", "双击", cx))
+                .into_any_element()],
             cx,
         ))
         .child(
@@ -964,4 +1002,3 @@ fn mouse_hint(label: &str, keys: &str, cx: &App) -> AnyElement {
         )
         .into_any_element()
 }
-

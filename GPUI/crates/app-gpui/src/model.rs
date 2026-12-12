@@ -66,12 +66,7 @@ impl SettingsTab {
     }
 
     pub fn all() -> [SettingsTab; 4] {
-        [
-            Self::Appearance,
-            Self::Storage,
-            Self::Log,
-            Self::Shortcuts,
-        ]
+        [Self::Appearance, Self::Storage, Self::Log, Self::Shortcuts]
     }
 }
 
@@ -144,7 +139,11 @@ pub struct LogFileState {
 /// - 行与行之间用 `\r\n` 收尾，最后一行保持悬空等续写；
 /// - 同一 id 的续写行只追加新增的字符；
 /// - 找不到上一行（首次写入 / 清屏后重记）时先收掉悬空行，再全量写入。
-pub fn file_delta(lines: &[serialtools_core::types::LogLine], st: Option<&LogFileState>, tz_min: i32) -> (String, LogFileState) {
+pub fn file_delta(
+    lines: &[serialtools_core::types::LogLine],
+    st: Option<&LogFileState>,
+    tz_min: i32,
+) -> (String, LogFileState) {
     let prefix = |l: &serialtools_core::types::LogLine| {
         format!(
             "{}\t{}\t",
@@ -288,7 +287,6 @@ pub struct AppModel {
     active_id: String,
     page: Page,
     ports: Vec<PortItem>,
-    ports_error: Option<String>,
     toast: Option<SharedString>,
     toast_task: Option<Task<()>>,
     confirm: Option<ConfirmRequest>,
@@ -324,7 +322,11 @@ pub struct AppModel {
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn new_session_id() -> String {
-    format!("s{}-{}", util::now_ms(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "s{}-{}",
+        util::now_ms(),
+        SESSION_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn default_serial() -> SerialParams {
@@ -379,7 +381,7 @@ fn normalize_session(s: &mut Session) {
 
 impl AppModel {
     pub fn new(registry: Arc<Registry>, config: AppConfig, cx: &mut Context<Self>) -> Self {
-        let mut settings = config.settings;
+        let settings = config.settings;
         let legacy_commands = config.commands;
 
         // 会话：优先恢复配置里的选项卡，没有就建一个默认会话
@@ -435,7 +437,6 @@ impl AppModel {
             active_id,
             page: Page::Session,
             ports,
-            ports_error: None,
             toast: None,
             toast_task: None,
             confirm: None,
@@ -506,10 +507,6 @@ impl AppModel {
         &self.ports
     }
 
-    pub fn ports_error(&self) -> Option<&str> {
-        self.ports_error.as_deref()
-    }
-
     pub fn toast_text(&self) -> Option<&SharedString> {
         self.toast.as_ref()
     }
@@ -524,10 +521,6 @@ impl AppModel {
             .iter()
             .filter(|s| s.status != ConnStatus::Idle)
             .count()
-    }
-
-    pub fn panel(&self, id: &str) -> Option<&Entity<LogPanel>> {
-        self.panels.get(id)
     }
 
     /// 侧栏显示的会话名。
@@ -569,8 +562,7 @@ impl AppModel {
 
     /// 循环发送中的键列表（右栏据此显示「循环中」）。
     pub fn is_looping(&self, sid: &str, item: &SendItem) -> bool {
-        self.loops
-            .contains_key(&loop_key(sid, item))
+        self.loops.contains_key(&loop_key(sid, item))
     }
 
     /// 暂停期间 core 丢弃的行数。
@@ -673,7 +665,9 @@ impl AppModel {
         F: FnOnce(&mut Session),
     {
         let id = self.active_id.clone();
-        let Some(s) = self.session_mut(&id) else { return };
+        let Some(s) = self.session_mut(&id) else {
+            return;
+        };
         f(s);
         self.after_session_edit(&id, cx);
         cx.notify();
@@ -683,7 +677,9 @@ impl AppModel {
     where
         F: FnOnce(&mut Session),
     {
-        let Some(s) = self.session_mut(id) else { return };
+        let Some(s) = self.session_mut(id) else {
+            return;
+        };
         f(s);
         self.after_session_edit(id, cx);
         cx.notify();
@@ -725,7 +721,10 @@ impl AppModel {
         if let (Some(before), Some(after)) = (before, after) {
             if before != after {
                 // 断帧规则 / 编码变化：core 会先把残余字节按旧规则收成一帧
-                self.registry.set_recv_options(&id, after);
+                self.registry.set_recv_options(&id, after.clone());
+                // 界面同步：hex / 时间戳 / 自动换行都从这里生效
+                let panel = self.panel_for(&id, cx);
+                panel.update(cx, |panel, cx| panel.set_recv_options(&after, cx));
             }
         }
     }
@@ -784,7 +783,6 @@ impl AppModel {
     pub fn refresh_ports(&mut self, cx: &mut Context<Self>) {
         match Registry::list_ports() {
             Ok(list) => {
-                self.ports_error = None;
                 let first = list.first().map(|p| p.name.clone());
                 self.ports = list;
                 if let Some(first) = first {
@@ -796,8 +794,7 @@ impl AppModel {
                 }
             }
             Err(e) => {
-                self.ports_error = Some(e);
-                self.toast("枚举串口失败", cx);
+                self.toast(&format!("枚举串口失败：{e}"), cx);
             }
         }
         cx.notify();
@@ -807,7 +804,9 @@ impl AppModel {
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        let Some(s) = self.session(&id).cloned() else { return };
+        let Some(s) = self.session(&id).cloned() else {
+            return;
+        };
         if s.status != ConnStatus::Idle {
             return;
         }
@@ -875,7 +874,7 @@ impl AppModel {
         let inbox = panel.read(cx).inbox();
         let sink = self.sink.clone();
         let status = self.status_tx.clone();
-        let sid = sid.to_string();
+        let _sid = sid.to_string();
         Arc::new(move |ev: CoreEvent| match ev {
             CoreEvent::Rx(batch) => {
                 // 先算落盘增量（续写行要按已写字符数补差），再交给界面
@@ -929,7 +928,11 @@ impl AppModel {
     /// 取（必要时创建）某会话的日志面板。
     pub fn panel_for(&mut self, id: &str, cx: &mut Context<Self>) -> Entity<LogPanel> {
         if let Some(panel) = self.panels.get(id) {
-            return panel.clone();
+            let panel = panel.clone();
+            if let Some(recv) = self.session(id).map(|s| s.recv.clone()) {
+                panel.update(cx, |panel, cx| panel.set_recv_options(&recv, cx));
+            }
+            return panel;
         }
         let settings = self.settings.clone();
         let tz = self.tz_min;
@@ -939,12 +942,20 @@ impl AppModel {
             panel
         });
         panel.read(cx).set_session(Some(id.to_string()));
+        if let Some(recv) = self.session(id).map(|s| s.recv.clone()) {
+            panel.update(cx, |panel, cx| panel.set_recv_options(&recv, cx));
+        }
         self.panels.insert(id.to_string(), panel.clone());
         panel
     }
 
     /// 追加本地生成的行（TX / SYS），同时写入自动记录文件。
-    pub fn append_local(&mut self, sid: &str, lines: Vec<serialtools_core::types::LogLine>, cx: &mut Context<Self>) {
+    pub fn append_local(
+        &mut self,
+        sid: &str,
+        lines: Vec<serialtools_core::types::LogLine>,
+        cx: &mut Context<Self>,
+    ) {
         if lines.is_empty() {
             return;
         }
@@ -1009,29 +1020,22 @@ impl AppModel {
     fn spawn_pending_ticker(&mut self, sid: &str, cx: &mut Context<Self>) {
         let sid = sid.to_string();
         let key = sid.clone();
-        let task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(PENDING_TICK).await;
-                let keep = this
-                    .update(cx, |model, cx| {
-                        let paused = model
-                            .session(&sid)
-                            .map(|s| s.recv.paused)
-                            .unwrap_or(false);
-                        if paused {
-                            let pending = model.registry.pending_count(&sid);
-                            if let Some(panel) = model.panels.get(&sid).cloned() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.set_paused(true, pending, cx)
-                                });
-                            }
+        let task = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(PENDING_TICK).await;
+            let keep = this
+                .update(cx, |model, cx| {
+                    let paused = model.session(&sid).map(|s| s.recv.paused).unwrap_or(false);
+                    if paused {
+                        let pending = model.registry.pending_count(&sid);
+                        if let Some(panel) = model.panels.get(&sid).cloned() {
+                            panel.update(cx, |panel, cx| panel.set_paused(true, pending, cx));
                         }
-                        paused
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
+                    }
+                    paused
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
             }
         });
         self.pending_tasks.insert(key, task);
@@ -1041,7 +1045,9 @@ impl AppModel {
 
     pub fn send_draft(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        let Some(s) = self.session(&id).cloned() else { return };
+        let Some(s) = self.session(&id).cloned() else {
+            return;
+        };
         if s.draft.trim().is_empty() {
             self.toast("发送内容为空", cx);
             return;
@@ -1057,7 +1063,9 @@ impl AppModel {
 
     /// 发送一条内容。编码 / HEX 解析失败、未连接、上一次未完成都在这里拦下。
     pub fn send_item(&mut self, sid: &str, item: &SendItem, cx: &mut Context<Self>) {
-        let Some(s) = self.session(sid).cloned() else { return };
+        let Some(s) = self.session(sid).cloned() else {
+            return;
+        };
         match s.status {
             ConnStatus::Idle => {
                 self.push_sys(sid, "尚未建立连接".into(), cx);
@@ -1292,7 +1300,9 @@ impl AppModel {
 
     pub fn toggle_record(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        let Some(s) = self.session(&id).cloned() else { return };
+        let Some(s) = self.session(&id).cloned() else {
+            return;
+        };
         if s.rec_path.is_some() {
             match self.registry.record_stop(&id) {
                 Ok(_) => {
@@ -1400,21 +1410,18 @@ impl AppModel {
     /// 一键发送全部勾选项（依次发送，间隔 120 ms）。
     pub fn send_checked_presets(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        let Some(items) = self
-            .session(&id)
-            .map(|s| {
-                s.presets
-                    .iter()
-                    .filter(|p| p.checked)
-                    .map(|p| SendItem {
-                        name: p.name.clone(),
-                        text: p.text.clone(),
-                        hex: p.hex,
-                        eol: p.eol.clone(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-        else {
+        let Some(items) = self.session(&id).map(|s| {
+            s.presets
+                .iter()
+                .filter(|p| p.checked)
+                .map(|p| SendItem {
+                    name: p.name.clone(),
+                    text: p.text.clone(),
+                    hex: p.hex,
+                    eol: p.eol.clone(),
+                })
+                .collect::<Vec<_>>()
+        }) else {
             return;
         };
         if items.is_empty() {
@@ -1497,7 +1504,9 @@ impl AppModel {
     }
 
     pub fn reset_shortcuts(&mut self, cx: &mut Context<Self>) {
-        self.update_settings(cx, |s| s.shortcuts = serialtools_core::types::default_shortcuts());
+        self.update_settings(cx, |s| {
+            s.shortcuts = serialtools_core::types::default_shortcuts()
+        });
     }
 
     /// 录入快捷键：把按键写成组合串并结束录入。
@@ -1612,11 +1621,6 @@ impl AppModel {
         self.renaming = Some(id.to_string());
         cx.notify();
     }
-
-    pub fn cancel_renaming(&mut self, cx: &mut Context<Self>) {
-        self.renaming = None;
-        cx.notify();
-    }
 }
 
 fn loop_key(sid: &str, item: &SendItem) -> String {
@@ -1639,14 +1643,9 @@ fn record_history(s: &mut Session, item: &SendItem) {
     s.history = next;
 }
 
-/// 错误信息里带用户可见文本时，去掉 `Error:` 前缀。
-pub fn strip_error(text: &str) -> String {
-    text.trim_start_matches("Error:").trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ConfirmRequest, LogFileState, file_delta};
+    use super::{file_delta, ConfirmRequest, LogFileState};
     use serialtools_core::types::{LineDir, LogLine};
 
     fn line(id: u64, text: &str, eol: Option<&str>) -> LogLine {
@@ -1685,7 +1684,11 @@ mod tests {
     #[test]
     fn file_delta_appends_following_lines_with_newline() {
         let (_, st) = file_delta(&[line(1, "a", None)], None, 0);
-        let (delta, _) = file_delta(&[line(1, "a", None), line(2, "b", Some("\r\n"))], Some(&st), 0);
+        let (delta, _) = file_delta(
+            &[line(1, "a", None), line(2, "b", Some("\r\n"))],
+            Some(&st),
+            0,
+        );
         assert_eq!(delta, "\r\n00:00:00.002\tRX\tb\r\n");
     }
 

@@ -5,7 +5,6 @@
 //!
 //! 确认框的按钮语义与 Tauri2 的 `ConfirmDialog` 一致：危险操作的确认按钮用危险色。
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::DesignTheme as _;

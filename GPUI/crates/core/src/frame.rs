@@ -114,7 +114,11 @@ fn take_until(
         end_index
     };
     // from > to 时为空，属于标记重叠的退化情况，调用方会跳过空帧
-    let bytes = if from < to { state.buf[from..to].to_vec() } else { Vec::new() };
+    let bytes = if from < to {
+        state.buf[from..to].to_vec()
+    } else {
+        Vec::new()
+    };
     state.buf.drain(..end_index + end_len);
     if state.buf.is_empty() {
         state.start_ts = None;
@@ -137,7 +141,11 @@ fn take_at_next_start(
 ) -> Frame {
     let keep_start = matches!(include, FrameInclude::Both | FrameInclude::Start);
     // 起点最多跳到下一帧帧头；重叠标记下 next_idx 可能小于 start_len，夹紧避免出现空帧
-    let from = if keep_start { 0 } else { start_len.min(next_idx) };
+    let from = if keep_start {
+        0
+    } else {
+        start_len.min(next_idx)
+    };
     let bytes = if from < next_idx {
         state.buf[from..next_idx].to_vec()
     } else {
