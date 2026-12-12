@@ -199,6 +199,12 @@ impl ResizeDrag {
 
 // ── 集成入口 ────────────────────────────────────────────────────────────
 
+/// 非会话页：占据中栏位置的内容页（目前只有设置页）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ContentPage {
+    Config,
+}
+
 /// 布局宿主：外壳实现它，布局骨架通过它读写尺寸、驱动拖拽与取各区域内容。
 pub trait LayoutHost: Sized + 'static {
     /// 当前尺寸状态。
@@ -206,6 +212,16 @@ pub trait LayoutHost: Sized + 'static {
 
     /// 正在拖动的分界线；没有拖动时返回 `None`。
     fn resizing_kind(&self) -> Option<ResizeKind>;
+
+    /// 当前是否显示整页内容（设置页）；`Some` 时只渲染侧栏 + 内容区。
+    fn content_page(&self) -> Option<ContentPage> {
+        None
+    }
+
+    /// 整页内容。
+    fn page_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        placeholder("内容页", cx)
+    }
 
     /// 分界线按下：记下拖动现场。
     fn begin_resize(
@@ -292,7 +308,7 @@ struct GutterColors {
 }
 
 /// 渲染三栏骨架。标题栏之下的全部空间都归它。
-pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> impl IntoElement {
+pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement {
     let state = host.layout().clone();
     let resizing = host.resizing_kind();
     let gap = px(state.pane_gap.max(0.0));
@@ -322,16 +338,58 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> impl IntoE
     };
 
     let sidebar = host.sidebar_slot(cx);
+    let side_w = px(state.side_width());
+
+    // 整页内容（设置页）：侧栏 + 一条分界线 + 内容
+    if host.content_page().is_some() {
+        let page = host.page_slot(cx);
+        return div()
+            .id("layout")
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .p(gap)
+            .overflow_hidden()
+            .child(pane_column(
+                "pane-side",
+                side_w,
+                px(pane::SIDE_MIN.min(state.side_width())),
+                sidebar,
+            ))
+            .child(gutter(
+                "gutter-side",
+                ResizeKind::Side,
+                !state.side_collapsed,
+                resizing == Some(ResizeKind::Side),
+                gap,
+                colors,
+                on_side,
+            ))
+            .child(
+                div()
+                    .id("pane-page")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(pane::MID_MIN))
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(page),
+            )
+            .into_any_element();
+    }
+
     let left = host.left_slot(cx);
     let log = host.log_slot(cx);
     let send = host.send_slot(cx);
     let preset = host.preset_slot(cx);
     let history = host.history_slot(cx);
 
-    let side_w = px(state.side_width());
     let left_w = px(state.left_w);
     let right_w = px(state.right_width());
     let send_h = px(state.send_height);
+
 
     div()
         .id("layout")
@@ -464,6 +522,7 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> impl IntoE
                     ),
             )
         })
+        .into_any_element()
 }
 
 /// 固定宽度的一栏：宽度可被 flex 压缩，但不低于下限。

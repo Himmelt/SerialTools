@@ -377,6 +377,11 @@ impl LogPanel {
         })
     }
 
+    /// 收件箱句柄：外壳的数据面直接往这里塞行（任意线程可调用）。
+    pub fn inbox(&self) -> Arc<LogInbox> {
+        self.inbox.clone()
+    }
+
     /// 只接收指定会话的批次（`None` = 全部）。
     pub fn set_session(&self, session: Option<String>) {
         self.inbox.set_session(session);

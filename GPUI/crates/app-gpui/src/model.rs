@@ -1,0 +1,1713 @@
+//! 应用模型：会话、连接、发送、预设与历史、设置、落盘。
+//!
+//! 这里是外壳唯一的可变状态源。视图（`AppShell` 与各面板）只读模型，所有操作都通过
+//! 模型的方法落到 `core::Registry`，再把结果写回模型并 `notify`。
+//!
+//! 行为参照 `Tauri2/ui-react/src/store.tsx`，差别在于：
+//! - 断帧、解码、行组装已经在 core 完成，模型只负责把批次送进日志面板并落盘；
+//! - 数据面（RX 批次）从读线程直接进 [`LogInbox`]，不经过 UI 线程；
+//!   状态面（打开 / 断开 / 回到监听）走一条低频通道回到 UI 线程。
+//!
+//! 日志面板每个会话一个：各自的虚拟列表、各自的收件箱与合并定时器。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui_kit::base::async_util::{unbounded, Receiver, Sender};
+use gpui_kit::*;
+
+use serialtools_core::event::{CoreEvent, Notifier, RxBatch};
+use serialtools_core::types::{
+    AppConfig, ConnStatus, NetParams, Preset, RecvOptions, SendItem, SendOptions, SerialParams,
+    Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab,
+};
+use serialtools_core::{next_line_id, PortItem, Registry};
+
+use crate::theme;
+use crate::views::log_panel::fmt_ts;
+use crate::views::util;
+use crate::views::LogPanel;
+
+/// 发送历史最多保留条数（与 Tauri2 的 `HIST_LIMIT` 一致）。
+pub const HIST_LIMIT: usize = 20;
+/// 配置落盘防抖。
+pub const PERSIST_DEBOUNCE: Duration = Duration::from_millis(400);
+/// 暂停时刷新「待显示条数」的周期。
+const PENDING_TICK: Duration = Duration::from_millis(200);
+
+/// 顶部页面。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Page {
+    #[default]
+    Session,
+    Config,
+}
+
+/// 设置页页签。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Storage,
+    Log,
+    Shortcuts,
+}
+
+impl SettingsTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "软件外观",
+            Self::Storage => "数据与存储",
+            Self::Log => "日志外观",
+            Self::Shortcuts => "快捷键",
+        }
+    }
+
+    pub fn all() -> [SettingsTab; 4] {
+        [
+            Self::Appearance,
+            Self::Storage,
+            Self::Log,
+            Self::Shortcuts,
+        ]
+    }
+}
+
+/// 需要用户确认的操作。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfirmRequest {
+    /// 退出应用：仍有接口在连接 / 监听
+    ExitApp { open_count: usize },
+    /// 关闭选项卡：该会话仍在连接 / 监听
+    CloseSession {
+        id: String,
+        name: String,
+        waiting: bool,
+    },
+    /// 删除预设
+    DeletePreset { id: String, name: String },
+}
+
+impl ConfirmRequest {
+    pub fn title(&self) -> String {
+        match self {
+            Self::ExitApp { open_count } => {
+                if *open_count == 1 {
+                    "有 1 个接口仍在连接中".into()
+                } else {
+                    format!("有 {open_count} 个接口仍在连接/监听中")
+                }
+            }
+            Self::CloseSession { .. } => "强制关闭选项卡？".into(),
+            Self::DeletePreset { .. } => "删除预设？".into(),
+        }
+    }
+
+    pub fn description(&self) -> String {
+        match self {
+            Self::ExitApp { .. } => "退出会断开所有连接；正在录制的会话会停止，已写入的部分不会丢失。\n\n确定关闭并退出吗？".into(),
+            Self::CloseSession { name, waiting, .. } => format!(
+                "「{name}」仍处于{}状态。关闭选项卡会先断开连接。",
+                if *waiting { "监听中" } else { "连接" }
+            ),
+            Self::DeletePreset { name, .. } => format!("确定删除预设「{name}」吗？"),
+        }
+    }
+
+    pub fn confirm_text(&self) -> &'static str {
+        match self {
+            Self::ExitApp { .. } => "关闭并退出",
+            Self::CloseSession { .. } => "断开并关闭",
+            Self::DeletePreset { .. } => "删除",
+        }
+    }
+}
+
+// ── 日志落盘 ────────────────────────────────────────────────────────────
+
+/// 自动记录文件的写入进度：文件里已经写到哪一行、这一行写了多少字符。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogFileState {
+    /// 文件里最后一行的 id
+    pub id: u64,
+    /// 该行已写入的字符数（续写增量用）
+    pub written: usize,
+    /// 最后一行还没写换行符（等续写）
+    pub pending: bool,
+}
+
+/// 把一批界面日志行换算成文件增量。**纯函数**，便于单测。
+///
+/// 与 Tauri2 的 `fileDelta` 语义一致：
+/// - 行与行之间用 `\r\n` 收尾，最后一行保持悬空等续写；
+/// - 同一 id 的续写行只追加新增的字符；
+/// - 找不到上一行（首次写入 / 清屏后重记）时先收掉悬空行，再全量写入。
+pub fn file_delta(lines: &[serialtools_core::types::LogLine], st: Option<&LogFileState>, tz_min: i32) -> (String, LogFileState) {
+    let prefix = |l: &serialtools_core::types::LogLine| {
+        format!(
+            "{}\t{}\t",
+            fmt_ts(l.ts, tz_min),
+            match l.dir {
+                serialtools_core::LineDir::Rx => "RX",
+                serialtools_core::LineDir::Tx => "TX",
+                serialtools_core::LineDir::Sys => "SYS",
+            }
+        )
+    };
+    let plain = |l: &serialtools_core::types::LogLine| {
+        format!("{}{}", l.text, l.eol.as_deref().unwrap_or(""))
+    };
+
+    if lines.is_empty() {
+        let delta = match st {
+            Some(s) if s.pending => "\r\n".to_string(),
+            _ => String::new(),
+        };
+        return (delta, LogFileState::default());
+    }
+
+    let idx = st.and_then(|s| lines.iter().position(|l| l.id == s.id));
+    match idx {
+        None => {
+            let mut delta = match st {
+                Some(s) if s.pending => "\r\n".to_string(),
+                _ => String::new(),
+            };
+            for l in &lines[..lines.len() - 1] {
+                delta.push_str(&prefix(l));
+                delta.push_str(&plain(l));
+                delta.push_str("\r\n");
+            }
+            let last = &lines[lines.len() - 1];
+            delta.push_str(&prefix(last));
+            delta.push_str(&plain(last));
+            (
+                delta,
+                LogFileState {
+                    id: last.id,
+                    written: plain(last).len(),
+                    pending: true,
+                },
+            )
+        }
+        Some(i) => {
+            let mut delta = String::new();
+            let st = st.expect("idx 存在时一定有状态");
+            let prev_text = plain(&lines[i]);
+            if prev_text.chars().count() > st.written {
+                delta.push_str(&prev_text.chars().skip(st.written).collect::<String>());
+            }
+            for l in &lines[i + 1..] {
+                delta.push('\r');
+                delta.push('\n');
+                delta.push_str(&prefix(l));
+                delta.push_str(&plain(l));
+            }
+            let last = &lines[lines.len() - 1];
+            (
+                delta,
+                LogFileState {
+                    id: last.id,
+                    written: plain(last).chars().count(),
+                    pending: true,
+                },
+            )
+        }
+    }
+}
+
+/// 落盘写入线程：读线程只把文本塞进通道，真正的文件写入在后台串行进行。
+struct LogWriter {
+    tx: std::sync::mpsc::Sender<(String, String)>,
+}
+
+impl LogWriter {
+    fn spawn(registry: Arc<Registry>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+        std::thread::Builder::new()
+            .name("serialtools-log-writer".into())
+            .spawn(move || {
+                while let Ok((sid, text)) = rx.recv() {
+                    let _ = registry.log_append(&sid, &text);
+                }
+            })
+            .ok();
+        Self { tx }
+    }
+
+    fn append(&self, sid: &str, text: String) {
+        if !text.is_empty() {
+            let _ = self.tx.send((sid.to_string(), text));
+        }
+    }
+}
+
+/// 每会话「已写到文件哪一行」的状态表 + 写入通道。
+struct FileSink {
+    states: Mutex<HashMap<String, LogFileState>>,
+    writer: LogWriter,
+    tz_min: i32,
+}
+
+impl FileSink {
+    fn push(&self, sid: &str, lines: &[serialtools_core::types::LogLine]) {
+        if lines.is_empty() {
+            return;
+        }
+        let mut states = lock(&self.states);
+        let prev = states.get(sid);
+        let (delta, next) = file_delta(lines, prev, self.tz_min);
+        states.insert(sid.to_string(), next);
+        drop(states);
+        self.writer.append(sid, delta);
+    }
+
+    /// 重新打开自动记录文件：写入进度从头开始。
+    fn reset(&self, sid: &str) {
+        lock(&self.states).remove(sid);
+    }
+
+    fn forget(&self, sid: &str) {
+        lock(&self.states).remove(sid);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ── 模型 ────────────────────────────────────────────────────────────────
+
+/// 应用模型。
+pub struct AppModel {
+    registry: Arc<Registry>,
+    settings: Settings,
+    sessions: Vec<Session>,
+    active_id: String,
+    page: Page,
+    ports: Vec<PortItem>,
+    ports_error: Option<String>,
+    toast: Option<SharedString>,
+    toast_task: Option<Task<()>>,
+    confirm: Option<ConfirmRequest>,
+    /// 每会话一个日志面板
+    panels: HashMap<String, Entity<LogPanel>>,
+    /// 循环发送任务：键是 `会话|发送项`
+    loops: HashMap<String, Task<()>>,
+    /// 定时发送任务：键是会话 id
+    timers: HashMap<String, (u64, Task<()>)>,
+    /// 暂停期间刷新待显示条数的任务
+    pending_tasks: HashMap<String, Task<()>>,
+    /// 发送中的会话：同一会话不并发写
+    sending: HashSet<String>,
+    sink: Arc<FileSink>,
+    status_tx: Sender<CoreEvent>,
+    _status_task: Task<()>,
+    persist_task: Option<Task<()>>,
+    legacy_commands: Vec<serde_json::Value>,
+    next_session_no: usize,
+    tz_min: i32,
+    /// 设置页页签
+    pub settings_tab: SettingsTab,
+    /// 正在等待录入的快捷键
+    pub capturing: Option<ShortcutId>,
+    /// 右栏「新增预设」表单是否展开
+    pub preset_form_open: bool,
+    /// 侧栏正在重命名的会话
+    pub renaming: Option<String>,
+    /// 设置页展示的默认目录（启动时取一次）
+    pub default_dirs: serialtools_core::Dirs,
+}
+
+static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn new_session_id() -> String {
+    format!("s{}-{}", util::now_ms(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+fn default_serial() -> SerialParams {
+    SerialParams {
+        port: String::new(),
+        baud: "115200".into(),
+        data_bits: "8".into(),
+        parity: "none".into(),
+        stop_bits: "1".into(),
+        flow: "none".into(),
+    }
+}
+
+fn make_session(name: &str, presets: &[Preset]) -> Session {
+    Session {
+        id: new_session_id(),
+        name: name.to_string(),
+        params: serialtools_core::types::SessionParams {
+            serial: default_serial(),
+            net: NetParams::default(),
+        },
+        presets: presets.to_vec(),
+        ..Session::default()
+    }
+}
+
+/// 旧配置里的串口参数可能是空串：补齐成默认档位，避免下拉框显示空白。
+fn normalize_session(s: &mut Session) {
+    let serial = &mut s.params.serial;
+    if serial.baud.trim().is_empty() {
+        serial.baud = "115200".into();
+    }
+    if serial.data_bits.trim().is_empty() {
+        serial.data_bits = "8".into();
+    }
+    if serial.parity.trim().is_empty() {
+        serial.parity = "none".into();
+    }
+    if serial.stop_bits.trim().is_empty() {
+        serial.stop_bits = "1".into();
+    }
+    if serial.flow.trim().is_empty() {
+        serial.flow = "none".into();
+    }
+    if s.send.loop_ms < 10 {
+        s.send.loop_ms = 1000;
+    }
+    if s.send.eol.is_empty() {
+        s.send.eol = String::new();
+    }
+}
+
+impl AppModel {
+    pub fn new(registry: Arc<Registry>, config: AppConfig, cx: &mut Context<Self>) -> Self {
+        let mut settings = config.settings;
+        let legacy_commands = config.commands;
+
+        // 会话：优先恢复配置里的选项卡，没有就建一个默认会话
+        let mut sessions: Vec<Session> = settings
+            .sessions
+            .iter()
+            .cloned()
+            .map(|snap| snap.into_session(new_session_id()))
+            .collect();
+        if sessions.is_empty() {
+            sessions.push(make_session("接口 1", &settings.presets));
+        }
+        for s in &mut sessions {
+            normalize_session(s);
+            if s.name.trim().is_empty() {
+                s.name = "接口".into();
+            }
+        }
+        let idx = settings.active_index.min(sessions.len().saturating_sub(1));
+        let active_id = sessions[idx].id.clone();
+
+        let tz_min = (jiff::ZonedDateTime::now().offset().seconds() / 60) as i32;
+        let sink = Arc::new(FileSink {
+            states: Mutex::new(HashMap::new()),
+            writer: LogWriter::spawn(registry.clone()),
+            tz_min,
+        });
+        let (status_tx, status_rx) = unbounded::<CoreEvent>();
+        let status_task = Self::spawn_status_task(status_rx, cx);
+
+        let ports = match Registry::list_ports() {
+            Ok(list) => list,
+            Err(e) => {
+                eprintln!("[serialtools] 枚举串口失败：{e}");
+                Vec::new()
+            }
+        };
+        // 首次启动把第一个可用串口填进去
+        if let Some(first) = ports.first() {
+            for s in &mut sessions {
+                if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
+                    s.params.serial.port = first.name.clone();
+                }
+            }
+        }
+        let default_dirs = registry.default_dirs();
+        let next_session_no = sessions.len() + 1;
+
+        Self {
+            registry,
+            settings,
+            sessions,
+            active_id,
+            page: Page::Session,
+            ports,
+            ports_error: None,
+            toast: None,
+            toast_task: None,
+            confirm: None,
+            panels: HashMap::new(),
+            loops: HashMap::new(),
+            timers: HashMap::new(),
+            pending_tasks: HashMap::new(),
+            sending: HashSet::new(),
+            sink,
+            status_tx,
+            _status_task: status_task,
+            persist_task: None,
+            legacy_commands,
+            next_session_no,
+            tz_min,
+            settings_tab: SettingsTab::default(),
+            capturing: None,
+            preset_form_open: false,
+            renaming: None,
+            default_dirs,
+        }
+    }
+
+    fn spawn_status_task(rx: Receiver<CoreEvent>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                let alive = this
+                    .update(cx, |model, cx| model.apply_core_event(ev, cx))
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+    }
+
+    // ── 只读访问 ────────────────────────────────────────────────────────
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn sessions(&self) -> &[Session] {
+        &self.sessions
+    }
+
+    pub fn active_id(&self) -> &str {
+        &self.active_id
+    }
+
+    pub fn active(&self) -> Option<&Session> {
+        self.session(&self.active_id)
+    }
+
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn ports(&self) -> &[PortItem] {
+        &self.ports
+    }
+
+    pub fn ports_error(&self) -> Option<&str> {
+        self.ports_error.as_deref()
+    }
+
+    pub fn toast_text(&self) -> Option<&SharedString> {
+        self.toast.as_ref()
+    }
+
+    pub fn confirm(&self) -> Option<&ConfirmRequest> {
+        self.confirm.as_ref()
+    }
+
+    /// 仍在连接 / 监听中的会话数。
+    pub fn open_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.status != ConnStatus::Idle)
+            .count()
+    }
+
+    pub fn panel(&self, id: &str) -> Option<&Entity<LogPanel>> {
+        self.panels.get(id)
+    }
+
+    /// 侧栏显示的会话名。
+    pub fn display_name(s: &Session) -> String {
+        if let Some(custom) = s.custom_name.as_deref().map(str::trim) {
+            if !custom.is_empty() {
+                return custom.to_string();
+            }
+        }
+        match s.tab {
+            Tab::Serial => {
+                if s.params.serial.port.trim().is_empty() {
+                    s.name.clone()
+                } else {
+                    s.params.serial.port.clone()
+                }
+            }
+            Tab::Net => {
+                let p = &s.params.net;
+                match p.mode {
+                    serialtools_core::NetMode::Udp => format!("UDP :{}", p.port),
+                    serialtools_core::NetMode::TcpServer => format!("监听 :{}", p.port),
+                    _ => format!("TCP :{}", p.port),
+                }
+            }
+        }
+    }
+
+    /// 当前会话的 TX 计数与 RX 计数（RX 来自该会话日志面板累计的原始字节）。
+    pub fn io_stats(&self, id: &str, cx: &App) -> (u64, u64) {
+        let rx = self
+            .panels
+            .get(id)
+            .map(|p| p.read(cx).total_bytes())
+            .unwrap_or(0);
+        let tx = self.session(id).map(|s| s.tx).unwrap_or(0);
+        (rx, tx)
+    }
+
+    /// 循环发送中的键列表（右栏据此显示「循环中」）。
+    pub fn is_looping(&self, sid: &str, item: &SendItem) -> bool {
+        self.loops
+            .contains_key(&loop_key(sid, item))
+    }
+
+    /// 暂停期间 core 丢弃的行数。
+    pub fn pending_count(&self, id: &str) -> u64 {
+        self.registry.pending_count(id)
+    }
+
+    // ── 页面 / 会话 ────────────────────────────────────────────────────
+
+    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_config_page(&mut self, cx: &mut Context<Self>) {
+        let next = if self.page == Page::Config {
+            Page::Session
+        } else {
+            Page::Config
+        };
+        self.set_page(next, cx);
+    }
+
+    pub fn set_active(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.session(id).is_none() {
+            return;
+        }
+        self.active_id = id.to_string();
+        self.page = Page::Session;
+        self.capturing = None;
+        self.preset_form_open = false;
+        self.sync_timers(cx);
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    pub fn add_session(&mut self, cx: &mut Context<Self>) {
+        let name = format!("接口 {}", self.next_session_no);
+        self.next_session_no += 1;
+        let s = make_session(&name, &self.settings.presets);
+        let id = s.id.clone();
+        self.sessions.push(s);
+        self.active_id = id;
+        self.page = Page::Session;
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    /// 请求关闭会话：仍在连接时先弹确认框，否则直接关闭。
+    pub fn request_close_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sessions.len() <= 1 {
+            self.toast("至少保留一个选项卡", cx);
+            return;
+        }
+        let Some(s) = self.session(id) else { return };
+        if s.status != ConnStatus::Idle {
+            self.confirm = Some(ConfirmRequest::CloseSession {
+                id: id.to_string(),
+                name: Self::display_name(s),
+                waiting: s.status == ConnStatus::Waiting,
+            });
+            cx.notify();
+            return;
+        }
+        self.close_session(id, cx);
+    }
+
+    pub fn close_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.stop_loops_of(id);
+        if let Some((_, task)) = self.timers.remove(id) {
+            drop(task);
+        }
+        self.pending_tasks.remove(id);
+        self.registry.drop_session(id);
+        self.sink.forget(id);
+        self.panels.remove(id);
+        self.sessions.retain(|s| s.id != id);
+        if self.active_id == id {
+            self.active_id = self
+                .sessions
+                .first()
+                .map(|s| s.id.clone())
+                .unwrap_or_default();
+        }
+        if self.sessions.is_empty() {
+            let s = make_session("接口 1", &self.settings.presets);
+            self.active_id = s.id.clone();
+            self.sessions.push(s);
+        }
+        self.sync_timers(cx);
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    /// 就地修改当前会话。
+    pub fn patch_active<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut Session),
+    {
+        let id = self.active_id.clone();
+        let Some(s) = self.session_mut(&id) else { return };
+        f(s);
+        self.after_session_edit(&id, cx);
+        cx.notify();
+    }
+
+    pub fn patch_session<F>(&mut self, id: &str, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut Session),
+    {
+        let Some(s) = self.session_mut(id) else { return };
+        f(s);
+        self.after_session_edit(id, cx);
+        cx.notify();
+    }
+
+    /// 会话参数改动后：按需重建定时任务、落盘。
+    fn after_session_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let _ = id;
+        self.sync_timers(cx);
+        self.schedule_persist(cx);
+    }
+
+    pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| s.tab = tab);
+    }
+
+    pub fn patch_serial<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut SerialParams),
+    {
+        self.patch_active(cx, |s| f(&mut s.params.serial));
+    }
+
+    pub fn patch_net<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut NetParams),
+    {
+        self.patch_active(cx, |s| f(&mut s.params.net));
+    }
+
+    pub fn patch_recv<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut RecvOptions),
+    {
+        let id = self.active_id.clone();
+        let before = self.session(&id).map(|s| s.recv.clone());
+        self.patch_active(cx, |s| f(&mut s.recv));
+        let after = self.session(&id).map(|s| s.recv.clone());
+        if let (Some(before), Some(after)) = (before, after) {
+            if before != after {
+                // 断帧规则 / 编码变化：core 会先把残余字节按旧规则收成一帧
+                self.registry.set_recv_options(&id, after);
+            }
+        }
+    }
+
+    pub fn patch_send<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut SendOptions),
+    {
+        self.patch_active(cx, |s| f(&mut s.send));
+    }
+
+    pub fn set_draft(&mut self, text: String, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| s.draft = text);
+    }
+
+    /// 分栏尺寸变化后写回设置并落盘（拖动松手、折叠切换时调用）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_layout(
+        &mut self,
+        side_w: f32,
+        left_w: f32,
+        right_w: f32,
+        side_collapsed: bool,
+        right_collapsed: bool,
+        preset_ratio: f32,
+        send_height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let s = &mut self.settings;
+            s.side_w = side_w;
+            s.left_w = left_w;
+            s.right_w = right_w;
+            s.side_collapsed = side_collapsed;
+            s.right_collapsed = right_collapsed;
+            s.preset_ratio = preset_ratio;
+            s.send_height = send_height;
+        }
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    /// 重命名会话；空输入表示回到自动标签。
+    pub fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().to_string();
+        self.patch_session(id, cx, |s| {
+            s.custom_name = if name.is_empty() { None } else { Some(name) };
+        });
+        if self.renaming.as_deref() == Some(id) {
+            self.renaming = None;
+        }
+    }
+
+    // ── 串口枚举 ────────────────────────────────────────────────────────
+
+    pub fn refresh_ports(&mut self, cx: &mut Context<Self>) {
+        match Registry::list_ports() {
+            Ok(list) => {
+                self.ports_error = None;
+                let first = list.first().map(|p| p.name.clone());
+                self.ports = list;
+                if let Some(first) = first {
+                    for s in &mut self.sessions {
+                        if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
+                            s.params.serial.port = first.clone();
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                self.ports_error = Some(e);
+                self.toast("枚举串口失败", cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // ── 连接 ────────────────────────────────────────────────────────────
+
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let Some(s) = self.session(&id).cloned() else { return };
+        if s.status != ConnStatus::Idle {
+            return;
+        }
+        // 自动记录文件必须在第一条日志之前创建
+        let stamp = util::now_stamp();
+        if let Err(e) = self.registry.log_reset(&id, &stamp) {
+            eprintln!("[serialtools] 重建自动记录文件失败：{e}");
+        }
+        self.sink.reset(&id);
+
+        let panel = self.panel_for(&id, cx);
+        let notifier = self.notifier(&id, &panel, cx);
+
+        let result = if s.tab == Tab::Serial {
+            if s.params.serial.port.trim().is_empty() {
+                Err("请先选择串口".to_string())
+            } else {
+                self.registry.open_serial(&id, &s.params.serial, notifier)
+            }
+        } else {
+            self.registry.open_net(&id, &s.params.net, notifier)
+        };
+
+        match result {
+            Ok(info) => {
+                self.patch_session(&id, cx, |s| {
+                    s.status = if info.waiting {
+                        ConnStatus::Waiting
+                    } else {
+                        ConnStatus::Connected
+                    };
+                    s.label = info.label.clone();
+                });
+                let local = info
+                    .local
+                    .as_deref()
+                    .map(|l| format!("（本地 {l}）"))
+                    .unwrap_or_default();
+                self.push_sys(&id, format!("已打开：{}{local}", info.label), cx);
+            }
+            Err(e) => {
+                self.push_sys(&id, format!("打开失败：{e}"), cx);
+                self.toast(&e, cx);
+            }
+        }
+        self.sync_timers(cx);
+        cx.notify();
+    }
+
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        self.stop_loops_of(&id);
+        self.registry.close(&id);
+        self.patch_session(&id, cx, |s| {
+            s.status = ConnStatus::Idle;
+            s.label.clear();
+            s.send.timer = false;
+        });
+        self.push_sys(&id, "已关闭连接".to_string(), cx);
+        self.sync_timers(cx);
+        cx.notify();
+    }
+
+    fn notifier(&self, sid: &str, panel: &Entity<LogPanel>, cx: &App) -> Notifier {
+        let inbox = panel.read(cx).inbox();
+        let sink = self.sink.clone();
+        let status = self.status_tx.clone();
+        let sid = sid.to_string();
+        Arc::new(move |ev: CoreEvent| match ev {
+            CoreEvent::Rx(batch) => {
+                // 先算落盘增量（续写行要按已写字符数补差），再交给界面
+                sink.push(&batch.session, &batch.lines);
+                inbox.push(&batch.session, batch.lines, batch.bytes);
+            }
+            // 状态面低频，走通道回 UI 线程
+            other => {
+                let _ = status.send_blocking(other);
+            }
+        })
+    }
+
+    fn apply_core_event(&mut self, ev: CoreEvent, cx: &mut Context<Self>) {
+        match ev {
+            CoreEvent::Rx(_) => {}
+            CoreEvent::Opened { session, info } => {
+                self.patch_session(&session, cx, |s| {
+                    s.status = ConnStatus::Connected;
+                    s.label = info.label.clone();
+                });
+                self.push_sys(&session, format!("已连接：{}", info.label), cx);
+            }
+            CoreEvent::Waiting { session, info } => {
+                self.patch_session(&session, cx, |s| {
+                    s.status = ConnStatus::Waiting;
+                    s.label = info.label.clone();
+                });
+                self.push_sys(
+                    &session,
+                    format!("客户端已断开，回到监听中：{}", info.label),
+                    cx,
+                );
+            }
+            CoreEvent::Closed { session, reason } => {
+                self.stop_loops_of(&session);
+                self.patch_session(&session, cx, |s| {
+                    s.status = ConnStatus::Idle;
+                    s.label.clear();
+                    s.send.timer = false;
+                });
+                self.push_sys(&session, format!("连接已关闭：{reason}"), cx);
+                self.sync_timers(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // ── 日志面板与行 ────────────────────────────────────────────────────
+
+    /// 取（必要时创建）某会话的日志面板。
+    pub fn panel_for(&mut self, id: &str, cx: &mut Context<Self>) -> Entity<LogPanel> {
+        if let Some(panel) = self.panels.get(id) {
+            return panel.clone();
+        }
+        let settings = self.settings.clone();
+        let tz = self.tz_min;
+        let panel = cx.new(|cx| {
+            let mut panel = LogPanel::with_settings(settings, cx);
+            panel.set_tz_offset_minutes(tz);
+            panel
+        });
+        panel.read(cx).set_session(Some(id.to_string()));
+        self.panels.insert(id.to_string(), panel.clone());
+        panel
+    }
+
+    /// 追加本地生成的行（TX / SYS），同时写入自动记录文件。
+    pub fn append_local(&mut self, sid: &str, lines: Vec<serialtools_core::types::LogLine>, cx: &mut Context<Self>) {
+        if lines.is_empty() {
+            return;
+        }
+        self.sink.push(sid, &lines);
+        let panel = self.panel_for(sid, cx);
+        panel.read(cx).push_batch(RxBatch {
+            session: sid.to_string(),
+            lines,
+            bytes: 0,
+        });
+    }
+
+    pub fn push_sys(&mut self, sid: &str, text: String, cx: &mut Context<Self>) {
+        let line = serialtools_core::types::LogLine {
+            id: next_line_id(),
+            dir: serialtools_core::LineDir::Sys,
+            ts: util::now_ms(),
+            text,
+            hex_text: String::new(),
+            eol: None,
+        };
+        self.append_local(sid, vec![line], cx);
+    }
+
+    pub fn clear_log(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        if let Some(panel) = self.panels.get(&id).cloned() {
+            panel.update(cx, |panel, cx| panel.clear(cx));
+        }
+        if let Some(s) = self.session_mut(&id) {
+            s.rx = 0;
+            s.tx = 0;
+            s.pending_count = 0;
+        }
+        cx.notify();
+    }
+
+    /// 暂停 / 继续显示（数据仍会接收）。
+    pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let Some(paused) = self.session(&id).map(|s| s.recv.paused) else {
+            return;
+        };
+        let next = !paused;
+        self.patch_session(&id, cx, |s| s.recv.paused = next);
+        self.registry.set_paused(&id, next);
+        if !next {
+            self.registry.clear_pending(&id);
+        }
+        if let Some(panel) = self.panels.get(&id).cloned() {
+            let pending = self.registry.pending_count(&id);
+            panel.update(cx, |panel, cx| panel.set_paused(next, pending, cx));
+        }
+        if next {
+            self.spawn_pending_ticker(&id, cx);
+        } else {
+            self.pending_tasks.remove(&id);
+        }
+        cx.notify();
+    }
+
+    fn spawn_pending_ticker(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let sid = sid.to_string();
+        let key = sid.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PENDING_TICK).await;
+                let keep = this
+                    .update(cx, |model, cx| {
+                        let paused = model
+                            .session(&sid)
+                            .map(|s| s.recv.paused)
+                            .unwrap_or(false);
+                        if paused {
+                            let pending = model.registry.pending_count(&sid);
+                            if let Some(panel) = model.panels.get(&sid).cloned() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.set_paused(true, pending, cx)
+                                });
+                            }
+                        }
+                        paused
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        });
+        self.pending_tasks.insert(key, task);
+    }
+
+    // ── 发送 / 循环 / 定时 ──────────────────────────────────────────────
+
+    pub fn send_draft(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let Some(s) = self.session(&id).cloned() else { return };
+        if s.draft.trim().is_empty() {
+            self.toast("发送内容为空", cx);
+            return;
+        }
+        let item = SendItem {
+            name: None,
+            text: s.draft.clone(),
+            hex: s.send.hex,
+            eol: s.send.eol.clone(),
+        };
+        self.send_item(&id, &item, cx);
+    }
+
+    /// 发送一条内容。编码 / HEX 解析失败、未连接、上一次未完成都在这里拦下。
+    pub fn send_item(&mut self, sid: &str, item: &SendItem, cx: &mut Context<Self>) {
+        let Some(s) = self.session(sid).cloned() else { return };
+        match s.status {
+            ConnStatus::Idle => {
+                self.push_sys(sid, "尚未建立连接".into(), cx);
+                return;
+            }
+            ConnStatus::Waiting => {
+                self.push_sys(sid, "尚未有客户端接入".into(), cx);
+                return;
+            }
+            ConnStatus::Connected => {}
+        }
+        if self.sending.contains(sid) {
+            self.push_sys(sid, "上一次发送尚未完成".into(), cx);
+            return;
+        }
+        let eol = util::eol_text(&item.eol);
+        let payload = match if item.hex {
+            util::parse_hex(&item.text)
+        } else {
+            Registry::encode_text(&item.text, &s.recv.encoding)
+        } {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.push_sys(sid, format!("发送内容有误：{e}"), cx);
+                return;
+            }
+        };
+        let mut bytes = payload.clone();
+        bytes.extend_from_slice(eol.as_bytes());
+        if bytes.is_empty() {
+            self.push_sys(sid, "没有可发送的内容".into(), cx);
+            return;
+        }
+        let shown = if item.hex {
+            util::to_hex(&payload)
+        } else {
+            item.text.clone()
+        };
+        self.dispatch_send(
+            sid.to_string(),
+            bytes,
+            shown,
+            util::to_hex(&payload),
+            item.eol.clone(),
+            item.clone(),
+            cx,
+        );
+    }
+
+    fn dispatch_send(
+        &mut self,
+        sid: String,
+        bytes: Vec<u8>,
+        shown: String,
+        hex_text: String,
+        eol: String,
+        item: SendItem,
+        cx: &mut Context<Self>,
+    ) {
+        self.sending.insert(sid.clone());
+        let registry = self.registry.clone();
+        let send_sid = sid.clone();
+        cx.spawn(async move |this, cx| {
+            let len = bytes.len();
+            let result = cx
+                .background_executor()
+                .spawn({
+                    let registry = registry.clone();
+                    let send_sid = send_sid.clone();
+                    async move { registry.send(&send_sid, &bytes) }
+                })
+                .await;
+            this.update(cx, |model, cx| {
+                model.finish_send(sid, result, len, shown, hex_text, eol, item, cx)
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_send(
+        &mut self,
+        sid: String,
+        result: Result<usize, String>,
+        len: usize,
+        shown: String,
+        hex_text: String,
+        eol: String,
+        item: SendItem,
+        cx: &mut Context<Self>,
+    ) {
+        self.sending.remove(&sid);
+        match result {
+            Ok(_) => {
+                let line = serialtools_core::types::LogLine {
+                    id: next_line_id(),
+                    dir: serialtools_core::LineDir::Tx,
+                    ts: util::now_ms(),
+                    text: shown,
+                    hex_text,
+                    eol: if eol.is_empty() { None } else { Some(eol) },
+                };
+                self.append_local(&sid, vec![line], cx);
+                if let Some(s) = self.session_mut(&sid) {
+                    s.tx += len as u64;
+                    record_history(s, &item);
+                }
+            }
+            Err(e) => {
+                self.push_sys(&sid, format!("发送失败：{e}"), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_loop(&mut self, sid: &str, item: &SendItem, cx: &mut Context<Self>) {
+        let key = loop_key(sid, item);
+        if self.loops.remove(&key).is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(s) = self.session(sid) else { return };
+        if s.status == ConnStatus::Idle {
+            self.push_sys(sid, "尚未建立连接，循环未启动".into(), cx);
+            return;
+        }
+        let interval = s.send.loop_ms.max(10) as u64;
+        let sid_s = sid.to_string();
+        let item = item.clone();
+        let task = cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(interval))
+                .await;
+            let keep = this
+                .update(cx, |model, cx| {
+                    let connected = model
+                        .session(&sid_s)
+                        .map(|s| s.status == ConnStatus::Connected)
+                        .unwrap_or(false);
+                    if connected {
+                        model.send_item(&sid_s, &item, cx);
+                    }
+                    connected
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        });
+        self.loops.insert(key, task);
+        cx.notify();
+    }
+
+    fn stop_loops_of(&mut self, sid: &str) {
+        let prefix = format!("{sid}|");
+        let keys: Vec<String> = self
+            .loops
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.loops.remove(&key);
+        }
+    }
+
+    /// 停止当前会话的循环 / 定时发送（Esc）。
+    pub fn stop_loops(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        self.stop_loops_of(&id);
+        if let Some((_, task)) = self.timers.remove(&id) {
+            drop(task);
+        }
+        self.patch_session(&id, cx, |s| s.send.timer = false);
+        self.toast("已停止循环 / 定时发送", cx);
+        cx.notify();
+    }
+
+    /// 按会话状态与「定时发送」开关同步定时任务。
+    pub fn sync_timers(&mut self, cx: &mut Context<Self>) {
+        let sessions: Vec<(String, bool, u64)> = self
+            .sessions
+            .iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.send.timer && s.status == ConnStatus::Connected,
+                    s.send.loop_ms.max(10) as u64,
+                )
+            })
+            .collect();
+
+        for (sid, want, ms) in &sessions {
+            let current = self.timers.get(sid).map(|(m, _)| *m);
+            if *want && current != Some(*ms) {
+                self.timers.remove(sid);
+                let sid_c = sid.clone();
+                let interval = *ms;
+                let task = cx.spawn(async move |this, cx| loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(interval))
+                        .await;
+                    let keep = this
+                        .update(cx, |model, cx| {
+                            let (connected, timer) = match model.session(&sid_c) {
+                                Some(s) => (s.status == ConnStatus::Connected, s.send.timer),
+                                None => (false, false),
+                            };
+                            if connected && timer {
+                                model.send_draft(cx);
+                            }
+                            connected && timer
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                });
+                self.timers.insert(sid.clone(), (*ms, task));
+            } else if !*want && current.is_some() {
+                self.timers.remove(sid);
+            }
+        }
+
+        let known: Vec<String> = sessions.iter().map(|(sid, _, _)| sid.clone()).collect();
+        self.timers.retain(|sid, _| known.contains(sid));
+    }
+
+    // ── 录制 ────────────────────────────────────────────────────────────
+
+    pub fn toggle_record(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let Some(s) = self.session(&id).cloned() else { return };
+        if s.rec_path.is_some() {
+            match self.registry.record_stop(&id) {
+                Ok(_) => {
+                    self.patch_session(&id, cx, |s| s.rec_path = None);
+                    self.toast("录制已停止并保存", cx);
+                }
+                Err(e) => self.toast(&format!("停止录制失败：{e}"), cx),
+            }
+            return;
+        }
+        let stamp = util::now_stamp();
+        if direct {
+            match self.registry.record_start(&id, &stamp, None) {
+                Ok(path) => {
+                    self.patch_session(&id, cx, |s| s.rec_path = Some(path.clone()));
+                    self.toast(&format!("录制中：{path}"), cx);
+                }
+                Err(e) => self.toast(&format!("录制失败：{e}"), cx),
+            }
+            return;
+        }
+        // 非直存：先让用户选保存位置
+        let dir = std::path::PathBuf::from(&self.default_dirs.record_dir);
+        let name = format!("record-{}.log", stamp.replace([':', ' '], "-"));
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+        let registry = self.registry.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(path))) => Some(path.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            let Some(path) = picked else { return };
+            let result = registry.record_start(&id, &util::now_stamp(), Some(&path));
+            this.update(cx, |model, cx| match result {
+                Ok(path) => {
+                    model.patch_session(&id, cx, |s| s.rec_path = Some(path.clone()));
+                    model.toast(&format!("录制中：{path}"), cx);
+                }
+                Err(e) => model.toast(&format!("录制失败：{e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+        window.prevent_default();
+        cx.notify();
+    }
+
+    // ── 预设 / 历史 ────────────────────────────────────────────────────
+
+    pub fn add_preset(&mut self, name: String, text: String, hex: bool, cx: &mut Context<Self>) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            self.toast("预设内容不能为空", cx);
+            return;
+        }
+        let name = if name.trim().is_empty() {
+            text.chars().take(16).collect::<String>()
+        } else {
+            name.trim().to_string()
+        };
+        let preset = Preset {
+            id: format!("p{}", util::now_ms()),
+            name: Some(name),
+            text,
+            hex,
+            eol: if hex { String::new() } else { "\\r\\n".into() },
+            checked: true,
+        };
+        self.patch_active(cx, |s| s.presets.push(preset));
+        self.preset_form_open = false;
+        cx.notify();
+    }
+
+    pub fn request_remove_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.active() else { return };
+        let Some(p) = s.presets.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let name = p
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| p.text.clone());
+        self.confirm = Some(ConfirmRequest::DeletePreset {
+            id: id.to_string(),
+            name,
+        });
+        cx.notify();
+    }
+
+    pub fn remove_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| s.presets.retain(|p| p.id != id));
+        cx.notify();
+    }
+
+    pub fn toggle_preset_checked(&mut self, id: &str, checked: bool, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| {
+            if let Some(p) = s.presets.iter_mut().find(|p| p.id == id) {
+                p.checked = checked;
+            }
+        });
+        cx.notify();
+    }
+
+    /// 一键发送全部勾选项（依次发送，间隔 120 ms）。
+    pub fn send_checked_presets(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let Some(items) = self
+            .session(&id)
+            .map(|s| {
+                s.presets
+                    .iter()
+                    .filter(|p| p.checked)
+                    .map(|p| SendItem {
+                        name: p.name.clone(),
+                        text: p.text.clone(),
+                        hex: p.hex,
+                        eol: p.eol.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        else {
+            return;
+        };
+        if items.is_empty() {
+            self.toast("没有勾选任何预设", cx);
+            return;
+        }
+        for (i, item) in items.into_iter().enumerate() {
+            if i == 0 {
+                self.send_item(&id, &item, cx);
+            } else {
+                let sid = id.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    this.update(cx, |model, cx| model.send_item(&sid, &item, cx))
+                        .ok();
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| s.history.clear());
+        cx.notify();
+    }
+
+    /// 双击预设 / 历史：填充到发送框。
+    pub fn fill_draft(&mut self, item: &SendItem, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| {
+            s.draft = item.text.clone();
+            s.send.hex = item.hex;
+            if !item.hex {
+                s.send.eol = item.eol.clone();
+            }
+        });
+        self.toast("已填充到发送窗口", cx);
+        cx.notify();
+    }
+
+    // ── 设置 ────────────────────────────────────────────────────────────
+
+    pub fn update_settings<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut Settings),
+    {
+        f(&mut self.settings);
+        theme::apply_theme(&mut **cx, &self.settings);
+        let settings = self.settings.clone();
+        let panels: Vec<Entity<LogPanel>> = self.panels.values().cloned().collect();
+        for panel in panels {
+            panel.update(cx, |panel, cx| panel.set_settings(&settings, cx));
+        }
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    pub fn apply_style_preset(&mut self, id: StyleId, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| theme::apply_preset_to_settings(s, id));
+    }
+
+    pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.settings_tab = tab;
+        self.capturing = None;
+        cx.notify();
+    }
+
+    pub fn begin_capture(&mut self, id: ShortcutId, cx: &mut Context<Self>) {
+        self.capturing = Some(id);
+        cx.notify();
+    }
+
+    pub fn clear_shortcut(&mut self, id: ShortcutId, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| {
+            s.shortcuts.insert(id, String::new());
+        });
+        self.capturing = None;
+    }
+
+    pub fn reset_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| s.shortcuts = serialtools_core::types::default_shortcuts());
+    }
+
+    /// 录入快捷键：把按键写成组合串并结束录入。
+    pub fn capture_shortcut(&mut self, combo: String, cx: &mut Context<Self>) {
+        let Some(id) = self.capturing.take() else {
+            return;
+        };
+        self.update_settings(cx, |s| {
+            s.shortcuts.insert(id, combo);
+        });
+        cx.notify();
+    }
+
+    pub fn pick_dir(&mut self, record: bool, cx: &mut Context<Self>) {
+        let options = gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择目录".into()),
+        };
+        let rx = cx.prompt_for_paths(options);
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                    Some(paths[0].to_string_lossy().into_owned())
+                }
+                _ => None,
+            };
+            let Some(path) = picked else { return };
+            this.update(cx, |model, cx| {
+                model.update_settings(cx, |s| {
+                    if record {
+                        s.record_dir = path;
+                    } else {
+                        s.log_dir = path;
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ── 落盘 ────────────────────────────────────────────────────────────
+
+    fn snapshot_sessions(&self) -> (Vec<SessionSnapshot>, usize) {
+        let snap = self
+            .sessions
+            .iter()
+            .map(SessionSnapshot::from_session)
+            .collect();
+        let idx = self
+            .sessions
+            .iter()
+            .position(|s| s.id == self.active_id)
+            .unwrap_or(0);
+        (snap, idx)
+    }
+
+    /// 400 ms 防抖后写盘；拖动滑块这类连续改动只会落盘一次。
+    pub fn schedule_persist(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PERSIST_DEBOUNCE).await;
+            this.update(cx, |model, _| model.save_config_now()).ok();
+        });
+        self.persist_task = Some(task);
+    }
+
+    /// 立即写盘（退出前调用，绕过防抖）。
+    pub fn save_config_now(&mut self) {
+        let (sessions, active_index) = self.snapshot_sessions();
+        self.settings.sessions = sessions;
+        self.settings.active_index = active_index;
+        let cfg = AppConfig {
+            commands: self.legacy_commands.clone(),
+            settings: self.settings.clone(),
+        };
+        if let Err(e) = self.registry.save_config(&cfg) {
+            eprintln!("[serialtools] 保存配置失败：{e}");
+        }
+    }
+
+    // ── 提示与确认 ──────────────────────────────────────────────────────
+
+    pub fn toast(&mut self, msg: &str, cx: &mut Context<Self>) {
+        self.toast = Some(SharedString::from(msg.to_string()));
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2200))
+                .await;
+            this.update(cx, |model, cx| {
+                model.toast = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.toast_task = Some(task);
+        cx.notify();
+    }
+
+    pub fn set_confirm(&mut self, request: ConfirmRequest, cx: &mut Context<Self>) {
+        self.confirm = Some(request);
+        cx.notify();
+    }
+
+    pub fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        cx.notify();
+    }
+
+    pub fn enable_renaming(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.renaming = Some(id.to_string());
+        cx.notify();
+    }
+
+    pub fn cancel_renaming(&mut self, cx: &mut Context<Self>) {
+        self.renaming = None;
+        cx.notify();
+    }
+}
+
+fn loop_key(sid: &str, item: &SendItem) -> String {
+    format!("{sid}|{}", util::item_key(item.hex, &item.text, &item.eol))
+}
+
+fn record_history(s: &mut Session, item: &SendItem) {
+    let key = util::item_key(item.hex, &item.text, &item.eol);
+    let mut next = Vec::with_capacity(s.history.len() + 1);
+    next.push(serialtools_core::types::HistoryItem {
+        key: key.clone(),
+        ts: util::now_ms(),
+        name: item.name.clone(),
+        text: item.text.clone(),
+        hex: item.hex,
+        eol: item.eol.clone(),
+    });
+    next.extend(s.history.iter().filter(|h| h.key != key).cloned());
+    next.truncate(HIST_LIMIT);
+    s.history = next;
+}
+
+/// 错误信息里带用户可见文本时，去掉 `Error:` 前缀。
+pub fn strip_error(text: &str) -> String {
+    text.trim_start_matches("Error:").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfirmRequest, LogFileState, file_delta};
+    use serialtools_core::types::{LineDir, LogLine};
+
+    fn line(id: u64, text: &str, eol: Option<&str>) -> LogLine {
+        LogLine {
+            id,
+            dir: LineDir::Rx,
+            ts: id,
+            text: text.into(),
+            hex_text: String::new(),
+            eol: eol.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn file_delta_writes_first_batch_with_trailing_line_pending() {
+        let (delta, st) = file_delta(&[line(1, "a", None), line(2, "b", None)], None, 0);
+        assert_eq!(delta, "00:00:00.001\tRX\ta\r\n00:00:00.002\tRX\tb");
+        assert_eq!(
+            st,
+            LogFileState {
+                id: 2,
+                written: 1,
+                pending: true
+            }
+        );
+    }
+
+    #[test]
+    fn file_delta_appends_only_new_characters_for_continuation() {
+        let (_, st) = file_delta(&[line(1, "ab", None)], None, 0);
+        let (delta, st2) = file_delta(&[line(1, "abcd", None)], Some(&st), 0);
+        assert_eq!(delta, "cd");
+        assert_eq!(st2.written, 4);
+    }
+
+    #[test]
+    fn file_delta_appends_following_lines_with_newline() {
+        let (_, st) = file_delta(&[line(1, "a", None)], None, 0);
+        let (delta, _) = file_delta(&[line(1, "a", None), line(2, "b", Some("\r\n"))], Some(&st), 0);
+        assert_eq!(delta, "\r\n00:00:00.002\tRX\tb\r\n");
+    }
+
+    #[test]
+    fn file_delta_closes_dangling_line_when_buffer_restarts() {
+        let (_, st) = file_delta(&[line(1, "a", None)], None, 0);
+        // 清屏后重新开始：找不到旧 id，先补换行再全量写
+        let (delta, _) = file_delta(&[line(9, "x", None)], Some(&st), 0);
+        assert!(delta.starts_with("\r\n"));
+        assert!(delta.ends_with("x"));
+    }
+
+    #[test]
+    fn confirm_texts_match_reference_wording() {
+        let c = ConfirmRequest::ExitApp { open_count: 1 };
+        assert_eq!(c.title(), "有 1 个接口仍在连接中");
+        assert_eq!(c.confirm_text(), "关闭并退出");
+        let c = ConfirmRequest::CloseSession {
+            id: "s".into(),
+            name: "COM3".into(),
+            waiting: false,
+        };
+        assert!(c.description().contains("COM3"));
+    }
+}

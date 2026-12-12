@@ -1,11 +1,12 @@
 //! GPUI 外壳入口。
 //!
-//! 装配顺序：初始化平台 → 读配置 → 应用主题 → 建窗口 → 组装外壳与日志面板。
+//! 装配顺序：初始化平台 → 读配置 → 应用主题 → 建窗口。
 //!
-//! 当前阶段：窗口、标题栏、三栏布局、主题、基础组件与日志面板已就位；
-//! 连接参数、发送区、会话列表等区域仍是占位，由后续模块填充。
+//! 窗口内先创建输入控件状态（需要 `Window`），再创建应用模型，最后创建外壳：
+//! 外壳把模型、输入状态、标题栏与三栏布局组装在一起，并把数据面接到日志面板。
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::*;
 
@@ -13,12 +14,14 @@ use serialtools_core::Registry;
 
 mod components;
 mod layout;
+mod model;
 mod theme;
 mod title_bar;
 mod views;
 mod window;
 
-use views::LogPanel;
+use model::AppModel;
+use views::inputs::Inputs;
 use window::AppShell;
 
 fn main() {
@@ -27,36 +30,19 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
 
-            let registry = Rc::new(Registry::new());
-            let settings = registry.load_config().settings;
+            let registry = Arc::new(Registry::new());
+            let config = registry.load_config();
+            let settings = config.settings.clone();
 
             // 主题必须在 gpui_kit::init 之后应用：init 之前调用 cx.design() 会 panic。
             theme::apply_theme(cx, &settings);
 
             let options = window::app_window_options_for(cx);
 
-            gpui_kit::open_window(options, cx, move |_window, cx| {
-                let log_panel = cx.new(|cx| {
-                    let mut panel = LogPanel::with_settings(settings.clone(), cx);
-                    // 日志时间戳按本地时区渲染；面板默认按 UTC。
-                    panel.set_tz_offset_minutes(
-                        jiff::ZonedDateTime::now().offset().seconds() / 60,
-                    );
-                    panel
-                });
-
-                cx.new(|cx| {
-                    let reg = registry.clone();
-                    let mut shell = AppShell::new(registry.clone(), settings.clone())
-                        .on_settings_changed(move |next| {
-                            // 布局拖拽 / 折叠后落盘，与 Tauri2 共用同一份配置文件
-                            let mut cfg = reg.load_config();
-                            cfg.settings = next.clone();
-                            let _ = reg.save_config(&cfg);
-                        });
-                    shell.set_log_panel(log_panel.clone());
-                    shell
-                })
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let inputs = Rc::new(Inputs::new(window, cx));
+                let model = cx.new(|cx| AppModel::new(registry.clone(), config.clone(), cx));
+                cx.new(|cx| AppShell::new(model, inputs, cx))
             })
             .detach();
         });

@@ -1,24 +1,28 @@
-//! 窗口外壳：无边框窗口选项、启动时的尺寸收敛、关闭拦截，以及把标题栏与
-//! 三栏骨架组装起来的集成入口 [`AppShell`]。
+//! 窗口外壳：无边框窗口选项、启动时的尺寸收敛、关闭拦截，以及把标题栏、
+//! 三栏骨架、各面板与模型组装起来的集成入口 [`AppShell`]。
 //!
-//! 行为参照 `Tauri2/src-tauri/src/window.rs`：
-//! - `decorations: false` → 这里用自绘标题栏（`appears_transparent`），系统标题栏隐藏；
-//! - `minWidth/minHeight` → [`MIN_WIDTH`] / [`MIN_HEIGHT`]；
-//! - `fit_and_center`：窗口比屏幕大时先收缩再居中；
-//! - `CloseRequested` 拦截：还有接口在连接 / 监听时阻止关闭，改为发出确认信号。
+//! 行为参照 `Tauri2/src-tauri/src/window.rs` 与 `App.tsx`：
+//! - `decorations: false` → 自绘标题栏，窗口按钮交给系统 hit-test；
+//! - 还有接口在连接 / 监听时拦截关闭，改为弹确认框；
+//! - 关闭前先把各会话的最新状态落盘。
 
 use std::rc::Rc;
 
+use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::searchable_list::SearchableVec;
+use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use serialtools_core::Registry;
-use serialtools_core::types::Settings;
+use serialtools_core::types::{NetMode, Tab, ThemeMode};
 
-use crate::layout::{LayoutHost, LayoutState, ResizeDrag, ResizeKind, render_layout};
+use crate::layout::{ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind, render_layout};
+use crate::model::{AppModel, ConfirmRequest, Page};
 use crate::title_bar::{TitleBarHost, render_title_bar};
-use crate::views::LogPanel;
+use crate::views::inputs::{Inputs, SelectOption, StSelectState, port_options};
+use crate::views::util;
+use crate::views::{left_column, modal, right_panel, send_bar, settings_page, sidebar};
 
 // ── 窗口尺寸 ────────────────────────────────────────────────────────────
 
@@ -47,8 +51,6 @@ pub fn default_bounds() -> Bounds<Pixels> {
 }
 
 /// 主窗口的窗口选项：无边框（自绘标题栏）+ 最小尺寸约束。
-///
-/// 需要按屏幕尺寸收敛时用 [`app_window_options_for`]。
 pub fn app_window_options() -> WindowOptions {
     let mut titlebar = TitleBar::title_bar_options();
     titlebar.title = Some(WINDOW_TITLE.into());
@@ -86,8 +88,6 @@ pub fn fit_and_center_bounds(cx: &App) -> Bounds<Pixels> {
 }
 
 /// 把期望边界收敛到屏幕内并居中。
-///
-/// 屏幕尺寸与窗口尺寸都是逻辑像素；收缩后的尺寸不低于最小尺寸。
 pub fn fit_bounds(desired: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
     let screen_w = f32::from(screen.size.width);
     let screen_h = f32::from(screen.size.height);
@@ -107,9 +107,6 @@ pub fn fit_bounds(desired: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pix
 }
 
 /// 窗口已打开后的兜底：仍然超出屏幕时收缩到屏幕内。
-///
-/// GPUI 的平台窗口没有「设置位置」的接口，所以这里只能收缩、不能重新居中；
-/// 居中请用 [`app_window_options_for`] 在开窗前算好边界。
 pub fn fit_and_center(window: &mut Window, cx: &App) {
     if window.is_maximized() {
         return;
@@ -133,10 +130,10 @@ pub fn quit_app(cx: &mut App) {
 
 /// 注册关闭拦截：标题栏 ✕、Alt+F4、任务栏关闭都会走到这里。
 ///
-/// - `open_count` 返回仍在连接 / 监听的会话数；`> 0` 时阻止关闭并调用 `on_intercept`
-///   （对应 Tauri2 的 `close-confirm` 事件），由外壳弹确认框；
+/// - `open_count` 返回仍在连接 / 监听的会话数；`> 0` 时阻止关闭并调用 `on_intercept`，
+///   由外壳弹确认框；
 /// - 确认后外壳调用 [`AppShell::confirm_close`] 才会真正关闭；
-/// - 没有连接时调用 `on_allow`（外壳可在这里落盘）并放行。
+/// - 没有连接时调用 `on_allow`（外壳在这里落盘）并放行。
 pub fn install_close_guard<V: 'static>(
     window: &Window,
     cx: &App,
@@ -163,86 +160,93 @@ pub fn install_close_guard<V: 'static>(
     });
 }
 
-/// 读取仍在连接 / 监听的会话数。
-///
-/// 关闭拦截跑在平台消息回调里，这里多一层防御：core 抛异常时按「没有连接」处理，
-/// 避免一次关闭请求把整个外壳带崩。
-fn safe_open_count(registry: &Registry) -> usize {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| registry.open_count())) {
-        Ok(count) => count,
-        Err(_) => {
-            eprintln!("[serialtools] Registry::open_count() 抛出异常，关闭拦截按 0 处理");
-            0
-        }
-    }
-}
-
-/// 关闭被拦截时发出的确认信号（对应 Tauri2 的 `close-confirm` 事件）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CloseConfirmRequested {
-    /// 仍在连接 / 监听中的会话数
-    pub open_count: usize,
-}
-
 // ── 集成入口 ────────────────────────────────────────────────────────────
 
-/// 应用外壳：自绘标题栏 + 三栏骨架。
+/// 输入同步的失效键：这些字段变化时才把模型值写回控件。
+type SyncKey = (String, Tab, NetMode, bool, Option<String>);
+
+/// 一次同步所需的全部字段快照。
 ///
-/// `main.rs` 只需要：
-/// ```ignore
-/// gpui_kit::open_window(window::app_window_options_for(cx), cx, |_, cx| {
-///     cx.new(|_| AppShell::new(registry.clone(), settings))
-/// })
-/// .detach();
-/// ```
+/// 先把模型里的值全部取出来，再改控件：`set_*` 需要 `&mut App`，
+/// 与 `model.read(cx)` 的不可变借用不能同时存在。
+struct FieldSnapshot {
+    id: String,
+    tab: Tab,
+    mode: NetMode,
+    delim_enabled: bool,
+    renaming: Option<String>,
+    draft: String,
+    net_host: String,
+    local_host: String,
+    net_port: String,
+    local_port: String,
+    gap_ms: String,
+    loop_ms: String,
+    delim_start: String,
+    delim_end: String,
+    accent: String,
+    serial_port: String,
+    baud: String,
+    data_bits: String,
+    parity: String,
+    stop_bits: String,
+    flow: String,
+    encoding: String,
+    eol: String,
+    ports: Vec<serialtools_core::PortItem>,
+}
+
+/// 应用外壳。
 pub struct AppShell {
-    registry: Rc<Registry>,
-    /// 完整配置：布局改动后回写到这里，再交给 [`AppShell::on_settings_changed`] 落盘
-    settings: Settings,
+    model: Entity<AppModel>,
+    inputs: Rc<Inputs>,
     layout: LayoutState,
     drag: Option<ResizeDrag>,
-    session_label: Option<SharedString>,
-    /// 被拦截的关闭请求：待确认的连接数
-    close_confirm: Option<usize>,
     close_guard_installed: bool,
-    settings_sink: Option<Rc<dyn Fn(&Settings)>>,
+    subscriptions_installed: bool,
     before_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
-    /// 中间栏上部的日志面板；未注入时回退到占位。
-    log_panel: Option<Entity<LogPanel>>,
+    /// 上一次把模型值写回控件时的状态签名
+    sync_key: Option<SyncKey>,
+    /// 上一次重建端口下拉时的候选签名
+    ports_sig: Option<Vec<(String, String)>>,
+    /// 缓存的页面 / 标题栏信息：`LayoutHost` / `TitleBarHost` 的只读方法不带上下文，
+    /// 每帧渲染前刷新这几个字段
+    page: Page,
+    session_label: Option<SharedString>,
+    dark: bool,
 }
 
 impl AppShell {
-    /// `settings` 里的分栏字段决定初始布局。
-    pub fn new(registry: Rc<Registry>, settings: Settings) -> Self {
-        let layout = LayoutState::from_settings(&settings);
+    pub fn new(model: Entity<AppModel>, inputs: Rc<Inputs>, cx: &App) -> Self {
+        let layout = LayoutState::from_settings(model.read(cx).settings());
         Self {
-            registry,
-            settings,
+            model,
+            inputs,
             layout,
             drag: None,
-            session_label: None,
-            close_confirm: None,
             close_guard_installed: false,
-            settings_sink: None,
+            subscriptions_installed: false,
             before_close: None,
-            log_panel: None,
+            sync_key: None,
+            ports_sig: None,
+            page: Page::Session,
+            session_label: None,
+            dark: false,
         }
     }
 
-    /// 注入日志面板，替换中间栏上部的占位。
-    pub fn set_log_panel(&mut self, panel: Entity<LogPanel>) {
-        self.log_panel = Some(panel);
+    pub fn model(&self) -> &Entity<AppModel> {
+        &self.model
     }
 
-    /// 取出日志面板（数据面接线用）。
-    pub fn log_panel(&self) -> Option<&Entity<LogPanel>> {
-        self.log_panel.as_ref()
-    }
-
-    /// 布局或折叠状态变化后调用：外壳据此落盘。
-    pub fn on_settings_changed(mut self, f: impl Fn(&Settings) + 'static) -> Self {
-        self.settings_sink = Some(Rc::new(f));
-        self
+    /// 刷新给无上下文 trait 方法使用的缓存字段。
+    fn refresh_cache(&mut self, cx: &App) {
+        let app = self.model.read(cx);
+        self.page = app.page();
+        self.session_label = app
+            .active()
+            .map(|s| SharedString::from(AppModel::display_name(s)));
+        self.dark = app.settings().theme == ThemeMode::Dark;
     }
 
     /// 窗口真正关闭前调用（刷新各会话状态、停止录制等）。
@@ -251,70 +255,15 @@ impl AppShell {
         self
     }
 
-    /// 当前配置（含布局改动）。
-    pub fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
-    /// 整体替换配置并按新配置重排布局。
-    pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
-        self.layout = LayoutState::from_settings(&settings);
-        self.settings = settings;
-        cx.notify();
-    }
-
-    /// 当前布局尺寸状态。
-    pub fn layout(&self) -> &LayoutState {
-        &self.layout
-    }
-
-    /// 标题栏左侧显示的会话标签。
-    pub fn session_label(&self) -> Option<SharedString> {
-        self.session_label.clone()
-    }
-
-    /// 更新标题栏上的当前会话标签。
-    pub fn set_session_label(&mut self, label: Option<SharedString>, cx: &mut Context<Self>) {
-        self.session_label = label;
-        cx.notify();
-    }
-
-    /// 正在等待确认的关闭请求：返回仍在连接 / 监听中的会话数。
-    pub fn close_confirm(&self) -> Option<usize> {
-        self.close_confirm
-    }
-
-    /// 主动请求关闭（与标题栏 ✕ / Alt+F4 走同一套判定）。
-    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = safe_open_count(&self.registry);
-        if open > 0 {
-            self.on_close_intercepted(open, cx);
-        } else {
-            self.confirm_close(window, cx);
-        }
-    }
-
     /// 用户确认后真正关闭窗口。
     pub fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_confirm = None;
-        self.flush_before_close(window, cx);
-        window.remove_window();
-        cx.notify();
-    }
-
-    /// 用户取消关闭。
-    pub fn cancel_close(&mut self, cx: &mut Context<Self>) {
-        self.close_confirm = None;
-        cx.notify();
-    }
-
-    /// 把布局写回配置并通知落盘。
-    fn commit_layout(&mut self, cx: &mut Context<Self>) {
-        self.layout.write_into(&mut self.settings);
-        if let Some(sink) = self.settings_sink.clone() {
-            sink(&self.settings);
+        self.model.update(cx, |m, _| m.save_config_now());
+        if let Some(hook) = self.before_close.clone() {
+            hook(window, cx);
         }
-        cx.notify();
+        self.model.update(cx, |m, cx| m.cancel_confirm(cx));
+        window.remove_window();
+        cx.quit();
     }
 
     fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,32 +272,509 @@ impl AppShell {
         }
     }
 
-    fn on_close_intercepted(&mut self, open_count: usize, cx: &mut Context<Self>) {
-        self.close_confirm = Some(open_count);
-        cx.emit(CloseConfirmRequested { open_count });
-        cx.notify();
+    /// 主动请求关闭（与标题栏 ✕ / Alt+F4 走同一套判定）。
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.model.read(cx).open_count();
+        if open > 0 {
+            self.model.update(cx, |m, cx| {
+                m.set_confirm(ConfirmRequest::ExitApp { open_count: open }, cx)
+            });
+        } else {
+            self.confirm_close(window, cx);
+        }
     }
 
-    /// 首帧渲染时注册一次关闭拦截。
+    fn commit_layout(&mut self, cx: &mut Context<Self>) {
+        let layout = self.layout.clone();
+        self.model.update(cx, |m, cx| {
+            m.set_layout(
+                layout.side_w,
+                layout.left_w,
+                layout.right_w,
+                layout.side_collapsed,
+                layout.right_collapsed,
+                layout.preset_ratio,
+                layout.send_height,
+                cx,
+            );
+        });
+    }
+
+    // ── 首帧注册 ────────────────────────────────────────────────────────
+
     fn ensure_close_guard(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.close_guard_installed {
             return;
         }
         self.close_guard_installed = true;
 
-        let registry = self.registry.clone();
+        let model = self.model.clone();
         install_close_guard(
             window,
             &**cx,
             &cx.entity(),
-            move |_view, _cx| safe_open_count(&registry),
-            |view, open, _window, cx| view.on_close_intercepted(open, cx),
-            |view, window, cx| view.flush_before_close(window, cx),
+            move |_view, cx| model.read(cx).open_count(),
+            |view, open, _window, cx| {
+                let model = view.model.clone();
+                model.update(cx, |m, cx| {
+                    m.set_confirm(ConfirmRequest::ExitApp { open_count: open }, cx)
+                });
+            },
+            |view, window, cx| {
+                view.model.update(cx, |m, _| m.save_config_now());
+                view.flush_before_close(window, cx);
+                cx.quit();
+            },
         );
     }
-}
 
-impl EventEmitter<CloseConfirmRequested> for AppShell {}
+    fn ensure_subscriptions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subscriptions_installed {
+            return;
+        }
+        self.subscriptions_installed = true;
+
+        // 模型变化 → 外壳重绘
+        let model = self.model.clone();
+        cx.observe(&model, |_this, _model, cx| cx.notify()).detach();
+
+        // 发送框
+        let draft = self.inputs.draft.clone();
+        cx.subscribe_in(&draft, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let text = state.read(cx).value().to_string();
+                this.model.update(cx, |m, cx| m.set_draft(text, cx));
+            }
+        })
+        .detach();
+
+        // 侧栏重命名：回车或失焦提交
+        let rename = self.inputs.rename.clone();
+        cx.subscribe_in(&rename, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let Some(id) = this.model.read(cx).renaming.clone() else {
+                    return;
+                };
+                let value = state.read(cx).value().to_string();
+                this.model.update(cx, |m, cx| m.rename_session(&id, &value, cx));
+            }
+        })
+        .detach();
+
+        // 文本输入 → 模型
+        let net_host = self.inputs.net_host.clone();
+        cx.subscribe_in(&net_host, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                this.model.update(cx, |m, cx| m.patch_net(cx, |p| p.host = v));
+            }
+        })
+        .detach();
+
+        let local_host = self.inputs.local_host.clone();
+        cx.subscribe_in(&local_host, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                this.model
+                    .update(cx, |m, cx| m.patch_net(cx, |p| p.local_host = v));
+            }
+        })
+        .detach();
+
+        let net_port = self.inputs.net_port.clone();
+        cx.subscribe_in(&net_port, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                if let Some(port) = left_column::parse_port(&v, false) {
+                    this.model
+                        .update(cx, |m, cx| m.patch_net(cx, |p| p.port = port));
+                }
+            }
+        })
+        .detach();
+
+        let local_port = self.inputs.local_port.clone();
+        cx.subscribe_in(&local_port, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                if let Some(port) = left_column::parse_port(&v, true) {
+                    this.model
+                        .update(cx, |m, cx| m.patch_net(cx, |p| p.local_port = port));
+                }
+            }
+        })
+        .detach();
+
+        let gap_ms = self.inputs.gap_ms.clone();
+        cx.subscribe_in(&gap_ms, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
+                    this.model
+                        .update(cx, |m, cx| m.patch_recv(cx, |r| r.frame_rules.gap.gap_ms = ms));
+                }
+            }
+        })
+        .detach();
+
+        let loop_ms = self.inputs.loop_ms.clone();
+        cx.subscribe_in(&loop_ms, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                if let Some(ms) = left_column::parse_u32(&v, 10, 60_000) {
+                    this.model.update(cx, |m, cx| {
+                        m.patch_send(cx, |s| s.loop_ms = ms);
+                        m.sync_timers(cx);
+                    });
+                }
+            }
+        })
+        .detach();
+
+        let delim_start = self.inputs.delim_start.clone();
+        cx.subscribe_in(&delim_start, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                this.model.update(cx, |m, cx| {
+                    m.patch_recv(cx, |r| r.frame_rules.delimiter.start_hex = v)
+                });
+            }
+        })
+        .detach();
+
+        let delim_end = self.inputs.delim_end.clone();
+        cx.subscribe_in(&delim_end, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                this.model.update(cx, |m, cx| {
+                    m.patch_recv(cx, |r| r.frame_rules.delimiter.end_hex = v)
+                });
+            }
+        })
+        .detach();
+
+        let accent = self.inputs.accent.clone();
+        cx.subscribe_in(&accent, window, |this, state, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = state.read(cx).value().trim().to_string();
+                if crate::theme::parse_hex(&v).is_some() {
+                    this.model
+                        .update(cx, |m, cx| m.update_settings(cx, |s| s.accent = v));
+                }
+            }
+        })
+        .detach();
+
+        // 下拉选择
+        self.bind_select(window, cx, &self.inputs.port.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_serial(cx, |p| p.port = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.baud.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_serial(cx, |p| p.baud = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.data_bits.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_serial(cx, |p| p.data_bits = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.parity.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_serial(cx, |p| p.parity = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.stop_bits.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_serial(cx, |p| p.stop_bits = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.flow.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_serial(cx, |p| p.flow = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.net_mode.clone(), |this, v, _w, cx| {
+            let mode = match v {
+                "tcp-server" => NetMode::TcpServer,
+                "udp" => NetMode::Udp,
+                _ => NetMode::TcpClient,
+            };
+            this.model.update(cx, |m, cx| m.patch_net(cx, |p| p.mode = mode));
+        });
+        self.bind_select(window, cx, &self.inputs.encoding.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_recv(cx, |r| r.encoding = v.to_string()));
+        });
+        self.bind_select(window, cx, &self.inputs.eol.clone(), |this, v, _w, cx| {
+            this.model
+                .update(cx, |m, cx| m.patch_send(cx, |s| s.eol = v.to_string()));
+        });
+
+        // 首帧同步一次控件值
+        self.sync_inputs(window, cx);
+    }
+
+    fn bind_select(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        state: &Entity<StSelectState>,
+        handler: fn(&mut Self, &str, &mut Window, &mut Context<Self>),
+    ) {
+        let state = state.clone();
+        cx.subscribe_in(
+            &state,
+            window,
+            move |this, _state, ev: &SelectEvent<SearchableVec<SelectOption>>, window, cx| {
+                if let SelectEvent::Confirm(Some(value)) = ev {
+                    let value = value.to_string();
+                    handler(this, &value, window, cx);
+                }
+            },
+        )
+        .detach();
+    }
+
+    // ── 模型 → 控件 ────────────────────────────────────────────────────
+
+    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = {
+            let m = self.model.read(cx);
+            let s = m.active();
+            let ports = m.ports().to_vec();
+            s.map(|s| FieldSnapshot {
+                id: m.active_id().to_string(),
+                tab: s.tab,
+                mode: s.params.net.mode,
+                delim_enabled: s.recv.frame_rules.delimiter.enabled,
+                renaming: m.renaming.clone(),
+                draft: s.draft.clone(),
+                net_host: s.params.net.host.clone(),
+                local_host: s.params.net.local_host.clone(),
+                net_port: s.params.net.port.to_string(),
+                local_port: s.params.net.local_port.to_string(),
+                gap_ms: s.recv.frame_rules.gap.gap_ms.to_string(),
+                loop_ms: s.send.loop_ms.to_string(),
+                delim_start: s.recv.frame_rules.delimiter.start_hex.clone(),
+                delim_end: s.recv.frame_rules.delimiter.end_hex.clone(),
+                accent: m.settings().accent.clone(),
+                serial_port: s.params.serial.port.clone(),
+                baud: s.params.serial.baud.clone(),
+                data_bits: s.params.serial.data_bits.clone(),
+                parity: s.params.serial.parity.clone(),
+                stop_bits: s.params.serial.stop_bits.clone(),
+                flow: s.params.serial.flow.clone(),
+                encoding: s.recv.encoding.clone(),
+                eol: s.send.eol.clone(),
+                ports,
+            })
+        };
+        let Some(f) = fields else {
+            return;
+        };
+
+        // 发送框内容可能被「填充」改动：与模型不一致时同步（set_value 不触发 Change）
+        {
+            let current = self.inputs.draft.read(cx).value().to_string();
+            if current != f.draft {
+                set_textarea(&self.inputs.draft, &f.draft, window, cx);
+            }
+        }
+
+        let key: SyncKey = (
+            f.id.clone(),
+            f.tab,
+            f.mode,
+            f.delim_enabled,
+            f.renaming.clone(),
+        );
+        let ports_sig: Vec<(String, String)> = f
+            .ports
+            .iter()
+            .map(|p| (p.name.clone(), p.desc.clone()))
+            .collect();
+        let ports_changed = self.ports_sig.as_ref() != Some(&ports_sig);
+        if self.sync_key.as_ref() == Some(&key) && !ports_changed {
+            return;
+        }
+
+        set_input(&self.inputs.net_host, &f.net_host, window, cx);
+        set_input(&self.inputs.local_host, &f.local_host, window, cx);
+        set_input(&self.inputs.net_port, &f.net_port, window, cx);
+        set_input(&self.inputs.local_port, &f.local_port, window, cx);
+        set_input(&self.inputs.gap_ms, &f.gap_ms, window, cx);
+        set_input(&self.inputs.loop_ms, &f.loop_ms, window, cx);
+        set_input(&self.inputs.delim_start, &f.delim_start, window, cx);
+        set_input(&self.inputs.delim_end, &f.delim_end, window, cx);
+        set_input(&self.inputs.accent, &f.accent, window, cx);
+
+        set_select(&self.inputs.baud, &f.baud, window, cx);
+        set_select(&self.inputs.data_bits, &f.data_bits, window, cx);
+        set_select(&self.inputs.parity, &f.parity, window, cx);
+        set_select(&self.inputs.stop_bits, &f.stop_bits, window, cx);
+        set_select(&self.inputs.flow, &f.flow, window, cx);
+        set_select(
+            &self.inputs.net_mode,
+            match f.mode {
+                NetMode::TcpClient => "tcp-client",
+                NetMode::TcpServer => "tcp-server",
+                NetMode::Udp => "udp",
+            },
+            window,
+            cx,
+        );
+        set_select(&self.inputs.encoding, &f.encoding, window, cx);
+        set_select(&self.inputs.eol, &f.eol, window, cx);
+
+        if ports_changed {
+            let options = port_options(&f.ports, &f.serial_port);
+            self.inputs.port.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(options), window, cx)
+            });
+        }
+        set_select(&self.inputs.port, &f.serial_port, window, cx);
+
+        if let Some(rename_id) = f.renaming {
+            let name = self
+                .model
+                .read(cx)
+                .session(&rename_id)
+                .map(AppModel::display_name)
+                .unwrap_or_default();
+            set_input(&self.inputs.rename, name, window, cx);
+            self.inputs.rename.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+        }
+
+        self.sync_key = Some(key);
+        self.ports_sig = Some(ports_sig);
+    }
+
+    // ── 键盘 ────────────────────────────────────────────────────────────
+
+    fn any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        let handles: Vec<FocusHandle> = vec![
+            self.inputs.draft.read(cx).focus_handle(cx),
+            self.inputs.rename.read(cx).focus_handle(cx),
+            self.inputs.net_host.read(cx).focus_handle(cx),
+            self.inputs.local_host.read(cx).focus_handle(cx),
+            self.inputs.net_port.read(cx).focus_handle(cx),
+            self.inputs.local_port.read(cx).focus_handle(cx),
+            self.inputs.gap_ms.read(cx).focus_handle(cx),
+            self.inputs.loop_ms.read(cx).focus_handle(cx),
+            self.inputs.delim_start.read(cx).focus_handle(cx),
+            self.inputs.delim_end.read(cx).focus_handle(cx),
+            self.inputs.preset_name.read(cx).focus_handle(cx),
+            self.inputs.preset_text.read(cx).focus_handle(cx),
+            self.inputs.accent.read(cx).focus_handle(cx),
+        ];
+        handles.iter().any(|h| *h == focused)
+    }
+
+    fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).capturing.is_some() {
+            if let Some(combo) = util::combo_from_keystroke(&ev.keystroke) {
+                self.model.update(cx, |m, cx| m.capture_shortcut(combo, cx));
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
+
+        let settings = self.model.read(cx).settings().clone();
+        let hit = |key: serialtools_core::types::ShortcutId| {
+            settings
+                .shortcuts
+                .get(&key)
+                .map(|combo| !combo.is_empty() && util::combo_matches(&ev.keystroke, combo))
+                .unwrap_or(false)
+        };
+        use serialtools_core::types::ShortcutId as K;
+
+        if hit(K::Send) {
+            self.model.update(cx, |m, cx| m.send_draft(cx));
+        } else if hit(K::NewSession) {
+            self.model.update(cx, |m, cx| m.add_session(cx));
+        } else if hit(K::TogglePause) {
+            self.model.update(cx, |m, cx| m.toggle_pause(cx));
+        } else if hit(K::ClearLog) {
+            self.model.update(cx, |m, cx| m.clear_log(cx));
+        } else if hit(K::ToggleRecord) {
+            let direct = settings.record_direct_shortcut;
+            self.model
+                .update(cx, |m, cx| m.toggle_record(direct, window, cx));
+        } else if hit(K::ToggleConfig) {
+            self.model.update(cx, |m, cx| m.toggle_config_page(cx));
+        } else if hit(K::ToggleRight) {
+            self.layout.toggle_right();
+            self.commit_layout(cx);
+        } else if hit(K::StopLoops) && !self.any_input_focused(window, cx) {
+            self.model.update(cx, |m, cx| m.stop_loops(cx));
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+
+    fn render_confirm(&self, request: &ConfirmRequest, cx: &mut Context<AppShell>) -> AnyElement {
+        let on_cancel = cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.model.update(cx, |m, cx| m.cancel_confirm(cx));
+        });
+        let title = request.title();
+        let description = request.description();
+        let confirm_text = request.confirm_text();
+
+        match request.clone() {
+            ConfirmRequest::ExitApp { .. } => {
+                let on_confirm = cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.confirm_close(window, cx);
+                });
+                modal::confirm_overlay(
+                    &title,
+                    &description,
+                    confirm_text,
+                    cx,
+                    on_confirm,
+                    on_cancel,
+                )
+            }
+            ConfirmRequest::CloseSession { id, .. } => {
+                let on_confirm = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.model.update(cx, |m, cx| {
+                        m.cancel_confirm(cx);
+                        m.close_session(&id, cx);
+                    });
+                });
+                modal::confirm_overlay(
+                    &title,
+                    &description,
+                    confirm_text,
+                    cx,
+                    on_confirm,
+                    on_cancel,
+                )
+            }
+            ConfirmRequest::DeletePreset { id, .. } => {
+                let on_confirm = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.model.update(cx, |m, cx| {
+                        m.cancel_confirm(cx);
+                        m.remove_preset(&id, cx);
+                    });
+                });
+                modal::confirm_overlay(
+                    &title,
+                    &description,
+                    confirm_text,
+                    cx,
+                    on_confirm,
+                    on_cancel,
+                )
+            }
+        }
+    }
+}
 
 impl LayoutHost for AppShell {
     fn layout(&self) -> &LayoutState {
@@ -357,6 +783,10 @@ impl LayoutHost for AppShell {
 
     fn resizing_kind(&self) -> Option<ResizeKind> {
         self.drag.as_ref().map(|drag| drag.kind)
+    }
+
+    fn content_page(&self) -> Option<ContentPage> {
+        (self.page == Page::Config).then_some(ContentPage::Config)
     }
 
     fn begin_resize(
@@ -368,9 +798,7 @@ impl LayoutHost for AppShell {
     ) {
         let viewport = window.viewport_size();
         let gap = self.layout.pane_gap;
-        // 可分配总宽：扣掉左右外边距与三条分界线
         let avail_width = f32::from(viewport.width) - gap * 5.0;
-        // 可分配总高：扣掉标题栏与上下外边距
         let avail_height =
             f32::from(viewport.height) - f32::from(TITLE_BAR_HEIGHT) - gap * 3.0;
 
@@ -391,7 +819,6 @@ impl LayoutHost for AppShell {
         cx: &mut Context<Self>,
     ) {
         if let Some(drag) = self.drag.as_ref() {
-            // 拖动过程中只改本地状态，松手才写配置
             self.layout = drag.apply(position);
             cx.notify();
         }
@@ -413,11 +840,33 @@ impl LayoutHost for AppShell {
         self.commit_layout(cx);
     }
 
-    fn log_slot(&self, _cx: &mut Context<Self>) -> AnyElement {
-        match &self.log_panel {
-            Some(panel) => panel.clone().into_any_element(),
-            None => crate::layout::placeholder("日志区", _cx),
-        }
+    fn sidebar_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        sidebar::render_sidebar(&self.model, &self.inputs, self.layout.side_collapsed, cx)
+    }
+
+    fn left_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        left_column::render_left_column(&self.model, &self.inputs, cx)
+    }
+
+    fn log_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.model.read(cx).active_id().to_string();
+        self.model.update(cx, |m, cx| m.panel_for(&id, cx)).into_any_element()
+    }
+
+    fn send_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        send_bar::render_send_bar(&self.model, &self.inputs, cx)
+    }
+
+    fn preset_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        right_panel::render_presets(&self.model, &self.inputs, cx)
+    }
+
+    fn history_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        right_panel::render_history(&self.model, cx)
+    }
+
+    fn page_slot(&self, cx: &mut Context<Self>) -> AnyElement {
+        settings_page::render_settings_page(&self.model, &self.inputs, cx)
     }
 }
 
@@ -445,29 +894,57 @@ impl TitleBarHost for AppShell {
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         AppShell::request_close(self, window, cx);
     }
+
+    fn show_theme_toggle(&self) -> bool {
+        true
+    }
+
+    fn is_dark(&self) -> bool {
+        self.dark
+    }
+
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            m.update_settings(cx, |s| {
+                s.theme = match s.theme {
+                    ThemeMode::Dark => ThemeMode::Light,
+                    ThemeMode::Light => ThemeMode::Dark,
+                }
+            })
+        });
+    }
 }
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_cache(cx);
         self.ensure_close_guard(window, cx);
+        self.ensure_subscriptions(window, cx);
+        self.sync_inputs(window, cx);
 
         let resizing = self.resizing_kind();
         let cursor = resizing.map(ResizeKind::cursor).unwrap_or_default();
-        let on_move = cx.listener(
-            |this, ev: &MouseMoveEvent, window, cx| {
-                if ev.pressed_button == Some(MouseButton::Left) {
-                    this.update_resize(ev.position, window, cx);
-                } else {
-                    // 指针在窗口外松开时收不到 mouse up：按键状态一变就收尾
-                    this.end_resize(window, cx);
-                }
-            },
-        );
+        let on_move = cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                this.update_resize(ev.position, window, cx);
+            } else {
+                this.end_resize(window, cx);
+            }
+        });
         let on_up = cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_resize(window, cx));
         let on_up_out =
             cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_resize(window, cx));
+        let on_key = cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            this.handle_key(ev, window, cx)
+        });
 
         let background = cx.theme().background;
+
+        let confirm = self.model.read(cx).confirm().cloned();
+        let toast = self.model.read(cx).toast_text().cloned();
+        let confirm_el = confirm
+            .as_ref()
+            .map(|request| self.render_confirm(request, cx));
 
         div()
             .id("app-shell")
@@ -476,9 +953,9 @@ impl Render for AppShell {
             .flex()
             .flex_col()
             .bg(background)
+            .capture_key_down(on_key)
             .child(render_title_bar(self, window, cx))
             .child(render_layout(self, cx))
-            // 拖动期间铺一层全窗口捕获层，接管指针移动与松开
             .when(resizing.is_some(), |this| {
                 this.child(
                     div()
@@ -491,5 +968,44 @@ impl Render for AppShell {
                         .on_mouse_up_out(MouseButton::Left, on_up_out),
                 )
             })
+            .when_some(confirm_el, |this, el| this.child(el))
+            .when_some(toast, |this, text| {
+                this.child(modal::toast_overlay(&text, cx))
+            })
     }
+}
+
+fn set_input(
+    state: &Entity<gpui_kit::component::input::InputState>,
+    value: impl AsRef<str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let value = SharedString::from(value.as_ref().to_string());
+    state.update(cx, |state, cx| {
+        if state.value() != value {
+            state.set_value(value, window, cx);
+        }
+    });
+}
+
+fn set_textarea(
+    state: &Entity<gpui_kit::component::input::TextareaState>,
+    value: impl AsRef<str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let value = SharedString::from(value.as_ref().to_string());
+    state.update(cx, |state, cx| {
+        if state.value() != value {
+            state.set_value(value, window, cx);
+        }
+    });
+}
+
+fn set_select(state: &Entity<StSelectState>, value: &str, window: &mut Window, cx: &mut App) {
+    let value: SharedString = value.to_string().into();
+    state.update(cx, |state, cx| {
+        state.set_selected_value(&value, window, cx);
+    });
 }

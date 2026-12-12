@@ -1,0 +1,207 @@
+//! 需要跨帧保持的输入控件状态。
+//!
+//! `InputState` / `SelectState` 都是 `Entity`，必须在有 `Window` 的地方创建一次，
+//! 之后每帧复用；这里在开窗时统一建好，外壳按当前会话同步显示值。
+//!
+//! 同步方向是单向的：**模型 → 控件**只在切换会话 / 切换连接类型时做一次
+//! （`set_value` 不触发 `Change` 事件），**控件 → 模型**通过订阅 `InputEvent::Change`
+//! 与 `SelectEvent::Confirm` 完成。
+
+use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::*;
+
+pub use crate::components::{SelectOption, StSelectState};
+use crate::components::{new_select_state, new_textarea_state};
+
+/// 波特率候选（与 Tauri2 的 `BAUDS` 一致）。
+pub const BAUDS: [&str; 11] = [
+    "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200", "230400", "460800",
+    "921600",
+];
+
+pub fn baud_options() -> Vec<SelectOption> {
+    BAUDS.iter().map(|b| SelectOption::simple(*b)).collect()
+}
+
+pub fn data_bit_options() -> Vec<SelectOption> {
+    ["8", "7", "6", "5"]
+        .iter()
+        .map(|v| SelectOption::simple(*v))
+        .collect()
+}
+
+pub fn parity_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::new("none", "无"),
+        SelectOption::new("odd", "奇"),
+        SelectOption::new("even", "偶"),
+    ]
+}
+
+pub fn stop_bit_options() -> Vec<SelectOption> {
+    ["1", "2"].iter().map(|v| SelectOption::simple(*v)).collect()
+}
+
+pub fn flow_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::new("none", "无"),
+        SelectOption::new("hardware", "RTS/CTS"),
+        SelectOption::new("software", "XON/XOFF"),
+    ]
+}
+
+pub fn net_mode_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::new("tcp-client", "TCP 客户端"),
+        SelectOption::new("tcp-server", "TCP 服务端"),
+        SelectOption::new("udp", "UDP"),
+    ]
+}
+
+pub fn encoding_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::new("utf-8", "UTF-8"),
+        SelectOption::new("gbk", "GBK"),
+        SelectOption::new("ascii", "ASCII"),
+    ]
+}
+
+pub fn eol_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::new("", "无"),
+        SelectOption::new("\\r\\n", "\\r\\n"),
+        SelectOption::new("\\n", "\\n"),
+        SelectOption::new("\\r", "\\r"),
+    ]
+}
+
+/// 每个会话对应一个端口的候选（端口列表刷新时重建）。
+pub fn port_options(list: &[serialtools_core::PortItem], current: &str) -> Vec<SelectOption> {
+    let mut out: Vec<SelectOption> = list
+        .iter()
+        .map(|p| {
+            let label = if p.desc.trim().is_empty() {
+                p.name.clone()
+            } else {
+                format!("{} ({})", p.name, p.desc)
+            };
+            SelectOption::new(p.name.clone(), label)
+        })
+        .collect();
+    if !current.trim().is_empty() && !out.iter().any(|o| o.value.as_ref() == current) {
+        out.insert(0, SelectOption::simple(current));
+    }
+    out
+}
+
+/// 全部需要跨帧保持的输入状态。
+pub struct Inputs {
+    /// 发送框（多行）
+    pub draft: Entity<TextareaState>,
+    /// 侧栏重命名
+    pub rename: Entity<InputState>,
+    /// 网络端口 / 本地端口（可直接输入）
+    pub net_port: Entity<InputState>,
+    pub local_port: Entity<InputState>,
+    /// 断帧间隔 / 循环间隔（可直接输入）
+    pub gap_ms: Entity<InputState>,
+    pub loop_ms: Entity<InputState>,
+    /// 网络远端 / 监听地址
+    pub net_host: Entity<InputState>,
+    /// 本地绑定 IP
+    pub local_host: Entity<InputState>,
+    /// 起止标记断帧：起始标记
+    pub delim_start: Entity<InputState>,
+    /// 起止标记断帧：结束标记
+    pub delim_end: Entity<InputState>,
+    /// 新增预设：名称
+    pub preset_name: Entity<InputState>,
+    /// 新增预设：内容
+    pub preset_text: Entity<InputState>,
+    /// 主题色十六进制输入
+    pub accent: Entity<InputState>,
+
+    pub port: Entity<StSelectState>,
+    pub baud: Entity<StSelectState>,
+    pub data_bits: Entity<StSelectState>,
+    pub parity: Entity<StSelectState>,
+    pub stop_bits: Entity<StSelectState>,
+    pub flow: Entity<StSelectState>,
+    pub net_mode: Entity<StSelectState>,
+    pub encoding: Entity<StSelectState>,
+    pub eol: Entity<StSelectState>,
+}
+
+impl Inputs {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        let draft = new_textarea_state(
+            window,
+            cx,
+            "输入要发送的内容；HEX 发送时用空格分隔，如 AA 55 01 02",
+        );
+
+        Self {
+            draft,
+            rename: text_state(window, cx, "名称"),
+            net_port: text_state(window, cx, "6000"),
+            local_port: text_state(window, cx, "0"),
+            gap_ms: text_state(window, cx, "50"),
+            loop_ms: text_state(window, cx, "1000"),
+            net_host: text_state(window, cx, "127.0.0.1"),
+            local_host: text_state(window, cx, "留空自动"),
+            delim_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
+            delim_end: text_state(window, cx, "如 0D 0A"),
+            preset_name: text_state(window, cx, "例如：读状态"),
+            preset_text: text_state(window, cx, "AT+STATUS? 或 01 03 00 00"),
+            accent: text_state(window, cx, "#5b4be0"),
+            port: new_select_state(Vec::new(), None, window, cx),
+            baud: new_select_state(baud_options(), None, window, cx),
+            data_bits: new_select_state(data_bit_options(), None, window, cx),
+            parity: new_select_state(parity_options(), None, window, cx),
+            stop_bits: new_select_state(stop_bit_options(), None, window, cx),
+            flow: new_select_state(flow_options(), None, window, cx),
+            net_mode: new_select_state(net_mode_options(), None, window, cx),
+            encoding: new_select_state(encoding_options(), None, window, cx),
+            eol: new_select_state(eol_options(), None, window, cx),
+        }
+    }
+
+    /// 输入框当前文本。
+    pub fn text(&self, state: &Entity<InputState>, cx: &App) -> String {
+        state.read(cx).value().to_string()
+    }
+}
+
+fn text_state(window: &mut Window, cx: &mut App, placeholder: &str) -> Entity<InputState> {
+    let placeholder: SharedString = placeholder.to_string().into();
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::port_options;
+
+    #[test]
+    fn port_options_prepend_current_when_missing() {
+        let list = vec![serialtools_core::PortItem {
+            name: "COM1".into(),
+            desc: String::new(),
+            detail: String::new(),
+        }];
+        let options = port_options(&list, "COM9");
+        assert_eq!(&*options[0].value, "COM9");
+        assert_eq!(&*options[1].value, "COM1");
+    }
+
+    #[test]
+    fn port_options_keep_current_when_present() {
+        let list = vec![serialtools_core::PortItem {
+            name: "COM1".into(),
+            desc: "USB-SERIAL".into(),
+            detail: String::new(),
+        }];
+        let options = port_options(&list, "COM1");
+        assert_eq!(options.len(), 1);
+        assert_eq!(&*options[0].label, "COM1 (USB-SERIAL)");
+    }
+}

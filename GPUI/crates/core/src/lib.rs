@@ -44,3 +44,11 @@ pub use types::{
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
+
+/// 申请一个全局唯一的日志行 id。
+///
+/// 接收流水线内部用它给 RX 行编号；外壳生成 TX / SYS 行时也必须用同一个计数器，
+/// 否则外壳的 id 会与 core 的 id 交叉，缓冲按 id 排序时会把新行判成过期行丢掉。
+pub fn next_line_id() -> u64 {
+    lines::next_line_id()
+}

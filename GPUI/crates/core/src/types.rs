@@ -33,7 +33,7 @@ pub enum NetMode {
 
 /// 串口参数。数值以字符串保存，与前端 Select 的取值一致；
 /// 打开串口时再解析成数值，非法值回退到默认档位。
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SerialParams {
     pub port: String,
@@ -44,7 +44,7 @@ pub struct SerialParams {
     pub flow: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetParams {
     pub mode: NetMode,
@@ -70,7 +70,7 @@ impl Default for NetParams {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionParams {
     pub serial: SerialParams,
@@ -108,7 +108,7 @@ pub struct LogLine {
 // ── 断帧规则 ────────────────────────────────────────────────────────────
 
 /// 静默间隔断帧：相邻字节间隔超过 `gap_ms` 时切帧。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GapFrameRule {
     /// 固定为 `"gap"`，用于前端按 kind 分派
@@ -128,7 +128,7 @@ impl Default for GapFrameRule {
 }
 
 /// 起止标记断帧：按十六进制字节序列同步；任一标记可留空。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DelimiterFrameRule {
     /// 固定为 `"delimiter"`
@@ -165,14 +165,14 @@ pub enum FrameInclude {
 }
 
 /// 多条规则可同时启用；任一规则先命中即切帧。
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FrameConfig {
     pub gap: GapFrameRule,
     pub delimiter: DelimiterFrameRule,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RecvOptions {
     pub hex: bool,
@@ -198,7 +198,7 @@ impl Default for RecvOptions {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SendOptions {
     pub hex: bool,
@@ -227,7 +227,7 @@ pub struct SendItem {
     pub eol: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preset {
     pub id: String,
@@ -238,7 +238,7 @@ pub struct Preset {
     pub checked: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HistoryItem {
     pub key: String,
@@ -253,7 +253,7 @@ pub struct HistoryItem {
 ///
 /// `lines` 不放进来——日志体量可达数十万行，由日志缓冲单独持有，
 /// 视图按可见区间取用，避免每帧克隆大数组。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Session {
     pub id: String,
@@ -373,7 +373,7 @@ pub enum StyleId {
 }
 
 /// 密度与细节：这些才是真正驱动外观的参数，风格预设只是把它们一次写好。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Density {
     /// 控件高度

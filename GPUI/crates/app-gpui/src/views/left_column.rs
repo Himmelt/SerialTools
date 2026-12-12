@@ -1,0 +1,500 @@
+//! 左栏：连接参数、接收参数、发送参数三张卡片。
+//!
+//! 行为参照 `Tauri2/ui-react/src/components/LeftColumn.tsx` 的
+//! `ConnCard` / `RecvCard` / `SendCard`：改动即时写入当前会话（并落盘），
+//! 接收参数的改动同时同步给 core（断帧规则变更时 core 会先收掉残余字节）。
+
+use std::rc::Rc;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
+
+use crate::components::{select, switch_row, Card, StButton};
+use crate::model::AppModel;
+use crate::theme::DesignTheme as _;
+use crate::views::inputs::Inputs;
+use crate::views::widgets::{self, chip, field_row, hint, input_field, number_row};
+
+/// 渲染左栏三张卡片。
+pub fn render_left_column(
+    model: &Entity<AppModel>,
+    inputs: &Rc<Inputs>,
+    cx: &App,
+) -> AnyElement {
+    let app = model.read(cx);
+    let Some(session) = app.active() else {
+        return crate::layout::placeholder("连接参数", cx);
+    };
+    let id = session.id.clone();
+    let tab = session.tab;
+    let status = session.status;
+
+    let column = div()
+        .id("left-col")
+        .flex()
+        .flex_col()
+        .h_full()
+        .gap(px(8.))
+        .overflow_y_scroll()
+        .child(conn_card(model, inputs, &id, tab, status, cx))
+        .child(recv_card(model, inputs, cx))
+        .child(send_card(model, inputs, cx));
+    column.into_any_element()
+}
+
+fn card_header(title: &str, trailing: Option<AnyElement>, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(widgets::card_title(title, cx))
+        .when_some(trailing, |this, el| this.child(el))
+}
+
+fn conn_card(
+    model: &Entity<AppModel>,
+    inputs: &Rc<Inputs>,
+    _id: &str,
+    tab: Tab,
+    status: ConnStatus,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.design();
+    let app = model.read(cx);
+    let Some(session) = app.active() else {
+        return div().into_any_element();
+    };
+    let serial = session.params.serial.clone();
+    let net = session.params.net.clone();
+    let is_udp = tab == Tab::Net && net.mode == NetMode::Udp;
+    let connected = status != ConnStatus::Idle;
+
+    let status_text = match status {
+        ConnStatus::Idle => "未连接",
+        ConnStatus::Waiting => "监听中",
+        ConnStatus::Connected => "已连接",
+    };
+    let status_color = match status {
+        ConnStatus::Idle => theme.colors.dim_2,
+        ConnStatus::Waiting => theme.colors.warn,
+        ConnStatus::Connected => theme.colors.ok,
+    };
+
+    let m_tab = model.clone();
+    let seg = widgets::segmented(
+        "conn-tab",
+        &[("serial", "串口"), ("net", "网络")],
+        if tab == Tab::Serial { "serial" } else { "net" },
+        cx,
+        move |value, _, cx| {
+            let tab = if value == "net" { Tab::Net } else { Tab::Serial };
+            m_tab.update(cx, |m, cx| m.set_tab(tab, cx));
+        },
+    );
+
+    let mut body = div().flex().flex_col().gap(px(6.));
+
+    if tab == Tab::Serial {
+        let m_refresh = model.clone();
+        body = body
+            .child(field_row(
+                "端口",
+                cx,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_1().min_w(px(0.)).child(select(&inputs.port, cx)))
+                    .child(widgets::text_button(
+                        "conn-refresh",
+                        "刷新",
+                        cx,
+                        move |_, _, cx| {
+                            m_refresh.update(cx, |m, cx| m.refresh_ports(cx));
+                        },
+                    )),
+            ))
+            .child(field_row("波特率", cx, select(&inputs.baud, cx)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(field_row("数据位", cx, select(&inputs.data_bits, cx))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(field_row("校验", cx, select(&inputs.parity, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(field_row("停止位", cx, select(&inputs.stop_bits, cx))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(field_row("流控", cx, select(&inputs.flow, cx))),
+                    ),
+            );
+    } else {
+        let m_mode = model.clone();
+        body = body
+            .child(field_row(
+                "模式",
+                cx,
+                select(&inputs.net_mode, cx),
+            ))
+            .child(field_row(
+                if net.mode == NetMode::TcpServer {
+                    "监听地址"
+                } else {
+                    "远端 IP"
+                },
+                cx,
+                crate::components::text_input(&inputs.net_host, cx),
+            ))
+            .child(input_field("端口", &inputs.net_port, None, cx));
+
+        if net.mode != NetMode::TcpServer {
+            body = body
+                .child(field_row(
+                    "本地 IP",
+                    cx,
+                    crate::components::text_input(&inputs.local_host, cx),
+                ))
+                .child(input_field("本地端口", &inputs.local_port, Some("0 = 自动"), cx));
+        }
+        if is_udp {
+            let m_reply = model.clone();
+            body = body.child(switch_row(
+                "conn-reply-source",
+                "回复最近来源",
+                net.reply_to_source,
+                cx,
+                move |v, _, cx| {
+                    m_reply.update(cx, |m, cx| m.patch_net(cx, |p| p.reply_to_source = v));
+                },
+            ));
+        }
+        if net.mode == NetMode::TcpServer && net.host.trim().is_empty() {
+            body = body.child(hint("未填主机时监听所有网卡（0.0.0.0）", cx));
+        }
+        if is_udp {
+            body = body.child(hint(
+                "本地 IP 留空按远端地址族自动选择，本地端口填 0 由系统分配。",
+                cx,
+            ));
+        }
+        if net.mode == NetMode::TcpClient {
+            body = body.child(hint(
+                "本地 IP / 端口用于指定出口地址，留空或 0 表示由系统自动选择。",
+                cx,
+            ));
+        }
+    }
+
+    let m_open = model.clone();
+    let m_close = model.clone();
+    let action = if connected {
+        StButton::new("conn-close")
+            .wide()
+            .label("关闭连接")
+            .on_click(move |_, _, cx| {
+                m_close.update(cx, |m, cx| m.disconnect(cx));
+            })
+            .into_any_element()
+    } else {
+        StButton::new("conn-open")
+            .primary()
+            .wide()
+            .label("打开连接")
+            .on_click(move |_, _, cx| {
+                m_open.update(cx, |m, cx| m.connect(cx));
+            })
+            .into_any_element()
+    };
+
+    Card::new()
+        .child(card_header(
+            "连接",
+            Some(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(status_color)
+                    .child(status_text)
+                    .into_any_element(),
+            ),
+            cx,
+        ))
+        .child(seg)
+        .child(body)
+        .child(action)
+        .into_any_element()
+}
+
+fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+    let app = model.read(cx);
+    let Some(session) = app.active() else {
+        return div().into_any_element();
+    };
+    let recv = session.recv.clone();
+    let gap = recv.frame_rules.gap.clone();
+    let delim = recv.frame_rules.delimiter.clone();
+
+    let m_hex = model.clone();
+    let m_gap = model.clone();
+    let m_include = model.clone();
+    let m_delim_enabled = model.clone();
+
+    let include_chips = {
+        let current = match delim.include {
+            FrameInclude::Both => "both",
+            FrameInclude::None => "none",
+            FrameInclude::Start => "start",
+            FrameInclude::End => "end",
+        };
+        let mut chips = div().id("recv-include").flex().gap(px(4.)).flex_wrap();
+        for (value, label) in [
+            ("both", "都保留"),
+            ("none", "都去掉"),
+            ("start", "留头"),
+            ("end", "留尾"),
+        ] {
+            let m = m_include.clone();
+            let value_s = value.to_string();
+            chips = chips.child(chip(
+                ElementId::Name(format!("recv-include-{value}").into()),
+                label,
+                value == current,
+                cx,
+                move |_, _, cx| {
+                    let kind = match value_s.as_str() {
+                        "both" => FrameInclude::Both,
+                        "start" => FrameInclude::Start,
+                        "end" => FrameInclude::End,
+                        _ => FrameInclude::None,
+                    };
+                    m.update(cx, |m, cx| {
+                        m.patch_recv(cx, |r| r.frame_rules.delimiter.include = kind)
+                    });
+                },
+            ));
+        }
+        chips
+    };
+
+    let mut body = div()
+        .id("recv-body")
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(switch_row(
+                            "recv-hex",
+                            "HEX 显示",
+                            recv.hex,
+                            cx,
+                            move |v, _, cx| {
+                                m_hex.update(cx, |m, cx| m.patch_recv(cx, |r| r.hex = v));
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(switch_row(
+                            "recv-gap-enabled",
+                            "间隔断帧",
+                            gap.enabled,
+                            cx,
+                            move |v, _, cx| {
+                                m_gap.update(cx, |m, cx| {
+                                    m.patch_recv(cx, |r| r.frame_rules.gap.enabled = v)
+                                });
+                            },
+                        )),
+                ),
+        )
+        .child(field_row("编码", cx, select(&inputs.encoding, cx)))
+        .child(input_field("断帧间隔", &inputs.gap_ms, Some("ms"), cx))
+        .child({
+            if gap.enabled {
+                let text = format!("相邻字节间隔超过 {} ms 时切帧", gap.gap_ms);
+                hint(&text, cx)
+            } else {
+                hint("两条规则都关闭时，接收数据续写同一行。", cx)
+            }
+        });
+
+    let m_delim = m_delim_enabled;
+    body = body.child(switch_row(
+        "recv-delim-enabled",
+        "起止标记断帧",
+        delim.enabled,
+        cx,
+        move |v, _, cx| {
+            m_delim.update(cx, |m, cx| {
+                m.patch_recv(cx, |r| r.frame_rules.delimiter.enabled = v)
+            });
+        },
+    ));
+
+    if delim.enabled {
+        body = body
+            .child(field_row(
+                "起始标记",
+                cx,
+                crate::components::text_input(&inputs.delim_start, cx),
+            ))
+            .child(field_row(
+                "结束标记",
+                cx,
+                crate::components::text_input(&inputs.delim_end, cx),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(widgets::field_label("边界字节", cx))
+                    .child(include_chips),
+            )
+            .child(hint(
+                "按十六进制字节匹配；再次遇到帧头即切帧，两条规则同时启用时先命中者生效。",
+                cx,
+            ));
+    }
+
+    Card::new()
+        .child(card_header("接收", None, cx))
+        .child(body)
+        .into_any_element()
+}
+
+fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+    let app = model.read(cx);
+    let Some(session) = app.active() else {
+        return div().into_any_element();
+    };
+    let send = session.send.clone();
+
+    let m_hex = model.clone();
+    let m_timer = model.clone();
+    let m_loop = model.clone();
+
+    Card::new()
+        .child(card_header("发送", None, cx))
+        .child(
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(switch_row(
+                            "send-hex",
+                            "HEX 发送",
+                            send.hex,
+                            cx,
+                            move |v, _, cx| {
+                                m_hex.update(cx, |m, cx| m.patch_send(cx, |s| s.hex = v));
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(switch_row(
+                            "send-timer",
+                            "定时发送",
+                            send.timer,
+                            cx,
+                            move |v, _, cx| {
+                                m_timer.update(cx, |m, cx| {
+                                    m.patch_send(cx, |s| s.timer = v);
+                                    m.sync_timers(cx);
+                                });
+                            },
+                        )),
+                ),
+        )
+        .child(field_row("结尾", cx, select(&inputs.eol, cx)))
+        .child(input_field("循环间隔", &inputs.loop_ms, Some("ms"), cx))
+        .child(number_row(
+            "send-loop",
+            "快捷调整",
+            send.loop_ms as f32,
+            10.,
+            60_000.,
+            50.,
+            " ms",
+            cx,
+            move |v, _, cx| {
+                m_loop.update(cx, |m, cx| {
+                    m.patch_send(cx, |s| s.loop_ms = v.round() as u32);
+                    m.sync_timers(cx);
+                });
+            },
+        ))
+        .child(hint(
+            "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。",
+            cx,
+        ))
+        .into_any_element()
+}
+
+
+/// 端口数字校验：只接受 1..=65535。
+pub fn parse_port(text: &str, allow_zero: bool) -> Option<u16> {
+    let value: u32 = text.trim().parse().ok()?;
+    let min = if allow_zero { 0 } else { 1 };
+    (value <= 65_535 && value >= min).then_some(value as u16)
+}
+
+/// 毫秒数字校验。
+pub fn parse_u32(text: &str, min: u32, max: u32) -> Option<u32> {
+    let value: u32 = text.trim().parse().ok()?;
+    (value >= min && value <= max).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_port, parse_u32};
+
+    #[test]
+    fn parse_port_enforces_range() {
+        assert_eq!(parse_port("6000", false), Some(6000));
+        assert_eq!(parse_port("0", false), None);
+        assert_eq!(parse_port("0", true), Some(0));
+        assert_eq!(parse_port("70000", false), None);
+        assert_eq!(parse_port("", false), None);
+    }
+
+    #[test]
+    fn parse_u32_enforces_range() {
+        assert_eq!(parse_u32("50", 1, 5000), Some(50));
+        assert_eq!(parse_u32("0", 1, 5000), None);
+    }
+}

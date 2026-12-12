@@ -1,0 +1,317 @@
+﻿//! 侧栏：会话列表 + 新建会话 + 设置入口。
+//!
+//! 行为参照 `Tauri2/ui-react/src/components/Sidebar.tsx`：
+//! - 单击切换当前会话；行尾「改」按钮进入重命名（回车或失焦提交，Esc 取消）；
+//! - 仍在连接 / 监听的会话关闭前弹确认框；只剩一个会话时不允许关闭；
+//! - 收起态只显示图标与状态色。
+
+use std::rc::Rc;
+
+use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use serialtools_core::types::{ConnStatus, Tab};
+
+use crate::components::{text_input, Card};
+use crate::model::{AppModel, Page};
+use crate::theme::font;
+use crate::theme::DesignTheme as _;
+use crate::views::inputs::Inputs;
+use crate::views::widgets;
+
+fn tab_icon(tab: Tab) -> IconName {
+    match tab {
+        Tab::Serial => IconName::Cpu,
+        Tab::Net => IconName::Globe,
+    }
+}
+
+/// 渲染侧栏。`collapsed` 时只保留图标。
+pub fn render_sidebar(
+    model: &Entity<AppModel>,
+    inputs: &Rc<Inputs>,
+    collapsed: bool,
+    cx: &App,
+) -> AnyElement {
+    let app = model.read(cx);
+    let theme = cx.design();
+    let sessions: Vec<(String, String, Tab, ConnStatus, bool)> = app
+        .sessions()
+        .iter()
+        .map(|s| {
+            (
+                s.id.clone(),
+                AppModel::display_name(s),
+                s.tab,
+                s.status,
+                s.id == app.active_id(),
+            )
+        })
+        .collect();
+    let renaming = app.renaming.clone();
+    let on_settings = app.page() == Page::Config;
+
+    let mut list = div()
+        .id("sess-list")
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(6.))
+        .py(px(4.));
+
+    for (id, name, tab, status, active) in sessions {
+        if collapsed {
+            list = list.child(collapsed_row(model, &id, tab, status, active, cx));
+            continue;
+        }
+        if renaming.as_deref() == Some(id.as_str()) {
+            list = list.child(rename_row(inputs, cx));
+            continue;
+        }
+        list = list.child(session_row(model, &id, &name, tab, status, active, cx));
+    }
+
+    if !collapsed {
+        let m = model.clone();
+        list = list.child(
+            div()
+                .id("sess-add")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(theme.metrics.radius_sm)
+                .text_size(px(12.5))
+                .text_color(theme.colors.dim)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                .on_click(move |_, _, cx| {
+                    m.update(cx, |m, cx| m.add_session(cx));
+                })
+                .child(Icon::new(IconName::Plus).xsmall())
+                .child("新建接口会话"),
+        );
+    }
+
+    let bottom = div()
+        .id("sess-bottom")
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(6.))
+        .py(px(6.))
+        .child({
+            let m = model.clone();
+            let label = if collapsed { "" } else { "设置" };
+            div()
+                .id("sess-settings")
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(theme.metrics.radius_sm)
+                .text_size(px(12.5))
+                .cursor(CursorStyle::PointingHand)
+                .when(on_settings, |this| {
+                    this.bg(theme.colors.ctl).text_color(theme.colors.text)
+                })
+                .when(!on_settings, |this| {
+                    this.text_color(theme.colors.dim)
+                        .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                })
+                .on_click(move |_, _, cx| m.update(cx, |m, cx| m.toggle_config_page(cx)))
+                .child(Icon::new(IconName::Settings).xsmall())
+                .when(!collapsed, |this| this.child(label))
+        });
+
+    Card::new()
+        .flush()
+        .grow()
+        .child(if collapsed {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(8.))
+                .text_size(px(10.5))
+                .text_color(theme.colors.dim)
+                .child("接口")
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .h(px(30.))
+                .px(px(12.))
+                .text_size(px(font::CAPTION_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.colors.dim)
+                .child("接口")
+        })
+        .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(list))
+        .child(bottom)
+        .into_any_element()
+}
+
+fn session_row(
+    model: &Entity<AppModel>,
+    id: &str,
+    name: &str,
+    tab: Tab,
+    status: ConnStatus,
+    active: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.design();
+    let m = model.clone();
+    let mid = id.to_string();
+    let close_id = id.to_string();
+    let rename_id = id.to_string();
+    let status_color = match status {
+        ConnStatus::Connected => theme.colors.ok,
+        ConnStatus::Waiting => theme.colors.warn,
+        ConnStatus::Idle => Hsla::transparent_black(),
+    };
+
+    div()
+        .id(ElementId::Name(format!("sess-{id}").into()))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(30.))
+        .px(px(8.))
+        .rounded(theme.metrics.radius_sm)
+        .cursor(CursorStyle::PointingHand)
+        .when(active, |this| {
+            this.bg(theme.colors.ctl).text_color(theme.colors.text)
+        })
+        .when(!active, |this| {
+            this.text_color(theme.colors.dim)
+                .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+        })
+        .on_click(move |_, _, cx| {
+            m.update(cx, |m, cx| m.set_active(&mid, cx));
+        })
+        .child(
+            div()
+                .flex_none()
+                .w(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(if active { theme.accent } else { theme.colors.dim })
+                .child(Icon::new(tab_icon(tab)).xsmall()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(12.5))
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .overflow_hidden()
+                .child(name.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(6.))
+                .h(px(6.))
+                .rounded(px(3.))
+                .when(status != ConnStatus::Idle, |this| this.bg(status_color)),
+        )
+        .child({
+            let m = model.clone();
+            div()
+                .id(ElementId::Name(format!("sess-rename-{rename_id}").into()))
+                .flex_none()
+                .w(px(16.))
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .text_size(px(10.5))
+                .text_color(theme.colors.dim_2)
+                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    m.update(cx, |m, cx| m.enable_renaming(&rename_id, cx));
+                })
+                .child("改")
+        })
+        .child({
+            let m = model.clone();
+            div()
+                .id(ElementId::Name(format!("sess-close-{close_id}").into()))
+                .flex_none()
+                .w(px(18.))
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .text_size(px(13.))
+                .text_color(theme.colors.dim_2)
+                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    m.update(cx, |m, cx| m.request_close_session(&close_id, cx));
+                })
+                .child("×")
+        })
+        .into_any_element()
+}
+
+fn collapsed_row(
+    model: &Entity<AppModel>,
+    id: &str,
+    tab: Tab,
+    status: ConnStatus,
+    active: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.design();
+    let m = model.clone();
+    let mid = id.to_string();
+    div()
+        .id(ElementId::Name(format!("sess-mini-{id}").into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .rounded(theme.metrics.radius_sm)
+        .cursor(CursorStyle::PointingHand)
+        .when(active, |this| this.bg(theme.colors.ctl))
+        .when(!active, |this| this.hover(|s| s.bg(theme.colors.hover)))
+        .on_click(move |_, _, cx| {
+            m.update(cx, |m, cx| m.set_active(&mid, cx));
+        })
+        .child(
+            div()
+                .text_color(match status {
+                    ConnStatus::Idle => theme.colors.dim,
+                    ConnStatus::Waiting => theme.colors.warn,
+                    ConnStatus::Connected => theme.colors.ok,
+                })
+                .child(Icon::new(tab_icon(tab)).small()),
+        )
+        .into_any_element()
+}
+
+fn rename_row(inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+    let theme = cx.design();
+    div()
+        .id("sess-renaming")
+        .flex()
+        .items_center()
+        .h(px(30.))
+        .px(px(4.))
+        .rounded(theme.metrics.radius_sm)
+        .bg(theme.colors.panel_2)
+        .child(text_input(&inputs.rename, cx))
+        .into_any_element()
+}

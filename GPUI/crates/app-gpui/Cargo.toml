@@ -8,5 +8,6 @@ rust-version.workspace = true
 [dependencies]
 gpui-kit = "0.13.0"
 serialtools-core = { path = "../core" }
+serde_json.workspace = true
 # 只用于取本地时区偏移（渲染日志时间戳）；gpui 依赖树里已有，不会额外拉新包
 jiff = "1"
