@@ -19,6 +19,7 @@ const PLUG: &[u8] = include_bytes!("../assets/fluent/plug.svg");
 const GLOBE: &[u8] = include_bytes!("../assets/fluent/globe.svg");
 const SETTINGS: &[u8] = include_bytes!("../assets/fluent/settings.svg");
 const ADD: &[u8] = include_bytes!("../assets/fluent/add.svg");
+const HISTORY: &[u8] = include_bytes!("../assets/fluent/history.svg");
 
 /// 串口会话图标。
 pub fn plug(size: f32) -> Svg {
@@ -38,6 +39,11 @@ pub fn settings(size: f32) -> Svg {
 /// 新建会话图标。
 pub fn add(size: f32) -> Svg {
     glyph(ADD, size)
+}
+
+/// 历史日志入口图标。
+pub fn history(size: f32) -> Svg {
+    glyph(HISTORY, size)
 }
 
 // ── 标题栏（20×20）──────────────────────────────────────────────────────

@@ -34,6 +34,16 @@ pub fn fmt_clock(ms: u64, tz_offset_min: i32) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+/// 时间戳（毫秒）→ 本地日期时间 `2026-12-12 17:30`（历史文件列表用）。
+pub fn fmt_datetime(ms: u64) -> String {
+    let Ok(ts) = jiff::Timestamp::from_millisecond(ms as i64) else {
+        return String::new();
+    };
+    ts.to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
 /// 快捷键按键名归一化：`Esc` / `Escape` 视为同一个键。
 fn normalize_key(key: &str) -> String {
     match key.trim().to_ascii_lowercase().as_str() {

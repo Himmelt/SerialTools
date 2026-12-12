@@ -23,7 +23,7 @@ use serialtools_core::types::{
     AppConfig, ConnStatus, NetParams, Preset, RecvOptions, SendItem, SendOptions, SerialParams,
     Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab,
 };
-use serialtools_core::{next_line_id, PortItem, Registry};
+use serialtools_core::{next_line_id, HistoryFile, PortItem, Registry};
 
 use crate::theme;
 use crate::views::log_panel::fmt_ts;
@@ -43,6 +43,7 @@ pub enum Page {
     #[default]
     Session,
     Config,
+    History,
 }
 
 /// 设置页页签。
@@ -83,6 +84,10 @@ pub enum ConfirmRequest {
     },
     /// 删除预设
     DeletePreset { id: String, name: String },
+    /// 删除历史文件
+    DeleteHistoryFile { path: String, name: String },
+    /// 清空全部历史文件
+    ClearHistoryFiles { count: usize },
 }
 
 impl ConfirmRequest {
@@ -97,6 +102,14 @@ impl ConfirmRequest {
             }
             Self::CloseSession { .. } => "强制关闭选项卡？".into(),
             Self::DeletePreset { .. } => "删除预设？".into(),
+            Self::DeleteHistoryFile { .. } => "删除这个历史文件？".into(),
+            Self::ClearHistoryFiles { count } => {
+                if *count == 1 {
+                    "清空 1 个历史文件？".into()
+                } else {
+                    format!("清空 {count} 个历史文件？")
+                }
+            }
         }
     }
 
@@ -108,6 +121,12 @@ impl ConfirmRequest {
                 if *waiting { "监听中" } else { "连接" }
             ),
             Self::DeletePreset { name, .. } => format!("确定删除预设「{name}」吗？"),
+            Self::DeleteHistoryFile { name, .. } => {
+                format!("「{name}」将被删除，无法恢复。")
+            }
+            Self::ClearHistoryFiles { .. } => {
+                "日志与录制文件将被全部删除，无法恢复。".into()
+            }
         }
     }
 
@@ -116,6 +135,7 @@ impl ConfirmRequest {
             Self::ExitApp { .. } => "关闭并退出",
             Self::CloseSession { .. } => "断开并关闭",
             Self::DeletePreset { .. } => "删除",
+            Self::DeleteHistoryFile { .. } | Self::ClearHistoryFiles { .. } => "删除",
         }
     }
 }
@@ -317,6 +337,8 @@ pub struct AppModel {
     pub renaming: Option<String>,
     /// 设置页展示的默认目录（启动时取一次）
     pub default_dirs: serialtools_core::Dirs,
+    /// 历史日志页：日志目录 + 录制目录里的文件
+    history_files: Vec<HistoryFile>,
 }
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -338,6 +360,17 @@ fn default_serial() -> SerialParams {
         stop_bits: "1".into(),
         flow: "none".into(),
     }
+}
+
+/// 「打开目录」的目标路径：自定义优先，留空用默认目录；都为空返回 `None`。
+fn resolve_dir(configured: &str, default: &str) -> Option<String> {
+    let path = if configured.trim().is_empty() {
+        default
+    } else {
+        configured
+    };
+    let path = path.trim();
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 /// 导出默认文件名：`[端口] 2026-12-12_173012.log`（与 Tauri2 的导出命名一致）。
@@ -481,6 +514,7 @@ impl AppModel {
             preset_form_open: false,
             renaming: None,
             default_dirs,
+            history_files: Vec::new(),
         }
     }
 
@@ -610,6 +644,87 @@ impl AppModel {
             Page::Config
         };
         self.set_page(next, cx);
+    }
+
+    /// 打开 / 收起历史日志页（每次打开都重新扫描目录）。
+    pub fn toggle_history_page(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::History {
+            self.set_page(Page::Session, cx);
+        } else {
+            self.page = Page::History;
+            self.reload_history(cx);
+        }
+    }
+
+    /// 重新扫描日志 / 录制目录。
+    pub fn reload_history(&mut self, cx: &mut Context<Self>) {
+        self.history_files = self.registry.history_list().unwrap_or_default();
+        cx.notify();
+    }
+
+    pub fn history_files(&self) -> &[HistoryFile] {
+        &self.history_files
+    }
+
+    /// 用系统关联程序打开一个历史文件。
+    pub fn open_history_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !std::path::Path::new(path).exists() {
+            self.toast("文件已不存在，刷新试试", cx);
+            return;
+        }
+        cx.open_with_system(std::path::Path::new(path));
+    }
+
+    pub fn request_delete_history(&mut self, file: &HistoryFile, cx: &mut Context<Self>) {
+        self.set_confirm(
+            ConfirmRequest::DeleteHistoryFile {
+                path: file.path.clone(),
+                name: file.name.clone(),
+            },
+            cx,
+        );
+    }
+
+    pub fn delete_history_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        match self.registry.history_delete(path) {
+            Ok(()) => self.reload_history(cx),
+            Err(e) => self.toast(&format!("删除失败：{e}"), cx),
+        }
+    }
+
+    pub fn request_clear_history(&mut self, cx: &mut Context<Self>) {
+        let count = self.history_files.len();
+        if count == 0 {
+            self.toast("没有可清理的历史文件", cx);
+            return;
+        }
+        self.set_confirm(ConfirmRequest::ClearHistoryFiles { count }, cx);
+    }
+
+    pub fn clear_history_files(&mut self, cx: &mut Context<Self>) {
+        match self.registry.history_clear() {
+            Ok(n) => {
+                self.reload_history(cx);
+                self.toast(&format!("已删除 {n} 个文件"), cx);
+            }
+            Err(e) => self.toast(&format!("清空失败：{e}"), cx),
+        }
+    }
+
+    /// 用系统文件管理器打开日志目录 / 录制目录（留空时用默认目录）。
+    pub fn open_dir(&mut self, record: bool, cx: &mut Context<Self>) {
+        let target = if record {
+            resolve_dir(&self.settings.record_dir, &self.default_dirs.record_dir)
+        } else {
+            resolve_dir(&self.settings.log_dir, &self.default_dirs.log_dir)
+        };
+        let Some(path) = target else {
+            self.toast("目录不可用", cx);
+            return;
+        };
+        // 目录还没被写过时先建出来，否则资源管理器会停在“找不到位置”
+        let _ = std::fs::create_dir_all(&path);
+        cx.open_with_system(std::path::Path::new(&path));
     }
 
     pub fn set_active(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1714,8 +1829,21 @@ fn record_history(s: &mut Session, item: &SendItem) {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_file_name_at, file_delta, ConfirmRequest, LogFileState};
+    use super::{export_file_name_at, file_delta, resolve_dir, ConfirmRequest, LogFileState};
     use serialtools_core::types::{LineDir, LogLine};
+
+    #[test]
+    fn resolve_dir_prefers_custom_then_default() {
+        assert_eq!(
+            resolve_dir("", r"C:\default\logs").as_deref(),
+            Some(r"C:\default\logs")
+        );
+        assert_eq!(
+            resolve_dir(r"D:\mine", r"C:\default\logs").as_deref(),
+            Some(r"D:\mine")
+        );
+        assert_eq!(resolve_dir("   ", ""), None);
+    }
 
     #[test]
     fn export_name_matches_tauri_layout() {

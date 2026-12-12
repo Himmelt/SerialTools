@@ -462,6 +462,7 @@ fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> A
     let dir_row =
         |label: &str, value: &str, default_path: &str, record: bool, cx: &App| -> AnyElement {
             let m_pick = model.clone();
+            let m_open = model.clone();
             let m_reset = model.clone();
             let shown = if value.trim().is_empty() {
                 default_path.to_string()
@@ -506,6 +507,14 @@ fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> A
                             cx,
                             move |_, _, cx| {
                                 m_pick.update(cx, |m, cx| m.pick_dir(record, cx));
+                            },
+                        ))
+                        .child(widgets::text_button(
+                            ElementId::Name(format!("cfg-open-{record}").into()),
+                            "打开",
+                            cx,
+                            move |_, _, cx| {
+                                m_open.update(cx, |m, cx| m.open_dir(record, cx));
                             },
                         ))
                         .when(!value.trim().is_empty(), |this| {

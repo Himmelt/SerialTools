@@ -54,6 +54,7 @@ pub fn render_sidebar(
         .collect();
     let renaming = app.renaming.clone();
     let on_settings = app.page() == Page::Config;
+    let on_history = app.page() == Page::History;
 
     let mut list = div()
         .id("sess-list")
@@ -102,9 +103,39 @@ pub fn render_sidebar(
         .id("sess-bottom")
         .flex()
         .flex_col()
+        .flex_none()
         .gap(px(2.))
         .px(px(6.))
         .py(px(6.))
+        .child({
+            let m = model.clone();
+            let label = if collapsed { "" } else { "历史" };
+            div()
+                .id("sess-history")
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(theme.metrics.radius_sm)
+                .text_size(px(12.5))
+                .cursor(CursorStyle::PointingHand)
+                .when(on_history, |this| {
+                    this.bg(theme.colors.ctl).text_color(theme.colors.text)
+                })
+                .when(!on_history, |this| {
+                    this.text_color(theme.colors.dim)
+                        .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                })
+                .on_click(move |_, _, cx| m.update(cx, |m, cx| m.toggle_history_page(cx)))
+                .child(icons::history(17.).text_color(if on_history {
+                    theme.colors.text
+                } else {
+                    theme.colors.dim
+                }))
+                .when(!collapsed, |this| this.child(label))
+        })
         .child({
             let m = model.clone();
             let label = if collapsed { "" } else { "设置" };

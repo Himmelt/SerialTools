@@ -23,7 +23,9 @@ use crate::title_bar::{render_title_bar, TitleBarHost};
 use crate::views::inputs::{port_options, Inputs, SelectOption, StSelectState};
 use crate::views::settings_controls::SettingsControls;
 use crate::views::util;
-use crate::views::{left_column, modal, right_panel, send_bar, settings_page, sidebar};
+use crate::views::{
+    history_page, left_column, modal, right_panel, send_bar, settings_page, sidebar,
+};
 
 // ── 窗口尺寸 ────────────────────────────────────────────────────────────
 
@@ -793,6 +795,38 @@ impl AppShell {
                     on_cancel,
                 )
             }
+            ConfirmRequest::DeleteHistoryFile { path, .. } => {
+                let on_confirm = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.model.update(cx, |m, cx| {
+                        m.cancel_confirm(cx);
+                        m.delete_history_file(&path, cx);
+                    });
+                });
+                modal::confirm_overlay(
+                    &title,
+                    &description,
+                    confirm_text,
+                    cx,
+                    on_confirm,
+                    on_cancel,
+                )
+            }
+            ConfirmRequest::ClearHistoryFiles { .. } => {
+                let on_confirm = cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.model.update(cx, |m, cx| {
+                        m.cancel_confirm(cx);
+                        m.clear_history_files(cx);
+                    });
+                });
+                modal::confirm_overlay(
+                    &title,
+                    &description,
+                    confirm_text,
+                    cx,
+                    on_confirm,
+                    on_cancel,
+                )
+            }
         }
     }
 }
@@ -807,7 +841,11 @@ impl LayoutHost for AppShell {
     }
 
     fn content_page(&self) -> Option<ContentPage> {
-        (self.page == Page::Config).then_some(ContentPage::Config)
+        match self.page {
+            Page::Config => Some(ContentPage::Config),
+            Page::History => Some(ContentPage::History),
+            Page::Session => None,
+        }
     }
 
     fn begin_resize(
@@ -888,7 +926,13 @@ impl LayoutHost for AppShell {
     }
 
     fn page_slot(&self, cx: &mut Context<Self>) -> AnyElement {
-        settings_page::render_settings_page(&self.model, &self.inputs, &self.controls, cx)
+        match self.page {
+            Page::Config => {
+                settings_page::render_settings_page(&self.model, &self.inputs, &self.controls, cx)
+            }
+            Page::History => history_page::render_history_page(&self.model, cx),
+            Page::Session => crate::layout::placeholder("内容页", cx),
+        }
     }
 }
 

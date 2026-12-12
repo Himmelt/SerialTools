@@ -1,9 +1,9 @@
 # GPUI 重构 交接备忘
 
-> 状态：**第六轮完成**（2026-12-12）。第一轮铺开六个区域 + 状态中心 + 数据面；
+> 状态：**第七轮完成**（2026-12-12）。第一轮铺开六个区域 + 状态中心 + 数据面；
 > 第二轮修红灯、补接收选项；第三轮日志搜索；第四轮设置页取色器/滑块；
-> 第五轮侧栏/标题栏图标同源；第六轮补齐日志工具栏动作。
-> 当前 `cargo test` 全绿（core 65 + app-gpui 46），`cargo check` 零 warning。
+> 第五轮侧栏/标题栏图标同源；第六轮补齐日志工具栏动作；第七轮历史日志页 + 打开目录。
+> 当前 `cargo test` 全绿（core 65 + app-gpui 48），`cargo check` 零 warning。
 
 ## 1. 本轮新增/改动的文件
 
@@ -79,7 +79,7 @@
   触发按钮显示当前颜色，外观与日志标签预览一致。
 - 数值项范围与步进沿用 Tauri2：圆角 0–24、控件高度 24–40、卡片间距 4–20、分栏间距 4–14、
   表单行距 4–18、日志行圆角 0–12、日志行内距 0–6、日志字号 10–20（0.5）、缓冲行数 100–10000（100）。
-- 尚存差异：设置页「打开目录」按钮（Tauri2 用系统文件管理器打开日志/录制目录）在 GPUI 侧还没有对应实现。
+- 尚存差异：设置页「打开目录」按钮已在第七轮补齐（见 §1.6）。
 
 ### 1.4 第五轮改动（2026-12-12）：图标与 Tauri2 同源
 
@@ -115,6 +115,25 @@ SVG 里的颜色值本身不生效，logo 那种多彩图标会退化成单色�
 验证方式：启动后模拟点击并截屏核对——点「暂停」后首图标变为播放三角且出现橙色「已暂停」，
 点「导出」弹出系统另存为（默认名 `[监听_502] 2026-12-12_185522.log`，落在日志目录），
 其余按钮无崩溃。
+
+### 1.6 第七轮改动（2026-12-12）：历史日志页 + 打开目录
+
+| 改动 | 说明 |
+|---|---|
+| `assets/fluent/history.svg` + `src/icons.rs` | 侧栏「历史」入口图标，取自 Tauri2 `icons.tsx` |
+| `views/history_page.rs`（新增） | 参照 `HistoryPage.tsx`：文件统计、刷新、一键清空、逐条「打开 / 删除」、空态提示；`fmt_size` 单测 |
+| `views/sidebar.rs` | 底部新增「历史」按钮（在「设置」上方），选中态用 `ctl` 底色；折叠时只留图标 |
+| `model.rs` | `Page::History`、`history_files` 缓存、`toggle_history_page` / `reload_history` / `open_history_file` / `request_delete_history` / `delete_history_file` / `request_clear_history` / `clear_history_files` / `open_dir`；`ConfirmRequest` 增加删除单个 / 清空全部两个变体；`resolve_dir` 单测 |
+| `views/settings_page.rs` | 日志 / 录制目录行增加「打开」按钮（`App::open_with_system`），目录不存在时先 `create_dir_all` |
+| `window.rs` / `layout.rs` | `ContentPage::History` 与 `page_slot` 分发；两个新确认框的模态接线 |
+
+目录解析规则：`settings.log_dir` / `record_dir` 留空时回落到启动时算出的默认目录，
+两者都空则提示「目录不可用」。文件扫描 / 删除 / 清空仍走 core 的
+`Registry::history_list` / `history_delete` / `history_clear`（后者拒绝目录外路径，有 core 单测）。
+
+验证方式：启动 → 点侧栏「历史」→ 列表显示 9 个文件（含 1 个录制）→ 点「删除」弹确认框、
+点「取消」回到列表（文件数不变）；设置页「数据与存储」点两行「打开」，
+系统资源管理器分别打开 `...\SerialTools\logs` 与 `...\SerialTools\records`。
 
 ## 2. 已接线的数据面
 

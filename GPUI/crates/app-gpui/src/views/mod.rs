@@ -4,6 +4,7 @@
 //! 右栏（预设 / 历史）、设置页；`widgets` 是面板共用的小部件，`util` 是纯函数。
 
 pub mod filter_index;
+pub mod history_page;
 pub mod inputs;
 pub mod left_column;
 pub mod log_buffer;
