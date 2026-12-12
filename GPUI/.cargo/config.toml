@@ -1,0 +1,7 @@
+# 国内镜像加速：腾讯镜像站不提供 crates.io 索引/包，Rust 依赖改用 rsproxy（国内源）。
+# npm 镜像见根目录 build.ps1，使用腾讯云 npm 镜像。
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"

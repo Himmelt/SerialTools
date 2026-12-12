@@ -1,0 +1,54 @@
+//! 开关：对应 `app.css` 的 `.sw` / `.switch`。
+//!
+//! 轨道底色 `--track`，选中时换成强调色，滑块白色。
+//! 标签在左、开关在右，两端对齐（`.sw { justify-content: space-between }`），
+//! 点标签同样切换。
+
+use std::sync::Arc;
+
+use gpui_kit::component::switch::Switch;
+use gpui_kit::*;
+
+use crate::theme::DesignTheme as _;
+
+/// 单独的开关。
+pub fn switch(id: impl Into<ElementId>, checked: bool, cx: &App) -> Switch {
+    Switch::new(id).checked(checked).color(cx.design().accent)
+}
+
+/// 「标签 + 开关」一行（`.sw`）。
+///
+/// `on_change` 是受控回调：拿到想要的新值后写回状态并 `cx.notify()`。
+pub fn switch_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    cx: &App,
+    on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    let theme = cx.design();
+    let id: ElementId = id.into();
+    let label_id = ElementId::NamedChild(Arc::new(id.clone()), "label".into());
+    let on_label = on_change.clone();
+
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .id(label_id)
+                .text_size(px(12.5))
+                .text_color(theme.colors.text)
+                .cursor(CursorStyle::PointingHand)
+                .on_click(move |_, window, cx| on_label(!checked, window, cx))
+                .child(label.into()),
+        )
+        .child(
+            Switch::new(id)
+                .checked(checked)
+                .color(theme.accent)
+                .on_change(move |value, window, cx| on_change(*value, window, cx)),
+        )
+}

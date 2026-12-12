@@ -1,0 +1,330 @@
+//! 自绘标题栏：左侧应用名与当前会话标签，右侧最小化 / 最大化 / 关闭。
+//!
+//! Windows 上**不自己处理拖拽与窗口按钮的点击**：
+//! - 标题栏空白区标记为 [`WindowControlArea::Drag`]（等价 `HTCAPTION`），
+//!   拖拽、双击最大化、Win11 Snap Layouts 都由系统处理；
+//! - 最小化 / 最大化 / 关闭按钮上报各自的 control area（`HTMINBUTTON` /
+//!   `HTMAXBUTTON` / `HTCLOSE`），点击由系统转成对应窗口消息；
+//! - 因此**按钮绝不能放进拖拽区**——命中测试按绘制顺序取第一个命中的区域，
+//!   放进拖拽区会被 `HTCAPTION` 吞掉点击。工具按钮与窗口按钮都是拖拽区的兄弟节点。
+//!
+//! 关闭按钮的点击最终走 `WM_CLOSE` → [`Window::on_window_should_close`]，
+//! 关闭拦截见 `crate::window`。
+
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, TITLE_BAR_HEIGHT};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+/// 标题栏左侧的应用名。
+pub const APP_NAME: &str = "SerialTools";
+
+/// 窗口控制按钮宽度（与 gpui-component 的标题栏一致）。
+const CONTROL_WIDTH: Pixels = px(35.);
+/// 标题栏工具按钮宽度。
+const TOOL_BUTTON_WIDTH: Pixels = px(30.);
+
+/// 标题栏宿主：外壳实现它，标题栏通过它取会话标签、切换折叠与请求关闭。
+pub trait TitleBarHost: Sized + 'static {
+    /// 当前会话标签；没有会话时返回 `None`。
+    fn session_label(&self) -> Option<SharedString>;
+
+    /// 侧栏是否已收起。
+    fn side_collapsed(&self) -> bool;
+
+    /// 右栏是否已收起。
+    fn right_collapsed(&self) -> bool;
+
+    /// 折叠 / 展开侧栏。
+    fn toggle_side(&mut self, cx: &mut Context<Self>);
+
+    /// 折叠 / 展开右栏。
+    fn toggle_right(&mut self, cx: &mut Context<Self>);
+
+    /// 请求关闭窗口。Windows 上系统会自己把 ✕ 转成关闭请求，
+    /// 这里只在其它平台兜底，或由外壳主动调用。
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    /// 是否显示明暗主题切换按钮（主题由别的模块负责，默认不显示）。
+    fn show_theme_toggle(&self) -> bool {
+        false
+    }
+
+    /// 当前是否为暗色主题。
+    fn is_dark(&self) -> bool {
+        false
+    }
+
+    /// 切换明暗主题。
+    fn toggle_theme(&mut self, _cx: &mut Context<Self>) {}
+}
+
+#[derive(Clone, Copy)]
+struct BarColors {
+    foreground: Hsla,
+    muted: Hsla,
+    hover: Hsla,
+    active: Hsla,
+    danger: Hsla,
+    danger_foreground: Hsla,
+    accent: Hsla,
+    accent_foreground: Hsla,
+}
+
+/// 渲染自绘标题栏。高度固定为 [`TITLE_BAR_HEIGHT`]。
+pub fn render_title_bar<H: TitleBarHost>(
+    host: &H,
+    window: &Window,
+    cx: &mut Context<H>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let colors = BarColors {
+        foreground: theme.foreground,
+        muted: theme.muted_foreground,
+        hover: theme.secondary_hover,
+        active: theme.secondary_active,
+        danger: theme.danger,
+        danger_foreground: theme.danger_foreground,
+        accent: theme.accent,
+        accent_foreground: theme.accent_foreground,
+    };
+    let bar_bg = theme.title_bar;
+    let bar_border = theme.title_bar_border;
+
+    let session_label = host.session_label();
+    let side_collapsed = host.side_collapsed();
+    let right_collapsed = host.right_collapsed();
+    let maximized = window.is_maximized();
+    let show_theme = host.show_theme_toggle();
+    let is_dark = host.is_dark();
+
+    let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
+    let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
+    let on_toggle_theme = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_theme(cx));
+    let on_minimize = cx.listener(|_this, _: &ClickEvent, window, _cx| window.minimize_window());
+    let on_maximize = cx.listener(|_this, _: &ClickEvent, window, _cx| window.zoom_window());
+    let on_close = cx.listener(|this, _: &ClickEvent, window, cx| this.request_close(window, cx));
+
+    div()
+        .id("title-bar")
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(TITLE_BAR_HEIGHT)
+        .flex_shrink_0()
+        .bg(bar_bg)
+        .border_b_1()
+        .border_color(bar_border)
+        // 左侧：应用名与当前会话标签。整块是拖拽区。
+        .child(
+            div()
+                .id("title-bar-start")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .h_full()
+                .pl(px(12.))
+                .pr(px(8.))
+                .flex_shrink_0()
+                .window_control_area(WindowControlArea::Drag)
+                .child(logo(colors))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.foreground)
+                        .child(APP_NAME),
+                )
+                .when_some(session_label, |this, label| {
+                    this.child(div().text_size(px(12.)).text_color(colors.muted).child(label))
+                }),
+        )
+        // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
+        .child(
+            div()
+                .id("title-bar-fill")
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        // 工具按钮：必须是拖拽区的兄弟节点，否则点击会被 HTCAPTION 吞掉
+        .child(tool_button(
+            "title-bar-toggle-side",
+            !side_collapsed,
+            colors,
+            panel_icon(true, colors.foreground),
+            on_toggle_side,
+        ))
+        .child(tool_button(
+            "title-bar-toggle-right",
+            !right_collapsed,
+            colors,
+            panel_icon(false, colors.foreground),
+            on_toggle_right,
+        ))
+        .when(show_theme, |this| {
+            this.child(tool_button(
+                "title-bar-toggle-theme",
+                is_dark,
+                colors,
+                theme_icon(is_dark, colors.foreground),
+                on_toggle_theme,
+            ))
+        })
+        // 窗口控制按钮
+        .child(window_control(
+            "title-bar-minimize",
+            WindowControlArea::Min,
+            false,
+            colors,
+            Icon::new(IconName::WindowMinimize).small().into_any_element(),
+            on_minimize,
+        ))
+        .child(window_control(
+            "title-bar-maximize",
+            WindowControlArea::Max,
+            false,
+            colors,
+            if maximized {
+                Icon::new(IconName::WindowRestore).small().into_any_element()
+            } else {
+                Icon::new(IconName::WindowMaximize).small().into_any_element()
+            },
+            on_maximize,
+        ))
+        .child(window_control(
+            "title-bar-close",
+            WindowControlArea::Close,
+            true,
+            colors,
+            Icon::new(IconName::WindowClose).small().into_any_element(),
+            on_close,
+        ))
+}
+
+/// 应用图标标记：强调色圆角方块里的字母 S。
+fn logo(colors: BarColors) -> AnyElement {
+    div()
+        .w(px(16.))
+        .h(px(16.))
+        .rounded(px(4.))
+        .bg(colors.accent)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(colors.accent_foreground)
+                .child("S"),
+        )
+        .into_any_element()
+}
+
+/// 侧栏 / 右栏折叠图标：圆角框里一条竖带，左侧或右侧。
+fn panel_icon(left: bool, color: Hsla) -> AnyElement {
+    let strip = div().w(px(4.5)).h_full().bg(color);
+    let rest = div().flex_1().h_full();
+    let row = div()
+        .w(px(15.))
+        .h(px(12.))
+        .border_1()
+        .border_color(color)
+        .rounded(px(2.))
+        .overflow_hidden()
+        .flex()
+        .flex_row();
+    if left {
+        row.child(strip).child(rest).into_any_element()
+    } else {
+        row.child(rest).child(strip).into_any_element()
+    }
+}
+
+/// 明暗主题图标：亮色是实心圆，暗色是圆环。
+fn theme_icon(dark: bool, color: Hsla) -> AnyElement {
+    let base = div().w(px(12.)).h(px(12.)).rounded(px(6.));
+    if dark {
+        base.border_1().border_color(color).into_any_element()
+    } else {
+        base.bg(color).into_any_element()
+    }
+}
+
+/// 标题栏工具按钮：普通可点击元素，不上报 control area。
+fn tool_button<F>(
+    id: &'static str,
+    on: bool,
+    colors: BarColors,
+    icon: AnyElement,
+    on_click: F,
+) -> impl IntoElement
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    div()
+        .id(id)
+        .w(TOOL_BUTTON_WIDTH)
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(CursorStyle::PointingHand)
+        .text_color(if on {
+            colors.foreground
+        } else {
+            colors.muted
+        })
+        .hover(|style| style.bg(colors.hover).text_color(colors.foreground))
+        .active(|style| style.bg(colors.active))
+        .on_click(on_click)
+        .child(icon)
+}
+
+/// 窗口控制按钮。
+///
+/// Windows 上只上报 control area，点击由系统处理（最小化 / 最大化 / `WM_CLOSE`）；
+/// 其它平台没有非客户区命中测试，兜底用点击回调。
+fn window_control<F>(
+    id: &'static str,
+    area: WindowControlArea,
+    danger: bool,
+    colors: BarColors,
+    icon: AnyElement,
+    on_click: F,
+) -> impl IntoElement
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    div()
+        .id(id)
+        .w(CONTROL_WIDTH)
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(colors.foreground)
+        .hover(|style| {
+            if danger {
+                style.bg(colors.danger).text_color(colors.danger_foreground)
+            } else {
+                style.bg(colors.hover)
+            }
+        })
+        .active(|style| {
+            if danger {
+                style.bg(colors.danger).text_color(colors.danger_foreground)
+            } else {
+                style.bg(colors.active)
+            }
+        })
+        .window_control_area(area)
+        // Windows 上系统已经处理点击，再挂回调会重复触发
+        .when(cfg!(not(target_os = "windows")), |this| {
+            this.on_click(on_click)
+        })
+        .child(icon)
+}
