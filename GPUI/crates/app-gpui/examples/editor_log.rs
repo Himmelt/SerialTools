@@ -18,7 +18,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{Editor, EditorState, TextDecoration, TextDecorationCollection};
 use gpui_kit::*;
 
 const TICK: Duration = Duration::from_millis(16);
@@ -30,8 +30,29 @@ fn env_usize(key: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// 把一组装饰的字节区间整体平移；完全落在负区间的丢弃。
+fn offset_decorations(decs: Vec<TextDecoration>, offset: isize) -> Vec<TextDecoration> {
+    decs.into_iter()
+        .filter_map(|mut decoration| {
+            let start = decoration.range.start as isize + offset;
+            let end = decoration.range.end as isize + offset;
+            if end <= 0 {
+                return None;
+            }
+            decoration.range = start.max(0) as usize..end as usize;
+            Some(decoration)
+        })
+        .collect()
+}
+
 struct Proto {
     editor: Entity<EditorState>,
+    /// 时间戳 / 方向 / 正文的着色装饰集合
+    decorations: TextDecorationCollection,
+    /// 尚未提交的装饰（节流提交，避免每批都重建装饰索引）
+    pending_decorations: Vec<TextDecoration>,
+    decor_ms: u64,
+    decor_last: Instant,
     focus: FocusHandle,
     _ticker: Task<()>,
     /// 每秒追加行数
@@ -105,6 +126,9 @@ impl Proto {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let decorations = editor.update(cx, |state, cx| {
+            state.create_decorations_collection(Vec::new(), cx)
+        });
 
         let ticker = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
@@ -119,6 +143,10 @@ impl Proto {
         let now = Instant::now();
         let mut this = Self {
             editor,
+            decorations,
+            pending_decorations: Vec::new(),
+            decor_ms: env_usize("PROTO_DECOR_MS", 0) as u64,
+            decor_last: Instant::now(),
             focus,
             _ticker: ticker,
             lps,
@@ -150,13 +178,15 @@ impl Proto {
         };
         if fill > 0 {
             let mut lines = Vec::new();
-            this.make_batch(fill, &mut lines);
+            let mut decs = this.make_batch(fill, &mut lines);
             if this.cap > 0 {
                 let keep = fill.min(this.cap);
+                let dropped_bytes: usize = lines.iter().take(fill - keep).map(|s| s.len()).sum();
                 for line in lines.iter().skip(fill - keep) {
                     this.ring.push_back(line.clone());
                 }
                 let text: String = this.ring.iter().map(|s| s.as_str()).collect();
+                decs = offset_decorations(decs, -(dropped_bytes as isize));
                 this.editor.update(cx, |state, cx| {
                     state.set_value(text, window, cx);
                 });
@@ -168,14 +198,25 @@ impl Proto {
                 });
                 this.line_count = fill;
             }
+            this.decorations.set(decs, cx);
             this.appended_total = this.line_count;
         }
         this
     }
 
-    fn make_batch(&mut self, count: usize, out: &mut Vec<String>) {
+    fn make_batch(&mut self, count: usize, out: &mut Vec<String>) -> Vec<TextDecoration> {
         out.clear();
         out.reserve(count);
+        let ts_style = HighlightStyle {
+            color: Some(Hsla::from(rgb(0x8a93a5))),
+            ..Default::default()
+        };
+        let body_style = HighlightStyle {
+            color: Some(Hsla::from(rgb(0x1c2130))),
+            ..Default::default()
+        };
+        let mut decorations = Vec::with_capacity(count * 3);
+        let mut base = 0;
         for _ in 0..count {
             self.seq += 1;
             let seq = self.seq;
@@ -183,6 +224,11 @@ impl Proto {
                 0 => "TX",
                 1 => "SYS",
                 _ => "RX",
+            };
+            let (dir_color, dir_bg) = match dir {
+                "TX" => (rgb(0xb45309), Some(rgb(0xfef3c7))),
+                "SYS" => (rgb(0x6b7385), None),
+                _ => (rgb(0x0f766e), Some(rgb(0xe6f5f3))),
             };
             let body = match dir {
                 "SYS" => format!("SYS  currentSec: Time is 2026-12-13 18:{:02}:{:02}", seq / 60 % 60, seq % 60),
@@ -204,11 +250,45 @@ impl Proto {
             let ms = (seq * 3) % 1000;
             let sec = (seq / 333) % 60;
             let min = (seq / 20_000) % 60;
-            out.push(format!(
-                "18:{:02}:{:02}.{:03}  {:<3}  {}\n",
-                min, sec, ms, dir, body
-            ));
+            let line = format!("18:{:02}:{:02}.{:03}  {:<3}  {}\n", min, sec, ms, dir, body);
+            // 时间戳 12 字节，两个空格，方向 3 字节，两个空格，正文
+            let ts = base..base + 12;
+            let dir_range = base + 14..base + 17;
+            let body_range = base + 19..base + 19 + body.len();
+            let mut dir_style = HighlightStyle {
+                color: Some(Hsla::from(dir_color)),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            };
+            if let Some(bg) = dir_bg {
+                dir_style.background_color = Some(Hsla::from(bg));
+            }
+            decorations.push(TextDecoration::new(ts, ts_style));
+            decorations.push(TextDecoration::new(dir_range, dir_style));
+            decorations.push(TextDecoration::new(body_range, body_style));
+            base += line.len();
+            out.push(line);
         }
+        decorations
+    }
+
+    fn flush_decorations(&mut self, cx: &mut Context<Self>) {
+        if self.pending_decorations.is_empty() {
+            return;
+        }
+        if self.decor_ms > 0 && self.decor_last.elapsed() < Duration::from_millis(self.decor_ms) {
+            return;
+        }
+        self.flush_decorations_now(cx);
+    }
+
+    fn flush_decorations_now(&mut self, cx: &mut Context<Self>) {
+        if self.pending_decorations.is_empty() {
+            return;
+        }
+        let decorations = std::mem::take(&mut self.pending_decorations);
+        self.decorations.append(decorations, cx);
+        self.decor_last = Instant::now();
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -239,7 +319,7 @@ impl Proto {
         // 按真实经过时间补足，避免定时器抖动导致达不到目标速率
         let count = ((self.lps as f64 * elapsed).round() as usize).clamp(1, self.lps.max(1));
         let mut lines = Vec::new();
-        self.make_batch(count, &mut lines);
+        let batch_decorations = self.make_batch(count, &mut lines);
 
         let started = Instant::now();
         if self.cap > 0 {
@@ -249,17 +329,23 @@ impl Proto {
         }
         {
             let batch: String = lines.iter().map(|s| s.as_str()).collect();
+            let start = self.editor.read(cx).text().len();
             self.editor.update(cx, |state, cx| {
                 let len = state.text().len();
                 state.set_selected_range(len..len, cx);
                 state.insert(batch, window, cx);
             });
+            self.pending_decorations
+                .extend(offset_decorations(batch_decorations, start as isize));
+            self.flush_decorations(cx);
             if self.follow {
                 Proto::scroll_to_bottom(&self.editor, cx);
             }
             self.line_count += lines.len();
         }
         if self.cap > 0 && self.ring.len() > self.cap + self.trim_extra {
+            // 裁头前先把待提交的装饰落到集合里，之后由集合自动跟随删除
+            self.flush_decorations_now(cx);
             let over = self.ring.len().saturating_sub(self.cap);
             let mut dropped_bytes = 0usize;
             for _ in 0..over {
@@ -393,7 +479,7 @@ impl Render for Proto {
                 div()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(Editor::new(&self.editor).readonly(true)),
+                    .child(Editor::new(&self.editor).readonly(true).h_full()),
             )
     }
 }
