@@ -13,13 +13,18 @@
 //!
 //! `item_sizes` 的维护策略见 [`LogPanel::sync_sizes`]。
 
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::async_util::Receiver;
-use gpui_kit::base::{v_virtual_list, VirtualListScrollHandle};
+use gpui_kit::base::{
+    v_virtual_list, ScrollableMask, Scrollbar, SelectableText, TextSelection, TextSelectionHandle,
+    VirtualListScrollHandle,
+};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -193,6 +198,15 @@ impl RowStyle {
     fn base_row_h(&self) -> f32 {
         self.line_h + 2.0 * self.pad_y
     }
+
+    /// 不可见字符标签的前景 / 背景色（`LF` / `CR` 单独配色，其余共用一套）。
+    fn tag_colors(&self, label: &str) -> (Hsla, Hsla) {
+        match label {
+            "LF" => (self.lf_fg, self.lf_bg),
+            "CR" => (self.cr_fg, self.cr_bg),
+            _ => (self.invis_fg, self.invis_bg),
+        }
+    }
 }
 
 /// 方向在配色数组里的下标。
@@ -260,6 +274,133 @@ fn invis_parts(text: &str) -> Vec<(bool, String)> {
     out
 }
 
+/// 一个字符在等宽字体里的宽度，以字号为单位。
+///
+/// 只用于估算内容区宽度（关闭自动换行时的横向滚动范围）：宁可略宽一点，
+/// 也不要窄到把行尾裁掉。
+fn char_em(ch: char) -> f32 {
+    if ch.is_ascii() {
+        CHAR_WIDTH_RATIO
+    } else if is_wide_char(ch) {
+        1.0
+    } else {
+        CHAR_WIDTH_RATIO * 1.2
+    }
+}
+
+/// 东亚宽字符（中日韩、假名、全角标点、emoji）约占两个 ASCII 字符的宽度。
+fn is_wide_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1F64F
+            | 0x1F900..=0x1F9FF
+            | 0x20000..=0x3FFFD
+    )
+}
+
+/// 一行正文的渲染数据：显示文本 + 按顺序排列的高亮区间。
+struct BodyRender {
+    text: String,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+/// 把一行正文转成「显示文本 + 高亮区间」。
+///
+/// 正文与结尾符共用一条路径：
+/// - `invis` 打开时正文里的不可见字符展开成 `CR` / `LF` / `0x7F` 等标签；
+/// - 结尾符**始终**展开成标签（直接渲染控制字符会让行高错乱）。
+///
+/// 搜索命中只在普通文本段里计算，标签不参与；区间落在显示文本的字节下标上，
+/// 顺序递增且互不重叠，可以直接喂给 [`SelectableText::highlights`]。
+///
+/// 时间戳与方向标签不在正文里，因此复制时天然被排除。
+fn body_render(
+    body: &str,
+    eol: &str,
+    invis: bool,
+    search: &SearchQuery,
+    style: &RowStyle,
+) -> BodyRender {
+    let mut out = String::with_capacity(body.len() + eol.len() + 8);
+    let mut highlights = Vec::new();
+
+    if invis {
+        for (is_tag, seg) in invis_parts(body) {
+            if is_tag {
+                push_tag(&seg, &mut out, &mut highlights, style);
+            } else {
+                push_plain(&seg, &mut out, &mut highlights, search, style);
+            }
+        }
+    } else {
+        push_plain(body, &mut out, &mut highlights, search, style);
+    }
+    for (is_tag, seg) in invis_parts(eol) {
+        if is_tag {
+            push_tag(&seg, &mut out, &mut highlights, style);
+        } else {
+            push_plain(&seg, &mut out, &mut highlights, search, style);
+        }
+    }
+
+    BodyRender {
+        text: out,
+        highlights,
+    }
+}
+
+/// 追加一段普通文本，并把这段里的搜索命中换算成显示文本的区间。
+fn push_plain(
+    seg: &str,
+    out: &mut String,
+    highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
+    search: &SearchQuery,
+    style: &RowStyle,
+) {
+    if seg.is_empty() {
+        return;
+    }
+    let dst = out.len();
+    out.push_str(seg);
+    for range in search.ranges(seg) {
+        highlights.push((
+            dst + range.start..dst + range.end,
+            HighlightStyle {
+                background_color: Some(style.hit),
+                ..Default::default()
+            },
+        ));
+    }
+}
+
+/// 追加一个不可见字符标签，并按标签类型着色。
+fn push_tag(
+    label: &str,
+    out: &mut String,
+    highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
+    style: &RowStyle,
+) {
+    let dst = out.len();
+    out.push_str(label);
+    let (fg, bg) = style.tag_colors(label);
+    highlights.push((
+        dst..out.len(),
+        HighlightStyle {
+            color: Some(fg),
+            background_color: Some(bg),
+            ..Default::default()
+        },
+    ));
+}
+
 /// 毫秒时间戳 → `HH:MM:SS.mmm`。
 ///
 /// `tz_offset_min` 是与 UTC 的分钟偏移（默认 0 = UTC）。
@@ -322,6 +463,12 @@ pub struct LogPanel {
     size_vec_key: Option<MetricsKey>,
     /// `size_vec` 的高度和（贴底计算用，避免每次全表求和）
     content_h: f32,
+    /// `size_vec` 里最宽的一行的内容宽度（关闭自动换行时决定内容区宽度）
+    max_row_w: f32,
+    /// 横向滚动：关闭自动换行时内容区可能宽于视口
+    h_scroll: ScrollHandle,
+    /// 各显示行正文共享的选区句柄（每行一个文本 run，按显示下标排序）
+    sel: TextSelectionHandle,
     // ── 搜索 / 过滤 ────────────────────────────────────────────────────
     /// 搜索框状态；首帧在 `render` 里创建（`InputState::new` 需要 `Window`）
     search_input: Option<Entity<InputState>>,
@@ -374,6 +521,9 @@ impl LogPanel {
             sizes_key: None,
             size_vec_key: None,
             content_h: 0.0,
+            max_row_w: 0.0,
+            h_scroll: ScrollHandle::new(),
+            sel: TextSelectionHandle::new(String::new(), cx),
             search_input: None,
             query_raw: String::new(),
             search_opts: SearchOptions::default(),
@@ -550,10 +700,15 @@ impl LogPanel {
         }
         // HEX 开关会改变正文，过滤结果必须整表重算
         let hex_changed = self.recv.hex != recv.hex;
+        let wrap_changed = self.recv.wrap != recv.wrap;
         self.recv = recv.clone();
         self.paused = recv.paused;
         if hex_changed {
             self.rebuild_filter();
+        }
+        if wrap_changed && self.recv.wrap {
+            // 回到换行模式：横向偏移没有意义，归零后内容宽回落到视口宽
+            self.h_scroll.set_offset(point(px(0.), px(0.)));
         }
         let _ = self.sync_sizes();
         cx.notify();
@@ -580,6 +735,8 @@ impl LogPanel {
         self.filter_index.clear();
         self.pending_head_drop = 0;
         self.sizes_key = None;
+        self.max_row_w = 0.0;
+        self.h_scroll.set_offset(point(px(0.), px(0.)));
         let _ = self.sync_sizes();
         cx.notify();
     }
@@ -646,7 +803,7 @@ impl LogPanel {
         let Some(increase) = ctrl_wheel_direction(
             event.modifiers.control,
             event.position,
-            self.scroll.bounds(),
+            self.viewport_bounds(),
             &event.delta,
         ) else {
             return false;
@@ -704,9 +861,32 @@ impl LogPanel {
 
     fn reset_scroll_top(&mut self) {
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.h_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     // ── 滚动 ────────────────────────────────────────────────────────────
+
+    /// 日志视口（横向滚动容器）的布局范围。
+    ///
+    /// 关闭自动换行时虚拟列表本身比视口宽，不能用它的 `bounds()` 判断「指针是否在日志区」。
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        let bounds = self.h_scroll.bounds();
+        if bounds.size.width > px(0.) {
+            bounds
+        } else {
+            self.scroll.bounds()
+        }
+    }
+
+    /// 视口宽度（换行估算与内容宽度的下限）。
+    fn viewport_width(&self) -> f32 {
+        self.viewport_bounds().size.width.as_f32()
+    }
+
+    /// 内容区宽度：关闭自动换行时取最宽的一行，且不小于视口宽。
+    fn content_width(&self) -> f32 {
+        self.max_row_w.max(self.viewport_width())
+    }
 
     /// 贴底：把偏移直接写成「内容高 - 视口高」，并向零取整。
     ///
@@ -766,8 +946,7 @@ impl LogPanel {
         if self.pending_head_drop > 0 {
             let take = self.pending_head_drop.min(self.size_vec.len());
             if take > 0 {
-                dropped = self.size_vec.drain(..take).map(|s| s.height.as_f32()).sum();
-                self.content_h -= dropped;
+                dropped = self.drop_head_rows(take);
             }
             self.pending_head_drop = 0;
             self.sizes_key = None;
@@ -789,13 +968,12 @@ impl LogPanel {
             dropped = 0.0;
             self.size_vec.clear();
             self.content_h = 0.0;
+            self.max_row_w = 0.0;
             self.pending_head_drop = 0;
         } else if self.size_vec.len() > n {
             // 非过滤模式：多出来的只可能是被上限裁掉的头部行
             let over = self.size_vec.len() - n;
-            let px_dropped: f32 = self.size_vec.drain(..over).map(|s| s.height.as_f32()).sum();
-            self.content_h -= px_dropped;
-            dropped += px_dropped;
+            dropped += self.drop_head_rows(over);
         }
 
         self.size_vec_key = Some(key);
@@ -803,9 +981,10 @@ impl LogPanel {
 
         while self.size_vec.len() < n {
             let ix = self.size_vec.len();
-            let h = self.estimate_row_h(ix);
+            let (w, h) = self.estimate_row(ix);
+            self.max_row_w = self.max_row_w.max(w);
             self.content_h += h;
-            self.size_vec.push(size(px(0.), px(h)));
+            self.size_vec.push(size(px(w), px(h)));
         }
 
         self.sizes = Rc::new(self.size_vec.clone());
@@ -829,14 +1008,44 @@ impl LogPanel {
         if display_ix >= self.size_vec.len() {
             return;
         }
-        let h = self.estimate_row_h(display_ix);
-        let old = self.size_vec[display_ix].height.as_f32();
-        if (h - old).abs() < 0.5 {
+        let (w, h) = self.estimate_row(display_ix);
+        let old = self.size_vec[display_ix];
+        let (old_w, old_h) = (old.width.as_f32(), old.height.as_f32());
+        if (h - old_h).abs() < 0.5 && w == old_w {
             return;
         }
-        self.size_vec[display_ix] = size(px(0.), px(h));
-        self.content_h += h - old;
+        self.size_vec[display_ix] = size(px(w), px(h));
+        self.content_h += h - old_h;
+        if w >= self.max_row_w {
+            self.max_row_w = w;
+        } else if old_w >= self.max_row_w {
+            self.recompute_max_row_w();
+        }
         self.sizes = Rc::new(self.size_vec.clone());
+    }
+
+    /// 丢掉尺寸表最前面的 `take` 行，返回丢掉的高度和。
+    ///
+    /// 顺手维护内容区宽度：被丢掉的正好是最宽的一行时，最大值要重新扫一遍。
+    fn drop_head_rows(&mut self, take: usize) -> f32 {
+        let mut height = 0.0f32;
+        let mut width = 0.0f32;
+        for row in self.size_vec.drain(..take) {
+            height += row.height.as_f32();
+            width = width.max(row.width.as_f32());
+        }
+        self.content_h -= height;
+        if width >= self.max_row_w {
+            self.recompute_max_row_w();
+        }
+        height
+    }
+
+    fn recompute_max_row_w(&mut self) {
+        self.max_row_w = self
+            .size_vec
+            .iter()
+            .fold(0.0, |max, row| max.max(row.width.as_f32()));
     }
 
     fn metrics_key(&self) -> MetricsKey {
@@ -847,41 +1056,71 @@ impl LogPanel {
             invis: self.invis,
             hex: self.recv.hex,
             ts: self.recv.ts,
-            width: self.scroll.bounds().size.width.as_f32(),
+            // 不换行时行高与宽度无关：宽度变化不必整表重算
+            width: if self.recv.wrap {
+                self.viewport_width()
+            } else {
+                0.0
+            },
         }
     }
 
-    /// 估算第 `ix` 行的行盒高度（取整）。
+    /// 估算第 `ix` 行的（内容宽, 行盒高），都是取整像素。
     ///
-    /// 不换行时就是精确值；换行时按等宽字体的字符宽度估算折行数，
+    /// 不换行时行高就是精确值；换行时按等宽字体的字符宽度估算折行数，
     /// 估算偏差由行元素的 `overflow_hidden` 兜住（宁可裁掉，也不与下一行重叠）。
-    fn estimate_row_h(&self, ix: usize) -> f32 {
+    ///
+    /// 内容宽只在不换行时有用（横向滚动范围），同样按字符宽度估算。
+    fn estimate_row(&self, ix: usize) -> (f32, f32) {
         let base = self.style.base_row_h();
-        if !self.recv.wrap {
-            return base;
-        }
-        let width = self.scroll.bounds().size.width.as_f32();
         let Some(line) = self.line_at(ix) else {
-            return base;
+            return (0.0, base);
         };
-        if width <= 0.0 {
-            return base;
-        }
+        let (chars, text_w) = self.text_metrics(line);
         let char_w = self.style.font_size * CHAR_WIDTH_RATIO;
         let mut reserved = 2.0 * ROW_PAD_X + 2.0 * ROW_GAP + self.style.tag_w;
         if self.recv.ts {
             reserved += TS_CHARS * char_w;
         }
+        let content_w = reserved + text_w;
+        if !self.recv.wrap {
+            return (content_w, base);
+        }
+        let width = self.viewport_width();
+        if width <= 0.0 {
+            return (content_w, base);
+        }
         let avail = (width - reserved).max(char_w);
         let per_line = (avail / char_w).floor().max(1.0);
-        // 结尾符以 CR / LF 标签显示，每个标签按 3 个字符宽度估算
-        let chars = self.body_text(line).chars().count() as f32
-            + line
-                .eol
-                .as_deref()
-                .map_or(0.0, |e| e.chars().count() as f32 * 3.0);
         let rows = (chars / per_line).ceil().max(1.0);
-        (base + (rows - 1.0) * self.style.line_h).round()
+        (content_w, (base + (rows - 1.0) * self.style.line_h).round())
+    }
+
+    /// 一行显示文本的（字符数, 像素宽度）估算。
+    ///
+    /// 不可见字符按展开后的标签计（`CR` 算 2 个字符），与渲染出的文本一致。
+    fn text_metrics(&self, line: &LogLine) -> (f32, f32) {
+        let font_size = self.style.font_size;
+        let mut chars = 0.0;
+        let mut width = 0.0;
+        let mut add = |text: &str| {
+            for ch in text.chars() {
+                chars += 1.0;
+                width += char_em(ch) * font_size;
+            }
+        };
+        let body = self.body_text(line);
+        if self.invis {
+            for (_, seg) in invis_parts(body) {
+                add(&seg);
+            }
+        } else {
+            add(body);
+        }
+        for (_, seg) in invis_parts(line.eol.as_deref().unwrap_or("")) {
+            add(&seg);
+        }
+        (chars, width)
     }
 
     // ── 行渲染 ──────────────────────────────────────────────────────────
@@ -891,9 +1130,9 @@ impl LogPanel {
         body_of(line, self.recv.hex)
     }
 
-    fn render_row(&self, line: &LogLine, height: f32) -> Div {
+    fn render_row(&self, line: &LogLine, ix: usize, height: f32) -> Div {
         let st = &self.style;
-        let ix = dir_ix(line.dir);
+        let tint_ix = dir_ix(line.dir);
         let wrap = self.recv.wrap;
 
         let mut row = div()
@@ -914,10 +1153,11 @@ impl LogPanel {
                 self.palette.text
             });
 
-        if let Some(tint) = st.tint[ix] {
+        if let Some(tint) = st.tint[tint_ix] {
             row = row.bg(tint);
         }
         if !wrap {
+            // 关闭自动换行：行不折行，超出视口的部分由外层横向滚动查看
             row = row.whitespace_nowrap();
         }
 
@@ -929,8 +1169,12 @@ impl LogPanel {
                     .child(fmt_ts(line.ts, self.tz_offset_min)),
             );
         }
-        row.child(self.render_tag(line.dir))
-            .child(self.render_body(line))
+        row.child(self.render_tag(line.dir)).child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(self.render_body(line, ix)),
+        )
     }
 
     fn render_tag(&self, dir: LineDir) -> Div {
@@ -951,88 +1195,23 @@ impl LogPanel {
         tag
     }
 
-    fn render_body(&self, line: &LogLine) -> Div {
-        let wrap = self.recv.wrap;
-        let body = self.body_text(line);
+    /// 正文：一个可选中文本 run。
+    ///
+    /// 同一面板的所有行共享 [`LogPanel::sel`]，用显示行下标作为文档顺序，
+    /// 因此可以跨行拖选；复制走窗口级选区（`Root` 已绑定 `Ctrl+C`），
+    /// 时间戳与方向标签不在 run 内，不会被复制。右键菜单见 [`LogPanel::render`]。
+    fn render_body(&self, line: &LogLine, ix: usize) -> SelectableText {
         let eol = line.eol.as_deref().unwrap_or("");
-
-        let mut el = div().flex_1().min_w(px(0.));
-        if !wrap {
-            el = el.whitespace_nowrap().text_ellipsis().overflow_hidden();
-        }
-
-        // 正文：invis 打开时把不可见字符换成标签
-        let mut parts: Vec<Div> = Vec::new();
-        if self.invis {
-            for (is_tag, seg) in invis_parts(body) {
-                if seg.is_empty() {
-                    continue;
-                }
-                if is_tag {
-                    parts.push(self.render_invis_tag(&seg));
-                } else {
-                    self.push_text(&mut parts, &seg);
-                }
-            }
-        } else {
-            self.push_text(&mut parts, body);
-        }
-
-        // TX 行的结尾符恒以 CR / LF 标签显示（行高固定，不能直接渲染控制字符）
-        for (is_tag, seg) in invis_parts(eol) {
-            if seg.is_empty() {
-                continue;
-            }
-            if is_tag {
-                parts.push(self.render_invis_tag(&seg));
-            } else {
-                self.push_text(&mut parts, &seg);
-            }
-        }
-
-        if parts.len() == 1 && !self.invis && eol.is_empty() && !self.search.is_active() {
-            // 纯文本快路径：不套 flex，直接让文字自然折行 / 省略
-            return el.child(body.to_string());
-        }
-        el.flex().flex_wrap().items_baseline().children(parts)
-    }
-
-    /// 追加一段普通文本；搜索命中时按区间拆成带底色的片段。
-    fn push_text(&self, parts: &mut Vec<Div>, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        if !self.search.is_active() {
-            parts.push(div().child(text.to_string()));
-            return;
-        }
-        for (hit, seg) in self.search.runs(text) {
-            if seg.is_empty() {
-                continue;
-            }
-            if hit {
-                parts.push(div().rounded(px(3.)).bg(self.style.hit).child(seg));
-            } else {
-                parts.push(div().child(seg));
-            }
-        }
-    }
-
-    fn render_invis_tag(&self, label: &str) -> Div {
-        let st = &self.style;
-        let (fg, bg) = match label {
-            "LF" => (st.lf_fg, st.lf_bg),
-            "CR" => (st.cr_fg, st.cr_bg),
-            _ => (st.invis_fg, st.invis_bg),
-        };
-        div()
-            .px(px(4.))
-            .rounded(px(4.))
-            .text_size(px(st.tag_font))
-            .line_height(px(st.line_h))
-            .text_color(fg)
-            .bg(bg)
-            .child(label.to_string())
+        let body = body_render(
+            self.body_text(line),
+            eol,
+            self.invis,
+            &self.search,
+            &self.style,
+        );
+        SelectableText::with_handle(("log-line", ix), self.sel.clone(), body.text)
+            .document_order(ix as u64)
+            .highlights(body.highlights)
     }
 
     /// 暂停提示：`已暂停 · N 条待显示`。
@@ -1439,7 +1618,7 @@ impl Render for LogPanel {
         self.snap_scroll_offset();
 
         let sizes = self.sizes.clone();
-        let list = v_virtual_list(
+        let mut list = v_virtual_list(
             cx.entity(),
             "serialtools-log-list",
             sizes,
@@ -1455,12 +1634,22 @@ impl Render for LogPanel {
                         .get(ix)
                         .map(|s| s.height.as_f32())
                         .unwrap_or_else(|| this.style.base_row_h());
-                    rows.push(this.render_row(line, h));
+                    rows.push(this.render_row(line, ix, h));
                 }
                 rows
             },
         )
         .track_scroll(&self.scroll);
+
+        // 关闭自动换行时内容区宽于视口，虚拟列表按内容宽布局，横向滚动由外层负责
+        let content_w = if self.recv.wrap {
+            0.0
+        } else {
+            self.content_width()
+        };
+        if content_w > 0.0 {
+            list = list.w(px(content_w));
+        }
 
         let hint = self.pause_hint();
         let toolbar = self.render_toolbar(cx);
@@ -1487,6 +1676,45 @@ impl Render for LogPanel {
             );
         }
 
+        // 视口：关闭自动换行时内容宽于视口，横向滚动交给这层容器
+        let viewport = div()
+            .id("log-viewport")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .child(
+                div()
+                    .id("log-horizontal")
+                    .size_full()
+                    .overflow_hidden()
+                    .track_scroll(&self.h_scroll)
+                    .child(list),
+            )
+            .when(!self.recv.wrap, |this| {
+                // 横向区只吃横向滚轮：竖向滚轮继续交给虚拟列表，不被映射成横向滚动
+                this.child(
+                    ScrollableMask::new(Axis::Horizontal, &self.h_scroll)
+                        .id("log-horizontal-wheel"),
+                )
+            })
+            .when(!self.recv.wrap && content_w > 0.0, |this| {
+                this.child(Scrollbar::horizontal(&self.h_scroll))
+            })
+            // 右键：有选区才给「复制」；点击别处由菜单自己关掉（与 Tauri2 的 `.ctx-menu` 一致）
+            .context_menu(|menu, window, cx| {
+                if TextSelection::has_selection(window, cx) {
+                    menu.item(PopupMenuItem::new("复制").on_click(|_, window, cx| {
+                        let text = TextSelection::selected_text(window, cx).trim().to_string();
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    }))
+                } else {
+                    menu
+                }
+            });
+
         // 日志本体是一张卡片（`.logs`：面板底色 + 描边 + 圆角 + 阴影，内边距由行内边距承担）
         panel.child(
             div()
@@ -1503,7 +1731,7 @@ impl Render for LogPanel {
                 .when(theme.metrics.card_shadow, |this| {
                     this.shadow(theme.card_shadows())
                 })
-                .child(div().flex_1().min_h(px(0.)).child(list)),
+                .child(viewport),
         )
     }
 }
@@ -1512,8 +1740,12 @@ impl Render for LogPanel {
 mod tests {
     // 刻意不用 `use super::*`：父模块的 `use gpui_kit::*` 会把 GPUI 的 `test`
     // 属性宏带进来，遮蔽内置的 `#[test]`（宏展开时递归爆栈）。
-    use super::{adjust_log_font_size, ctrl_wheel_direction, fmt_ts, invis_parts, RowStyle};
+    use super::{
+        adjust_log_font_size, body_render, char_em, ctrl_wheel_direction, fmt_ts, invis_parts,
+        RowStyle, CHAR_WIDTH_RATIO,
+    };
     use gpui_kit::{point, px, Bounds, ScrollDelta};
+    use serialtools_core::search::{SearchOptions, SearchQuery};
     use serialtools_core::types::Settings;
 
     #[test]
@@ -1570,6 +1802,56 @@ mod tests {
     fn invis_parts_keeps_printable_and_unicode() {
         let parts = invis_parts("你好 abc");
         assert_eq!(parts, vec![(false, "你好 abc".to_string())]);
+    }
+
+    #[test]
+    fn body_render_maps_search_hits_to_display_offsets() {
+        let style = RowStyle::new(&Settings::default());
+        let search = SearchQuery::new("beta", SearchOptions::default());
+        let out = body_render("alpha beta", "", false, &search, &style);
+        assert_eq!(out.text, "alpha beta");
+        let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [6..10]);
+    }
+
+    #[test]
+    fn body_render_expands_invisible_characters_in_order() {
+        let style = RowStyle::new(&Settings::default());
+        let out = body_render("a\r\nb", "\r\n", true, &SearchQuery::default(), &style);
+        // 正文里的控制字符与结尾符都换成标签
+        assert_eq!(out.text, "aCRLFbCRLF");
+        let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [1..3, 3..5, 6..8, 8..10]);
+        // 高亮区间必须有序且不重叠（`SelectableText::highlights` 的契约）
+        assert!(out
+            .highlights
+            .windows(2)
+            .all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    #[test]
+    fn body_render_always_expands_the_eol_even_without_invis() {
+        let style = RowStyle::new(&Settings::default());
+        let out = body_render("x", "\r\n", false, &SearchQuery::default(), &style);
+        assert_eq!(out.text, "xCRLF");
+    }
+
+    #[test]
+    fn body_render_keeps_search_hits_out_of_invisible_tags() {
+        let style = RowStyle::new(&Settings::default());
+        let search = SearchQuery::new("CR", SearchOptions::default());
+        let out = body_render("\r", "", true, &search, &style);
+        // 只有标签本身那一段高亮（着色），标签文本不参与搜索命中
+        assert_eq!(out.text, "CR");
+        let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [0..2]);
+    }
+
+    #[test]
+    fn char_width_estimate_treats_wide_characters_as_two_cells() {
+        assert_eq!(char_em('a'), CHAR_WIDTH_RATIO);
+        assert_eq!(char_em('中'), 1.0);
+        assert!(char_em('中') > char_em('a'));
     }
 
     #[test]

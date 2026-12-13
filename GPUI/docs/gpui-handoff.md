@@ -226,6 +226,21 @@ debug 产物为 `F:\cargo-target\serialtools-check\debug\serialtools-gpui.exe`�
 （前台窗口为「Windows 默认锁屏界面」），截屏只能拿到锁屏底色，键鼠注入也被系统拒绝；
 这几项视觉改动需在解锁后人工确认。
 
+### 1.14 第十四轮改动（2026-12-13）：日志正文可选中 + 关闭换行后的横向滚动
+
+| 改动 | 说明 |
+|---|---|
+| 日志正文可选中 | 每行正文换成一个 `gpui_base::SelectableText`，全面板共用同一个 `TextSelectionHandle`，`document_order` 取显示行下标，可跨行拖选、跨行复制。时间戳与方向标签不在 run 内，复制时天然排除（对齐 Tauri2 的 `user-select:none` + 只有 `.txt` 可选）。`Ctrl+C` 复用 `gpui_base::Root` 已绑定的 `Copy`（`TextSelection::selected_text().trim()` → 剪贴板），不再自绘。 |
+| 右键「复制」 | 日志视口用 `gpui_component::menu::ContextMenuExt::context_menu` 挂菜单；**有选区才给**「复制」项（`PopupMenuItem::on_click` 里读窗口选区写剪贴板），无选区时返回空菜单、不弹出（对齐 Tauri2 `onContextMenu` 的 `if (!text) return`）。关闭菜单、归还焦点由组件负责。 |
+| 关闭自动换行 → 横向滚动 | 不再用省略号截断：外层新增横向滚动视口（`overflow_hidden` + `track_scroll`），虚拟列表按内容宽显式布局（`list.w(content_w)`），`ScrollableMask::new(Axis::Horizontal, …)` 只吃横向滚轮、竖向滚轮继续交给虚拟列表，底部 `Scrollbar::horizontal` 显示横向条。行为对齐 Tauri2 的 `.logs{overflow:auto}` + `.logs.nowrap .ln{white-space:pre}`（整块日志共享一条横向滚动，而不是每行各滚）。 |
+| 内容宽估算 | 尺寸表的每行现在同时记录「内容宽」（原来恒为 0），由显示文本逐字符估算：ASCII 0.6em、CJK / 全角 / emoji 1em、其余 1.08em（宁可略宽也不裁字）。宽度只在追加 / 覆盖 / 整表重建时增量维护，最宽的一行被裁掉时重扫一次；换行模式下宽度不进度量指纹，窗口改宽不再整表重算。 |
+| 高亮统一 | 搜索命中与不可见字符标签都走 `SelectableText::highlights`（`HighlightStyle` 的 `color` / `background_color`），替代原来的分段 `<div>` 着色；标签不再单独占元素。纯函数 `body_render` 负责把命中区间换算到显示文本的字节下标，保证有序不重叠。 |
+
+纯函数回归测试：`body_render_*`（命中换算、标签不参与命中、结尾符恒展开、区间有序不重叠）与 `char_width_estimate_*`。
+
+验证：`cargo test --workspace --locked` 全绿（core 81 + app-gpui 67），`cargo check --workspace --locked` 零 warning，`cargo fmt --all` 已执行。
+视觉 / 交互未截图确认（会话可能仍锁屏）：跨行拖选手感、Shift+滚轮 / 触控板横向滚动、右键菜单位置需人工走查。
+
 ## 2. 已接线的数据面
 
 - core `Notifier` → `LogInbox`（16 ms 合并）→ `AppModel` 按会话 `sid` 分派 → 对应 `LogPanel`
@@ -256,6 +271,9 @@ debug 产物为 `F:\cargo-target\serialtools-check\debug\serialtools-gpui.exe`�
    切换会话时随面板各自保留，退出重启后清空。
 9. **搜索是每键 O(n)**：`apply_search` 会整表重算命中行（30 万行时有明显延迟风险），
    见 §4 第 3 条。
+10. **不可见字符标签外观略变**：改用 `HighlightStyle` 后标签与正文同字号、无左右内边距
+    （Tauri2 是 0.86em + `padding: 0 4px`）。要完全还原得在文本 run 里混排不同字号，
+    那就得放弃 `SelectableText`（正文就不能跨行选中复制），当前按「可选中优先」取舍。
 
 ## 4. 下一步建议顺序
 

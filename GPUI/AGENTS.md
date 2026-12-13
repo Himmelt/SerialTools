@@ -134,11 +134,13 @@ exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
 会话默认值/旧配置回退、搜索聚焦、Ctrl+滚轮调字号、分隔条双击复位、
 预设/历史双击填充与独立的新增预设表单 HEX 状态、
 细线焦点框、按钮悬浮提示、搜索「全字匹配」下划线图标、侧栏底部左对齐与分隔线、
-重命名输入框只占图标之后、侧栏 / 右栏收起展开动画。
+重命名输入框只占图标之后、侧栏 / 右栏收起展开动画、
+日志正文可选中（`SelectableText` + 共享选区句柄，`Ctrl+C` 与右键「复制」）、
+关闭自动换行后的横向滚动（横向视口 + `ScrollableMask` + 横向滚动条）。
 
-验证状态：第十三轮 `cargo test --workspace --locked` 全绿（core 81 + app-gpui 62），
-`cargo check --workspace --locked` 退出码 0 且无 warning，`cargo fmt --all -- --check` 通过。
-第十三轮的视觉改动尚未截图核对（验证时 Windows 会话锁屏，截屏与键鼠注入均被系统拒绝），
+验证状态：第十四轮 `cargo test --workspace --locked` 全绿（core 81 + app-gpui 67），
+`cargo check --workspace --locked` 退出码 0 且无 warning，`cargo fmt --all` 通过。
+第十三 / 十四轮的视觉改动尚未截图核对（验证时 Windows 会话锁屏，截屏与键鼠注入均被系统拒绝），
 需解锁后人工确认。
 
 待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
