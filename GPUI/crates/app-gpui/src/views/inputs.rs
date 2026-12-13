@@ -106,17 +106,18 @@ pub struct Inputs {
     /// 网络端口 / 本地端口（可直接输入）
     pub net_port: Entity<InputState>,
     pub local_port: Entity<InputState>,
-    /// 断帧间隔 / 循环间隔（可直接输入）
-    pub gap_ms: Entity<InputState>,
+    /// 空闲断帧 / 间隔断帧 / 循环间隔（可直接输入）
+    pub idle_ms: Entity<InputState>,
+    pub interval_ms: Entity<InputState>,
     pub loop_ms: Entity<InputState>,
     /// 网络远端 / 监听地址
     pub net_host: Entity<InputState>,
     /// 本地绑定 IP
     pub local_host: Entity<InputState>,
-    /// 起止标记断帧：起始标记
-    pub delim_start: Entity<InputState>,
-    /// 起止标记断帧：结束标记
-    pub delim_end: Entity<InputState>,
+    /// 自定义断帧：起始标记
+    pub custom_start: Entity<InputState>,
+    /// 自定义断帧：结束标记
+    pub custom_end: Entity<InputState>,
     /// 新增预设：名称
     pub preset_name: Entity<InputState>,
     /// 新增预设：内容
@@ -148,12 +149,13 @@ impl Inputs {
             rename: text_state(window, cx, "名称"),
             net_port: text_state(window, cx, "502"),
             local_port: text_state(window, cx, "0"),
-            gap_ms: text_state(window, cx, "50"),
+            idle_ms: text_state(window, cx, "20"),
+            interval_ms: text_state(window, cx, "50"),
             loop_ms: text_state(window, cx, "1000"),
             net_host: text_state(window, cx, "127.0.0.1"),
             local_host: text_state(window, cx, "留空自动"),
-            delim_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
-            delim_end: text_state(window, cx, "如 0D 0A"),
+            custom_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
+            custom_end: text_state(window, cx, "如 0D 0A"),
             preset_name: text_state(window, cx, "例如：读状态"),
             preset_text: text_state(window, cx, "AT+STATUS? 或 01 03 00 00"),
             accent: text_state(window, cx, "#5b4be0"),

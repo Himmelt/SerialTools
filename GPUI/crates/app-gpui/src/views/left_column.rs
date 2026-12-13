@@ -251,16 +251,18 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         return div().into_any_element();
     };
     let recv = session.recv.clone();
-    let gap = recv.frame_rules.gap.clone();
-    let delim = recv.frame_rules.delimiter.clone();
+    let idle = recv.frame_rules.idle.clone();
+    let interval = recv.frame_rules.interval.clone();
+    let custom = recv.frame_rules.custom.clone();
 
     let m_hex = model.clone();
-    let m_gap = model.clone();
+    let m_idle = model.clone();
+    let m_interval = model.clone();
     let m_include = model.clone();
-    let m_delim_enabled = model.clone();
+    let m_custom_enabled = model.clone();
 
     let include_chips = {
-        let current = match delim.include {
+        let current = match custom.include {
             FrameInclude::Both => "both",
             FrameInclude::None => "none",
             FrameInclude::Start => "start",
@@ -288,7 +290,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                         _ => FrameInclude::None,
                     };
                     m.update(cx, |m, cx| {
-                        m.patch_recv(cx, |r| r.frame_rules.delimiter.include = kind)
+                        m.patch_recv(cx, |r| r.frame_rules.custom.include = kind)
                     });
                 },
             ));
@@ -315,52 +317,79 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     },
                 )))
                 .child(div().flex_1().child(switch_row(
-                    "recv-gap-enabled",
-                    "间隔断帧",
-                    gap.enabled,
+                    "recv-idle-enabled",
+                    "空闲断帧",
+                    idle.enabled,
                     cx,
                     move |v, _, cx| {
-                        m_gap.update(cx, |m, cx| {
-                            m.patch_recv(cx, |r| r.frame_rules.gap.enabled = v)
+                        m_idle.update(cx, |m, cx| {
+                            m.patch_recv(cx, |r| r.frame_rules.idle.enabled = v)
                         });
                     },
                 ))),
         )
         .child(field_row("编码", cx, select(&inputs.encoding, cx)))
-        .child(input_field("断帧间隔", &inputs.gap_ms, Some("ms"), cx))
+        .child(input_field("空闲超时", &inputs.idle_ms, Some("ms"), cx))
         .child({
-            if gap.enabled {
-                let text = format!("相邻字节间隔超过 {} ms 时切帧", gap.gap_ms);
-                hint(&text, cx)
+            if idle.enabled {
+                hint(
+                    &format!("静默超过 {} ms 收帧；持续数据流不会切", idle.idle_ms),
+                    cx,
+                )
             } else {
-                hint("两条规则都关闭时，接收数据续写同一行。", cx)
+                hint("每个字节重新计时，只有停顿时才收帧", cx)
+            }
+        })
+        .child(switch_row(
+            "recv-interval-enabled",
+            "间隔断帧",
+            interval.enabled,
+            cx,
+            move |v, _, cx| {
+                m_interval.update(cx, |m, cx| {
+                    m.patch_recv(cx, |r| r.frame_rules.interval.enabled = v)
+                });
+            },
+        ))
+        .child(input_field("间隔窗口", &inputs.interval_ms, Some("ms"), cx))
+        .child({
+            if interval.enabled {
+                hint(
+                    &format!(
+                        "从帧首字节起每 {} ms 强制收帧（持续流也会切）",
+                        interval.interval_ms
+                    ),
+                    cx,
+                )
+            } else {
+                hint("固定时间窗口，到点必收帧", cx)
             }
         });
 
-    let m_delim = m_delim_enabled;
+    let m_custom = m_custom_enabled;
     body = body.child(switch_row(
-        "recv-delim-enabled",
-        "起止标记断帧",
-        delim.enabled,
+        "recv-custom-enabled",
+        "自定义断帧",
+        custom.enabled,
         cx,
         move |v, _, cx| {
-            m_delim.update(cx, |m, cx| {
-                m.patch_recv(cx, |r| r.frame_rules.delimiter.enabled = v)
+            m_custom.update(cx, |m, cx| {
+                m.patch_recv(cx, |r| r.frame_rules.custom.enabled = v)
             });
         },
     ));
 
-    if delim.enabled {
+    if custom.enabled {
         body = body
             .child(field_row(
                 "起始标记",
                 cx,
-                crate::components::text_input(&inputs.delim_start, cx),
+                crate::components::text_input(&inputs.custom_start, cx),
             ))
             .child(field_row(
                 "结束标记",
                 cx,
-                crate::components::text_input(&inputs.delim_end, cx),
+                crate::components::text_input(&inputs.custom_end, cx),
             ))
             .child(
                 div()
@@ -371,9 +400,11 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     .child(include_chips),
             )
             .child(hint(
-                "按十六进制字节匹配；再次遇到帧头即切帧，两条规则同时启用时先命中者生效。",
+                "按十六进制字节匹配；再次遇到帧头即切帧。三条规则同时启用时先命中者生效。",
                 cx,
             ));
+    } else if !idle.enabled && !interval.enabled {
+        body = body.child(hint("三条规则都关闭时，接收数据续写同一行。", cx));
     }
 
     Card::new()

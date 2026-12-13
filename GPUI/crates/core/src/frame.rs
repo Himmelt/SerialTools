@@ -1,10 +1,10 @@
-//! 断帧器：逐条移植自 `Tauri2/ui-react/src/framing.ts`。
+//! 断帧器：三条规则——空闲 / 间隔 / 自定义（起止标记），先命中者切帧。
 //!
-//! 规则与边界行为必须与参照实现完全一致（`Tauri2/tests/framing-test.mts` 覆盖的用例
-//! 已翻译成本文件的单测）：静默间隔在「新字节到来之前」先收掉上一帧；
-//! 起止标记按字节序列同步，起始标记之前的噪声丢弃；任一规则先命中即切帧。
+//! - **空闲**：每批字节重置计时，静默超过阈值才收帧（持续流不切）。
+//! - **间隔**：从帧首字节起算的固定窗口，满阈值强制收帧（持续流也会切）。
+//! - **自定义**：按起止标记的字节序列同步，起始标记之前的噪声丢弃。
 //!
-//! 与 TS 版的唯一差别是时间戳类型（`u64` 毫秒）与缓冲表示（`Vec<u8>`）。
+//! 与 `Tauri2/ui-react/src/framing.ts` 保持同一套语义（`tests/framing-test.mts` 有对应用例）。
 
 use crate::state::now_ms;
 use crate::types::{FrameConfig, FrameInclude};
@@ -15,18 +15,30 @@ pub(crate) const MAX_FRAME_BYTES: usize = 65536;
 /// 帧的来源，便于在日志行上做标记
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameSource {
-    Gap,
-    Delimiter,
-    Timer,
+    /// 空闲断帧：静默超过阈值
+    Idle,
+    /// 间隔断帧：固定窗口到点
+    Interval,
+    /// 自定义断帧：起止标记
+    Custom,
     Overflow,
     Config,
     Close,
 }
 
+/// 本次喂入后需要挂的两条计时（毫秒，相对现在）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameWait {
+    /// 空闲断帧：距上一批字节的静默阈值
+    pub(crate) idle_ms: Option<u32>,
+    /// 间隔断帧：距当前帧首字节的剩余窗口
+    pub(crate) interval_ms: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Frame {
     pub(crate) bytes: Vec<u8>,
-    /// 触发切帧的时间戳；间隔断帧取最后一个字节的时间
+    /// 触发切帧的时间戳；时间规则取最后一个字节的时间
     pub(crate) ts: u64,
     pub(crate) source: FrameSource,
 }
@@ -127,7 +139,7 @@ fn take_until(
     Frame {
         bytes,
         ts,
-        source: FrameSource::Delimiter,
+        source: FrameSource::Custom,
     }
 }
 
@@ -157,54 +169,64 @@ fn take_at_next_start(
     Frame {
         bytes,
         ts,
-        source: FrameSource::Delimiter,
+        source: FrameSource::Custom,
     }
 }
 
-/// 两条规则是否真正可用。
+/// 三条规则是否真正可用。
 ///
-/// 返回 `(间隔规则可用, 起止标记规则可用)`。注意「规则被启用」不等于「可用」：
-/// 间隔为 0、或起止标记都留空时，参照实现的 `feedFrame` 会直接丢弃数据，
-/// 这里统一把这类配置视为「不参与断帧」，交由调用方按「两条规则都关闭」的旧行为续写。
-pub(crate) fn rules_usable(cfg: &FrameConfig) -> (bool, bool) {
-    let gap_on = cfg.gap.enabled && cfg.gap.gap_ms > 0;
-    let delimiter_on = cfg.delimiter.enabled
-        && (!parse_hex_pattern(&cfg.delimiter.start_hex).is_empty()
-            || !parse_hex_pattern(&cfg.delimiter.end_hex).is_empty());
-    (gap_on, delimiter_on)
+/// 注意「规则被启用」不等于「可用」：阈值为 0、或起止标记都留空时视为不参与断帧。
+/// 三条都不可用时，调用方按「无断帧」处理（所有接收数据续写同一行）。
+pub(crate) fn rules_usable(cfg: &FrameConfig) -> (bool, bool, bool) {
+    let idle_on = cfg.idle.enabled && cfg.idle.idle_ms > 0;
+    let interval_on = cfg.interval.enabled && cfg.interval.interval_ms > 0;
+    let custom_on = cfg.custom.enabled
+        && (!parse_hex_pattern(&cfg.custom.start_hex).is_empty()
+            || !parse_hex_pattern(&cfg.custom.end_hex).is_empty());
+    (idle_on, interval_on, custom_on)
 }
 
-/// 把新收到的字节喂给分帧器，返回本次切出的帧和间隔规则需要的定时器时长。
+/// 把新收到的字节喂给分帧器，返回本次切出的帧和需要挂的计时。
 pub(crate) fn feed_frame(
     state: &mut FramerState,
     bytes: &[u8],
     ts: u64,
     cfg: &FrameConfig,
-) -> (Vec<Frame>, Option<u32>) {
+) -> (Vec<Frame>, FrameWait) {
     let mut frames = Vec::new();
-    let (gap_on, delimiter_on) = rules_usable(cfg);
-    if !gap_on && !delimiter_on {
-        return (frames, None);
+    let (idle_on, interval_on, custom_on) = rules_usable(cfg);
+    if !idle_on && !interval_on && !custom_on {
+        return (frames, FrameWait::default());
     }
-    let start = if delimiter_on {
-        parse_hex_pattern(&cfg.delimiter.start_hex)
+    let start = if custom_on {
+        parse_hex_pattern(&cfg.custom.start_hex)
     } else {
         Vec::new()
     };
-    let end = if delimiter_on {
-        parse_hex_pattern(&cfg.delimiter.end_hex)
+    let end = if custom_on {
+        parse_hex_pattern(&cfg.custom.end_hex)
     } else {
         Vec::new()
     };
 
-    // 间隔断帧发生在「新字节到来之前」：先收掉静默期之前的帧
-    if gap_on {
-        if let Some(last) = state.last_ts {
-            if ts.saturating_sub(last) > cfg.gap.gap_ms as u64 {
-                if let Some(f) = take_all(state, FrameSource::Gap) {
-                    frames.push(f);
-                }
-            }
+    // 时间规则都在「新字节到来之前」结算：先收掉上一帧，再让新字节开新帧。
+    // 空闲断帧看距上一批字节的静默；间隔断帧看距当前帧首字节的固定窗口。
+    let idle_due = idle_on
+        && state
+            .last_ts
+            .is_some_and(|last| ts.saturating_sub(last) > cfg.idle.idle_ms as u64);
+    let interval_due = interval_on
+        && state
+            .start_ts
+            .is_some_and(|start| ts.saturating_sub(start) >= cfg.interval.interval_ms as u64);
+    if idle_due || interval_due {
+        let source = if idle_due {
+            FrameSource::Idle
+        } else {
+            FrameSource::Interval
+        };
+        if let Some(f) = take_all(state, source) {
+            frames.push(f);
         }
     }
 
@@ -214,7 +236,7 @@ pub(crate) fn feed_frame(
     }
     state.last_ts = Some(ts);
 
-    if delimiter_on {
+    if custom_on {
         loop {
             if state.awaiting_start && !start.is_empty() {
                 match index_of(&state.buf, &start, 0) {
@@ -254,12 +276,12 @@ pub(crate) fn feed_frame(
                 _ => None,
             };
             if let Some(e) = take_end {
-                let f = take_until(state, e, end.len(), start.len(), cfg.delimiter.include, ts);
+                let f = take_until(state, e, end.len(), start.len(), cfg.custom.include, ts);
                 if !f.bytes.is_empty() {
                     frames.push(f);
                 }
             } else if let Some(s) = start_idx {
-                let f = take_at_next_start(state, s, start.len(), cfg.delimiter.include, ts);
+                let f = take_at_next_start(state, s, start.len(), cfg.custom.include, ts);
                 if !f.bytes.is_empty() {
                     frames.push(f);
                 }
@@ -275,10 +297,18 @@ pub(crate) fn feed_frame(
         }
     }
 
-    let wait = if gap_on && !state.buf.is_empty() {
-        Some(cfg.gap.gap_ms)
+    let wait = if state.buf.is_empty() {
+        FrameWait::default()
     } else {
-        None
+        FrameWait {
+            idle_ms: idle_on.then_some(cfg.idle.idle_ms),
+            // 窗口从帧首字节起算；到点前剩多少就挂多久
+            interval_ms: interval_on.then(|| {
+                let start = state.start_ts.unwrap_or(ts);
+                let elapsed = ts.saturating_sub(start) as u32;
+                cfg.interval.interval_ms.saturating_sub(elapsed).max(1)
+            }),
+        }
     };
     (frames, wait)
 }

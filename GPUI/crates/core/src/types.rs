@@ -107,32 +107,51 @@ pub struct LogLine {
 
 // ── 断帧规则 ────────────────────────────────────────────────────────────
 
-/// 静默间隔断帧：相邻字节间隔超过 `gap_ms` 时切帧。
+/// 空闲断帧：每收到一批字节重新计时，静默超过 `idle_ms` 才收帧。
+///
+/// 与「间隔断帧」的区别：空闲断帧只在数据停顿时切，持续数据流不会切；
+/// 默认启用（20 ms），与常见串口助手的分帧时间一致。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct GapFrameRule {
-    /// 固定为 `"gap"`，用于前端按 kind 分派
-    pub kind: String,
+pub struct IdleFrameRule {
     pub enabled: bool,
-    pub gap_ms: u32,
+    /// 静默阈值（毫秒）
+    #[serde(alias = "gapMs")]
+    pub idle_ms: u32,
 }
 
-impl Default for GapFrameRule {
+impl Default for IdleFrameRule {
     fn default() -> Self {
         Self {
-            kind: "gap".into(),
             enabled: true,
-            gap_ms: 30,
+            idle_ms: 20,
         }
     }
 }
 
-/// 起止标记断帧：按十六进制字节序列同步；任一标记可留空。
+/// 间隔断帧：从帧首字节起算，满 `interval_ms` 强制收帧（固定窗口）。
+///
+/// 用于持续数据流也要按固定节奏切分的场景；默认关闭（50 ms）。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct DelimiterFrameRule {
-    /// 固定为 `"delimiter"`
-    pub kind: String,
+pub struct IntervalFrameRule {
+    pub enabled: bool,
+    pub interval_ms: u32,
+}
+
+impl Default for IntervalFrameRule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_ms: 50,
+        }
+    }
+}
+
+/// 自定义断帧：按起止标记（十六进制字节序列）同步；任一标记可留空。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomFrameRule {
     pub enabled: bool,
     /// 起始标记，如 `"AA 55"`；留空表示从当前缓冲开头成帧
     pub start_hex: String,
@@ -142,10 +161,9 @@ pub struct DelimiterFrameRule {
     pub include: FrameInclude,
 }
 
-impl Default for DelimiterFrameRule {
+impl Default for CustomFrameRule {
     fn default() -> Self {
         Self {
-            kind: "delimiter".into(),
             enabled: false,
             start_hex: String::new(),
             end_hex: String::new(),
@@ -164,12 +182,70 @@ pub enum FrameInclude {
     End,
 }
 
-/// 多条规则可同时启用；任一规则先命中即切帧。
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+/// 三条断帧规则可同时启用；先命中者切帧。
+///
+/// 配置迁移：旧版本只有 `gap`（静默间隔）与 `delimiter`（起止标记）两条规则。
+/// - `gap` → `idle`（保留阈值，映射为 `gapMs` → `idleMs`）；
+/// - `delimiter` → `custom`；
+/// - 旧配置两条都关闭时视为「没有配置断帧」，按新默认值（空闲断帧 20 ms 开启）处理，
+///   否则旧用户升级后会意外退化成「所有数据续写同一行」。
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FrameConfig {
-    pub gap: GapFrameRule,
-    pub delimiter: DelimiterFrameRule,
+    pub idle: IdleFrameRule,
+    pub interval: IntervalFrameRule,
+    pub custom: CustomFrameRule,
+}
+
+impl<'de> Deserialize<'de> for FrameConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase", default)]
+        struct LegacyGapRule {
+            enabled: bool,
+            gap_ms: u32,
+        }
+
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase", default)]
+        struct Raw {
+            idle: Option<IdleFrameRule>,
+            interval: Option<IntervalFrameRule>,
+            custom: Option<CustomFrameRule>,
+            /// 旧字段：静默间隔
+            gap: Option<LegacyGapRule>,
+            /// 旧字段：起止标记
+            delimiter: Option<CustomFrameRule>,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        let mut cfg = FrameConfig::default();
+        match raw.idle {
+            Some(idle) => cfg.idle = idle,
+            None => {
+                // 旧配置迁移：只有真正启用过 gap 才沿用阈值；
+                // 两条规则都关着按新默认值处理（空闲断帧开启）。
+                if let Some(gap) = raw.gap {
+                    if gap.enabled && gap.gap_ms > 0 {
+                        cfg.idle = IdleFrameRule {
+                            enabled: true,
+                            idle_ms: gap.gap_ms,
+                        };
+                    }
+                }
+            }
+        }
+        if let Some(interval) = raw.interval {
+            cfg.interval = interval;
+        }
+        if let Some(custom) = raw.custom.or(raw.delimiter) {
+            cfg.custom = custom;
+        }
+        Ok(cfg)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -177,7 +253,7 @@ pub struct FrameConfig {
 pub struct RecvOptions {
     pub hex: bool,
     pub ts: bool,
-    /// 断帧规则，间隔与起止标记可同时生效
+    /// 断帧规则：空闲 / 间隔 / 自定义可同时生效，先命中者切帧
     pub frame_rules: FrameConfig,
     pub encoding: String,
     pub paused: bool,
@@ -851,14 +927,60 @@ mod tests {
         assert_eq!(net.port, 502);
         assert_eq!(net.host, "127.0.0.1");
         let recv = RecvOptions::default();
-        assert!(recv.frame_rules.gap.enabled);
-        assert_eq!(recv.frame_rules.gap.gap_ms, 30);
-        assert_eq!(recv.frame_rules.delimiter.include, FrameInclude::Both);
+        assert!(recv.frame_rules.idle.enabled);
+        assert_eq!(recv.frame_rules.idle.idle_ms, 20);
+        assert!(!recv.frame_rules.interval.enabled);
+        assert_eq!(recv.frame_rules.interval.interval_ms, 50);
+        assert!(!recv.frame_rules.custom.enabled);
+        assert_eq!(recv.frame_rules.custom.include, FrameInclude::Both);
         assert_eq!(recv.encoding, "utf-8");
         let send = SendOptions::default();
         assert_eq!(send.eol, "\\r\\n");
         assert_eq!(send.loop_ms, 1000);
         assert!(!send.timer);
+    }
+
+    #[test]
+    fn legacy_frame_rules_migrate_to_idle_and_custom() {
+        let cfg: FrameConfig = serde_json::from_str(
+            r#"{
+                "gap": {"kind": "gap", "enabled": true, "gapMs": 35},
+                "delimiter": {"kind": "delimiter", "enabled": true, "startHex": "AA", "endHex": "", "include": "start"}
+            }"#,
+        )
+        .unwrap();
+        assert!(cfg.idle.enabled);
+        assert_eq!(cfg.idle.idle_ms, 35, "gapMs 迁移为 idleMs");
+        assert!(cfg.custom.enabled);
+        assert_eq!(cfg.custom.start_hex, "AA");
+        assert_eq!(cfg.custom.include, FrameInclude::Start);
+        assert!(!cfg.interval.enabled, "间隔断帧是新规则，默认关闭");
+        assert_eq!(cfg.interval.interval_ms, 50);
+    }
+
+    #[test]
+    fn legacy_frame_rules_with_everything_off_use_idle_default() {
+        let cfg: FrameConfig = serde_json::from_str(
+            r#"{
+                "gap": {"enabled": false, "gapMs": 50},
+                "delimiter": {"enabled": false, "startHex": "", "endHex": "", "include": "none"}
+            }"#,
+        )
+        .unwrap();
+        assert!(cfg.idle.enabled, "旧配置没启用断帧时按新默认打开空闲断帧");
+        assert_eq!(cfg.idle.idle_ms, 20);
+    }
+
+    #[test]
+    fn frame_config_writes_new_keys_only() {
+        let json = serde_json::to_value(FrameConfig::default()).unwrap();
+        assert_eq!(json["idle"]["idleMs"], 20);
+        assert_eq!(json["idle"]["enabled"], true);
+        assert_eq!(json["interval"]["intervalMs"], 50);
+        assert_eq!(json["interval"]["enabled"], false);
+        assert_eq!(json["custom"]["enabled"], false);
+        assert!(json.get("gap").is_none());
+        assert!(json.get("delimiter").is_none());
     }
 
     #[test]

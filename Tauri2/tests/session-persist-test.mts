@@ -45,8 +45,9 @@ const s1 = makeSession('COM1', 'serial', serialParams('COM3', '9600'), '我的�
     wrap: false,
     paused: true,
     frameRules: {
-      gap: { kind: 'gap', enabled: true, gapMs: 5000 },
-      delimiter: { kind: 'delimiter', enabled: true, startHex: '02 C4', endHex: '', include: 'start' },
+      idle: { enabled: true, idleMs: 5000 },
+      interval: { enabled: true, intervalMs: 120 },
+      custom: { enabled: true, startHex: '02 C4', endHex: '', include: 'start' },
     },
   },
   send: { hex: true, eol: '', loopMs: 250, timer: true },
@@ -87,12 +88,16 @@ check('接收配置（含断帧规则）各自保留', () => {
   assert.equal(r1.recv.ts, false);
   assert.equal(r1.recv.encoding, 'gbk');
   assert.equal(r1.recv.wrap, false);
-  assert.equal(r1.recv.frameRules.gap.gapMs, 5000);
-  assert.equal(r1.recv.frameRules.delimiter.enabled, true);
-  assert.equal(r1.recv.frameRules.delimiter.startHex, '02 C4');
-  assert.equal(r1.recv.frameRules.delimiter.include, 'start');
+  assert.equal(r1.recv.frameRules.idle.idleMs, 5000);
+  assert.equal(r1.recv.frameRules.interval.intervalMs, 120);
+  assert.equal(r1.recv.frameRules.interval.enabled, true);
+  assert.equal(r1.recv.frameRules.custom.enabled, true);
+  assert.equal(r1.recv.frameRules.custom.startHex, '02 C4');
+  assert.equal(r1.recv.frameRules.custom.include, 'start');
   // 未配置的实例回到默认
-  assert.equal(r2.recv.frameRules.gap.gapMs, 30);
+  assert.equal(r2.recv.frameRules.idle.idleMs, 20);
+  assert.equal(r2.recv.frameRules.idle.enabled, true);
+  assert.equal(r2.recv.frameRules.interval.enabled, false);
   assert.equal(r2.recv.hex, false);
 });
 
@@ -131,7 +136,33 @@ check('旧配置迁移：缺 per-session 预设时用全局默认补齐', () => 
   assert.equal(migrated.length, 1);
   assert.equal(migrated[0].presets.length, 3);
   assert.equal(migrated[0].draft, '');
-  assert.equal(migrated[0].recv.frameRules.gap.gapMs, 30);
+  assert.equal(migrated[0].recv.frameRules.idle.idleMs, 20);
+  assert.equal(migrated[0].recv.frameRules.idle.enabled, true);
+});
+
+check('旧断帧配置迁移：gap/delimiter → idle/custom', () => {
+  const legacy = [
+    {
+      name: 'COM1',
+      tab: 'serial' as const,
+      params: serialParams('COM1', '115200'),
+      presets: [],
+      recv: {
+        frameRules: {
+          gap: { kind: 'gap', enabled: true, gapMs: 35 },
+          delimiter: { kind: 'delimiter', enabled: true, startHex: 'AA', endHex: '', include: 'start' },
+        },
+      },
+    },
+  ];
+  const out = restoreSessions(legacy as never[], []);
+  const rules = out[0].recv.frameRules;
+  assert.equal(rules.idle.enabled, true);
+  assert.equal(rules.idle.idleMs, 35);
+  assert.equal(rules.custom.enabled, true);
+  assert.equal(rules.custom.startHex, 'AA');
+  assert.equal(rules.interval.enabled, false);
+  assert.equal(rules.interval.intervalMs, 50);
 });
 
 check('显式空预设（[]）不被默认覆盖', () => {

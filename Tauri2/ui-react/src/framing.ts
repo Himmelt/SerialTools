@@ -1,11 +1,19 @@
-import type { DelimiterFrameRule, FrameConfig } from './types';
+import type { CustomFrameRule, FrameConfig } from './types';
 
 /** 帧的来源，便于以后在日志行上做标记 */
-export type FrameSource = 'gap' | 'delimiter' | 'timer' | 'overflow' | 'config' | 'close';
+export type FrameSource = 'idle' | 'interval' | 'custom' | 'overflow' | 'config' | 'close';
+
+/** 本次喂入后需要挂的两条计时（毫秒，相对现在） */
+export interface FrameWait {
+  /** 空闲断帧：距上一批字节的静默阈值 */
+  idleMs: number | null;
+  /** 间隔断帧：距当前帧首字节的剩余窗口 */
+  intervalMs: number | null;
+}
 
 export interface Frame {
   bytes: Uint8Array;
-  /** 触发切帧的时间戳；间隔断帧取最后一个字节的时间 */
+  /** 触发切帧的时间戳；时间规则取最后一个字节的时间 */
   ts: number;
   source: FrameSource;
 }
@@ -80,7 +88,7 @@ function takeUntil(
   endIndex: number,
   endLen: number,
   startLen: number,
-  include: DelimiterFrameRule['include'],
+  include: CustomFrameRule['include'],
   ts: number
 ): Frame {
   const keepStart = include === 'both' || include === 'start';
@@ -92,7 +100,7 @@ function takeUntil(
   state.buf = state.buf.slice(endIndex + endLen);
   state.startTs = state.buf.length ? state.startTs : null;
   state.awaitingStart = true;
-  return { bytes, ts, source: 'delimiter' };
+  return { bytes, ts, source: 'custom' };
 }
 
 /** 再次遇到帧头：上一帧在此结束，新帧从该帧头开始（帧头不计入上一帧） */
@@ -100,7 +108,7 @@ function takeAtNextStart(
   state: FramerState,
   nextIdx: number,
   startLen: number,
-  include: DelimiterFrameRule['include'],
+  include: CustomFrameRule['include'],
   ts: number
 ): Frame {
   const keepStart = include === 'both' || include === 'start';
@@ -110,26 +118,42 @@ function takeAtNextStart(
   state.buf = state.buf.slice(nextIdx);
   state.startTs = ts;
   state.awaitingStart = false;
-  return { bytes, ts, source: 'delimiter' };
+  return { bytes, ts, source: 'custom' };
 }
 
-/** 把新收到的字节喂给分帧器，返回本次切出的帧和间隔规则需要的定时器时长 */
+/** 三条规则里是否有真正可用的（与 GPUI 的 `rules_usable` 对齐） */
+export function framingActive(cfg: FrameConfig): boolean {
+  const idleOn = cfg.idle.enabled && cfg.idle.idleMs > 0;
+  const intervalOn = cfg.interval.enabled && cfg.interval.intervalMs > 0;
+  const customOn =
+    cfg.custom.enabled &&
+    (parseHexPattern(cfg.custom.startHex).length > 0 ||
+      parseHexPattern(cfg.custom.endHex).length > 0);
+  return idleOn || intervalOn || customOn;
+}
+
+/** 把新收到的字节喂给分帧器，返回本次切出的帧和需要挂的计时 */
 export function feedFrame(
   state: FramerState,
   bytes: Uint8Array,
   ts: number,
   cfg: FrameConfig
-): { frames: Frame[]; waitMs: number | null } {
+): { frames: Frame[]; wait: FrameWait } {
   const frames: Frame[] = [];
-  const gapOn = cfg.gap.enabled && cfg.gap.gapMs > 0;
-  const start = cfg.delimiter.enabled ? parseHexPattern(cfg.delimiter.startHex) : [];
-  const end = cfg.delimiter.enabled ? parseHexPattern(cfg.delimiter.endHex) : [];
-  const delimiterOn = cfg.delimiter.enabled && (start.length > 0 || end.length > 0);
-  if (!gapOn && !delimiterOn) return { frames, waitMs: null };
+  const idleOn = cfg.idle.enabled && cfg.idle.idleMs > 0;
+  const intervalOn = cfg.interval.enabled && cfg.interval.intervalMs > 0;
+  const start = cfg.custom.enabled ? parseHexPattern(cfg.custom.startHex) : [];
+  const end = cfg.custom.enabled ? parseHexPattern(cfg.custom.endHex) : [];
+  const customOn = cfg.custom.enabled && (start.length > 0 || end.length > 0);
+  const none: FrameWait = { idleMs: null, intervalMs: null };
+  if (!idleOn && !intervalOn && !customOn) return { frames, wait: none };
 
-  /* 间隔断帧发生在「新字节到来之前」：先收掉静默期之前的帧 */
-  if (gapOn && state.lastTs !== null && ts - state.lastTs > cfg.gap.gapMs) {
-    const f = takeAll(state, 'gap');
+  /* 时间规则都在「新字节到来之前」结算：空闲看静默，间隔看固定窗口 */
+  const idleDue = idleOn && state.lastTs !== null && ts - state.lastTs > cfg.idle.idleMs;
+  const intervalDue =
+    intervalOn && state.startTs !== null && ts - state.startTs >= cfg.interval.intervalMs;
+  if (idleDue || intervalDue) {
+    const f = takeAll(state, idleDue ? 'idle' : 'interval');
     if (f) frames.push(f);
   }
 
@@ -137,7 +161,7 @@ export function feedFrame(
   if (state.startTs === null) state.startTs = ts;
   state.lastTs = ts;
 
-  if (delimiterOn) {
+  if (customOn) {
     while (true) {
       if (state.awaitingStart && start.length) {
         const idx = indexOf(state.buf, start, 0);
@@ -157,10 +181,10 @@ export function feedFrame(
       if (endIdx < 0 && startIdx < 0) break;
       /* 标记重叠/包含时可能切出零字节帧，直接跳过，避免界面上多出空行 */
       if (endIdx >= 0 && (startIdx < 0 || endIdx <= startIdx)) {
-        const f = takeUntil(state, endIdx, end.length, start.length, cfg.delimiter.include, ts);
+        const f = takeUntil(state, endIdx, end.length, start.length, cfg.custom.include, ts);
         if (f.bytes.length) frames.push(f);
       } else {
-        const f = takeAtNextStart(state, startIdx, start.length, cfg.delimiter.include, ts);
+        const f = takeAtNextStart(state, startIdx, start.length, cfg.custom.include, ts);
         if (f.bytes.length) frames.push(f);
       }
     }
@@ -171,11 +195,22 @@ export function feedFrame(
     if (f) frames.push(f);
   }
 
-  return { frames, waitMs: gapOn && state.buf.length ? cfg.gap.gapMs : null };
+  if (!state.buf.length) return { frames, wait: none };
+  const startedAt = state.startTs ?? ts;
+  return {
+    frames,
+    wait: {
+      idleMs: idleOn ? cfg.idle.idleMs : null,
+      /* 窗口从帧首字节起算；到点前剩多少就挂多久 */
+      intervalMs: intervalOn
+        ? Math.max(1, cfg.interval.intervalMs - (ts - startedAt))
+        : null,
+    },
+  };
 }
 
 /** 定时器到点、连接关闭或规则变更时，把缓冲里的残余字节收成一帧 */
-export function forceFlush(state: FramerState, source: FrameSource = 'timer'): Frame | null {
+export function forceFlush(state: FramerState, source: FrameSource = 'idle'): Frame | null {
   return takeAll(state, source);
 }
 

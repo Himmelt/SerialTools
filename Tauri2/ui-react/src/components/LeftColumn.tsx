@@ -210,19 +210,17 @@ export function RecvCard() {
   const r = active.recv;
   const set = (patch: Partial<typeof r>) =>
     patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, ...patch } }));
-  const setGap = (patch: Partial<typeof r.frameRules.gap>) =>
+  const setFrame = (patch: Partial<typeof r.frameRules>) =>
     patchSession(active.id, (s) => ({
       ...s,
-      recv: { ...s.recv, frameRules: { ...s.recv.frameRules, gap: { ...s.recv.frameRules.gap, ...patch } } },
+      recv: { ...s.recv, frameRules: { ...s.recv.frameRules, ...patch } },
     }));
-  const setDelim = (patch: Partial<typeof r.frameRules.delimiter>) =>
-    patchSession(active.id, (s) => ({
-      ...s,
-      recv: {
-        ...s.recv,
-        frameRules: { ...s.recv.frameRules, delimiter: { ...s.recv.frameRules.delimiter, ...patch } },
-      },
-    }));
+  const setIdle = (patch: Partial<typeof r.frameRules.idle>) =>
+    setFrame({ idle: { ...r.frameRules.idle, ...patch } });
+  const setInterval = (patch: Partial<typeof r.frameRules.interval>) =>
+    setFrame({ interval: { ...r.frameRules.interval, ...patch } });
+  const setCustom = (patch: Partial<typeof r.frameRules.custom>) =>
+    setFrame({ custom: { ...r.frameRules.custom, ...patch } });
 
   return (
     <section className="card">
@@ -231,45 +229,74 @@ export function RecvCard() {
       </div>
       <div className="grid2">
         <Switch checked={r.hex} onChange={(v) => set({ hex: v })} label="HEX 显示" />
-        <Switch checked={r.frameRules.gap.enabled} onChange={(v) => setGap({ enabled: v })} label="间隔断帧" />
+        <Switch
+          checked={r.frameRules.idle.enabled}
+          onChange={(v) => setIdle({ enabled: v })}
+          label="空闲断帧"
+        />
       </div>
       <div className="row">
         <span>编码</span>
         <Select value={r.encoding} onChange={(v) => set({ encoding: v })} options={ENCODINGS} />
       </div>
       <div className="row">
-        <span>断帧间隔</span>
+        <span>空闲超时</span>
         <Stepper
-          value={r.frameRules.gap.gapMs}
+          value={r.frameRules.idle.idleMs}
           min={1}
           max={5000}
-          onChange={(n) => setGap({ gapMs: n })}
+          onChange={(n) => setIdle({ idleMs: n })}
         />
         <span className="unit">ms</span>
       </div>
+      <div className="hint">
+        {r.frameRules.idle.enabled
+          ? `静默超过 ${r.frameRules.idle.idleMs} ms 收帧；持续数据流不会切`
+          : '每个字节重新计时，只有停顿时才收帧'}
+      </div>
       <Switch
-        checked={r.frameRules.delimiter.enabled}
-        onChange={(v) => setDelim({ enabled: v })}
-        label="起止标记断帧"
+        checked={r.frameRules.interval.enabled}
+        onChange={(v) => setInterval({ enabled: v })}
+        label="间隔断帧"
       />
-      {r.frameRules.delimiter.enabled && (
+      <div className="row">
+        <span>间隔窗口</span>
+        <Stepper
+          value={r.frameRules.interval.intervalMs}
+          min={1}
+          max={5000}
+          onChange={(n) => setInterval({ intervalMs: n })}
+        />
+        <span className="unit">ms</span>
+      </div>
+      <div className="hint">
+        {r.frameRules.interval.enabled
+          ? `从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收帧（持续流也会切）`
+          : '固定时间窗口，到点必收帧'}
+      </div>
+      <Switch
+        checked={r.frameRules.custom.enabled}
+        onChange={(v) => setCustom({ enabled: v })}
+        label="自定义断帧"
+      />
+      {r.frameRules.custom.enabled && (
         <div className="pane">
           <div className="row">
             <span>起始标记</span>
             <input
               className="input"
-              value={r.frameRules.delimiter.startHex}
+              value={r.frameRules.custom.startHex}
               placeholder="如 AA 55，留空从缓冲开头成帧"
-              onChange={(e) => setDelim({ startHex: e.target.value })}
+              onChange={(e) => setCustom({ startHex: e.target.value })}
             />
           </div>
           <div className="row">
             <span>结束标记</span>
             <input
               className="input"
-              value={r.frameRules.delimiter.endHex}
+              value={r.frameRules.custom.endHex}
               placeholder="如 0D 0A"
-              onChange={(e) => setDelim({ endHex: e.target.value })}
+              onChange={(e) => setCustom({ endHex: e.target.value })}
             />
           </div>
           <div className="row">
@@ -279,16 +306,19 @@ export function RecvCard() {
                 <button
                   key={v}
                   type="button"
-                  className={`chip ${r.frameRules.delimiter.include === v ? 'on' : ''}`}
-                  onClick={() => setDelim({ include: v })}
+                  className={`chip ${r.frameRules.custom.include === v ? 'on' : ''}`}
+                  onClick={() => setCustom({ include: v })}
                 >
                   {v === 'both' ? '都保留' : v === 'none' ? '都去掉' : v === 'start' ? '留头' : '留尾'}
                 </button>
               ))}
             </div>
           </div>
-          <div className="hint">按十六进制字节匹配；再次遇到帧头即切帧，两条规则同时启用时先命中者生效。</div>
+          <div className="hint">按十六进制字节匹配；再次遇到帧头即切帧。三条规则同时启用时先命中者生效。</div>
         </div>
+      )}
+      {!r.frameRules.idle.enabled && !r.frameRules.interval.enabled && !r.frameRules.custom.enabled && (
+        <div className="hint">三条规则都关闭时，接收数据续写同一行。</div>
       )}
     </section>
   );

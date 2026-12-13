@@ -37,10 +37,10 @@ mod tests;
 pub use event::{ConnInfo, CoreEvent, ExitHook, Notifier, RxBatch};
 pub use registry::{Dirs, HistoryFile, PortItem, Registry};
 pub use types::{
-    AppConfig, ConnStatus, DelimiterFrameRule, Density, FrameConfig, FrameInclude, GapFrameRule,
-    HistoryItem, LineDir, LogLine, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
-    SerialParams, Session, SessionParams, SessionSnapshot, Settings, ShortcutId, Shortcuts,
-    StyleId, StylePreset, StyleValues, Tab, ThemeMode,
+    AppConfig, ConnStatus, CustomFrameRule, Density, FrameConfig, FrameInclude, HistoryItem,
+    IdleFrameRule, IntervalFrameRule, LineDir, LogLine, NetMode, NetParams, Preset, RecvOptions,
+    SendItem, SendOptions, SerialParams, Session, SessionParams, SessionSnapshot, Settings,
+    ShortcutId, Shortcuts, StyleId, StylePreset, StyleValues, Tab, ThemeMode,
 };
 
 pub fn version() -> &'static str {

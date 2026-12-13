@@ -38,16 +38,20 @@ export interface LogLine {
   eol?: string;
 }
 
-/** 静默间隔断帧：相邻字节间隔超过 gapMs 时切帧 */
-export interface GapFrameRule {
-  kind: 'gap';
+/** 空闲断帧：每批字节重置计时，静默超过 idleMs 才收帧（默认开启 20ms） */
+export interface IdleFrameRule {
   enabled: boolean;
-  gapMs: number;
+  idleMs: number;
 }
 
-/** 起止标记断帧：按十六进制字节序列同步；任一标记可留空 */
-export interface DelimiterFrameRule {
-  kind: 'delimiter';
+/** 间隔断帧：从帧首字节起算，满 intervalMs 强制收帧（固定窗口，默认关闭 50ms） */
+export interface IntervalFrameRule {
+  enabled: boolean;
+  intervalMs: number;
+}
+
+/** 自定义断帧：按起止标记（十六进制字节序列）同步；任一标记可留空 */
+export interface CustomFrameRule {
   enabled: boolean;
   /** 起始标记，如 "AA 55"；留空表示从当前缓冲开头成帧 */
   startHex: string;
@@ -57,16 +61,17 @@ export interface DelimiterFrameRule {
   include: 'both' | 'none' | 'start' | 'end';
 }
 
-/** 多条规则可同时启用；任一规则先命中即切帧 */
+/** 三条规则可同时启用；任一规则先命中即切帧 */
 export interface FrameConfig {
-  gap: GapFrameRule;
-  delimiter: DelimiterFrameRule;
+  idle: IdleFrameRule;
+  interval: IntervalFrameRule;
+  custom: CustomFrameRule;
 }
 
 export interface RecvOptions {
   hex: boolean;
   ts: boolean;
-  /** 断帧规则，间隔与起止标记可同时生效 */
+  /** 断帧规则：空闲 / 间隔 / 自定义可同时生效 */
   frameRules: FrameConfig;
   encoding: string;
   paused: boolean;

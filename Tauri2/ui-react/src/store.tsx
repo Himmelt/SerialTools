@@ -33,10 +33,11 @@ import {
   feedFrame,
   forceFlush,
   frameConfigSignature,
+  framingActive,
   newFramerState,
-  parseHexPattern,
 } from './framing';
 import type { FrameConfig } from './types';
+import type { FrameWait } from './framing';
 
 interface QueuedChunk {
   id: string;
@@ -162,6 +163,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const pendingRef = useRef<Map<string, QueuedChunk[]>>(new Map());
   const frameStateRef = useRef<Map<string, ReturnType<typeof newFramerState>>>(new Map());
   const frameTimerRef = useRef<Map<string, number>>(new Map());
+  /** 每个会话两条计时：空闲（每批重置）与间隔（从帧首字节起算） */
+  const frameWaitRef = useRef<Map<string, { idleAt: number | null; intervalAt: number | null }>>(
+    new Map()
+  );
   const frameSigRef = useRef<Map<string, string>>(new Map());
   const lastLineRef = useRef<Map<string, LastLine>>(new Map());
   const lineSeq = useRef(0);
@@ -189,30 +194,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const t = frameTimerRef.current.get(sid);
     if (t) window.clearTimeout(t);
     frameTimerRef.current.delete(sid);
+    frameWaitRef.current.delete(sid);
   }, []);
 
   /**
-   * 静默间隔到点后收帧；通过 scheduleRef 间接调用 flush，避免与 flush 形成闭包循环。
-   * mode='gapOnly'：纯间隔断帧。定时器从首字节起算、不被后续数据重置，
-   *   作为「最长 waitMs 必成帧」兜底——否则持续数据流会把静默期无限推后，
-   *   字节数在涨、收发栏却一片空白。相邻字节间隔超阈值的即时切帧仍由 feedFrame 负责。
-   * mode='mixed'：间隔 + 起止标记同时启用。切帧由标记完成，定时器只是静默收尾，
-   *   每批数据都要重置（见 flush 里 forceFlush+clearFrameTimer）。否则固定间隔强制收帧
-   *   会把「半个帧」切走，并把 framer 重置为 awaitingStart，导致下一批的帧头前字节被当噪声丢弃。
+   * 按空闲 / 间隔两条计时的较早者挂定时器；到点后按触发的规则收帧。
+   * 通过 scheduleRef 间接调用 flush，避免与 flush 形成闭包循环。
+   * 空闲计时每批数据重置（feedFrame 返回的 idleMs 从「现在」起算）；
+   * 间隔计时从帧首字节起算（feedFrame 返回剩余窗口）。
    */
-  const armFrameTimer = useCallback((sid: string, waitMs: number, mode: 'gapOnly' | 'mixed') => {
-    if (mode === 'gapOnly' && frameTimerRef.current.has(sid)) return;
+  const armFrameTimer = useCallback((sid: string, wait: FrameWait) => {
+    const now = Date.now();
+    const idleAt = wait.idleMs != null ? now + wait.idleMs : null;
+    const intervalAt = wait.intervalMs != null ? now + wait.intervalMs : null;
+    const at = Math.min(idleAt ?? Infinity, intervalAt ?? Infinity);
     const prev = frameTimerRef.current.get(sid);
     if (prev) window.clearTimeout(prev);
+    if (!Number.isFinite(at)) {
+      frameTimerRef.current.delete(sid);
+      frameWaitRef.current.delete(sid);
+      return;
+    }
+    frameWaitRef.current.set(sid, { idleAt, intervalAt });
     const t = window.setTimeout(() => {
       frameTimerRef.current.delete(sid);
+      const due = frameWaitRef.current.get(sid);
+      frameWaitRef.current.delete(sid);
       const st = frameStateRef.current.get(sid);
-      if (!st) return;
-      const f = forceFlush(st, 'timer');
+      if (!st || !due) return;
+      const nowMs = Date.now();
+      const idleDue = due.idleAt != null && nowMs >= due.idleAt;
+      const f = forceFlush(st, idleDue ? 'idle' : 'interval');
       if (!f) return;
       queueRef.current.push({ id: sid, ts: f.ts, data: f.bytes, bytes: f.bytes.length, framed: true });
       scheduleRef.current();
-    }, waitMs);
+    }, Math.max(0, at - now));
     frameTimerRef.current.set(sid, t);
   }, []);
 
@@ -331,18 +347,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         const cfg: FrameConfig = s.recv.frameRules;
-        const framingOn = cfg.gap.enabled || cfg.delimiter.enabled;
-        /* 起止标记是否真正可用：只要有一端配置了标记，切帧就以标记为准。
-           混合模式下不能挂「固定间隔强制收帧」定时器：那会把半个缓冲切走、重置同步状态，
-           导致标记之前的字节（如帧头）在下一批被当噪声丢弃。间隔只作为静默兜底由 feedFrame 判断。 */
-        const delimUsable =
-          cfg.delimiter.enabled &&
-          (parseHexPattern(cfg.delimiter.startHex).length > 0 ||
-            parseHexPattern(cfg.delimiter.endHex).length > 0);
+        const framingOn = framingActive(cfg);
         const st = getFrameState(s.id);
         const frames: Array<{ ts: number; bytes: Uint8Array }> = [];
         const raw: QueuedChunk[] = [];
-        let waitMs: number | null = null;
+        let wait: FrameWait | null = null;
 
         for (const it of items) {
           if (it.framed) {
@@ -352,14 +361,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (framingOn) {
             const r = feedFrame(st, it.data, it.ts, cfg);
             for (const f of r.frames) frames.push(f);
-            if (r.waitMs != null) waitMs = r.waitMs;
+            wait = r.wait;
           } else {
-            /* 两条规则都关闭：保持旧行为，所有接收数据续写同一行 */
+            /* 三条规则都关闭：所有接收数据续写同一行 */
             raw.push(it);
           }
         }
-        if (waitMs != null && !delimUsable) armFrameTimer(s.id, waitMs, 'gapOnly');
-        else if (waitMs != null) armFrameTimer(s.id, waitMs, 'mixed');
+        if (wait) armFrameTimer(s.id, wait);
         else clearFrameTimer(s.id);
 
         let lines = s.lines;

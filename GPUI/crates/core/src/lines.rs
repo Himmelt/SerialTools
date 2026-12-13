@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::codec::decode_bytes;
 use crate::frame::{
-    feed_frame, force_flush, frame_config_signature, rules_usable, FrameSource, FramerState,
+    feed_frame, force_flush, frame_config_signature, rules_usable, FrameSource, FrameWait,
+    FramerState,
 };
 use crate::types::{LineDir, LogLine, RecvOptions};
 
@@ -67,8 +68,10 @@ pub(crate) struct RxPipeline {
     framer: FramerState,
     /// 上一次的规则签名；变了要先收掉残余字节
     frame_sig: Option<String>,
-    /// 间隔规则的收尾截止时间（毫秒）
-    gap_deadline: Option<u64>,
+    /// 空闲断帧截止时间（毫秒）；每批数据重置
+    idle_deadline: Option<u64>,
+    /// 间隔断帧截止时间（毫秒）；从帧首字节起算，不随新数据重置
+    interval_deadline: Option<u64>,
     last_raw: Option<RawLine>,
     /// 暂停显示期间已组装、等待恢复后投递的原始帧。
     pending_lines: Vec<StagedLine>,
@@ -199,7 +202,7 @@ impl RxPipeline {
     pub(crate) fn reset(&mut self) {
         self.framer = FramerState::default();
         self.frame_sig = None;
-        self.gap_deadline = None;
+        self.clear_deadlines();
         self.last_raw = None;
         // 参照 Tauri2 closeFramer + 删除 lastLineRef：旧的无断帧行不能跨连接续写。
         // 已显示前缀从暂存内容中剥离；所有暂存行按原顺序统一换 id，避免与相邻
@@ -226,8 +229,8 @@ impl RxPipeline {
         opts: &RecvOptions,
         out: &mut Vec<LogLine>,
     ) -> usize {
-        let (gap_on, delim_on) = rules_usable(&opts.frame_rules);
-        let framing = gap_on || delim_on;
+        let (idle_on, interval_on, custom_on) = rules_usable(&opts.frame_rules);
+        let framing = idle_on || interval_on || custom_on;
         // 首次喂数据时记下当前规则签名，之后规则变更才能据此补收残余字节
         if self.frame_sig.is_none() {
             self.frame_sig = Some(frame_config_signature(&opts.frame_rules));
@@ -247,9 +250,9 @@ impl RxPipeline {
             }
             // 断帧产出的行都是完整行，后续原始数据不能续写它
             self.last_raw = None;
-            self.arm_gap_timer(wait, delim_on, ts);
+            self.arm_timers(wait, ts);
         } else {
-            self.gap_deadline = None;
+            self.clear_deadlines();
             match self.last_raw.take() {
                 Some(mut raw) => {
                     raw.bytes.extend_from_slice(bytes);
@@ -295,16 +298,19 @@ impl RxPipeline {
         bytes.len()
     }
 
-    /// 读线程两次读之间的空档调用：间隔规则到点则把残余字节收成一帧。
+    /// 读线程两次读之间的空档调用：任一计时到点就把残余字节收成一帧。
     pub(crate) fn tick(&mut self, now: u64, opts: &RecvOptions, out: &mut Vec<LogLine>) -> usize {
-        let Some(deadline) = self.gap_deadline else {
-            return 0;
-        };
-        if now < deadline {
+        let idle_due = self.idle_deadline.is_some_and(|d| now >= d);
+        let interval_due = self.interval_deadline.is_some_and(|d| now >= d);
+        if !idle_due && !interval_due {
             return 0;
         }
-        self.gap_deadline = None;
-        self.flush_residue(opts, FrameSource::Timer, out)
+        let source = if idle_due {
+            FrameSource::Idle
+        } else {
+            FrameSource::Interval
+        };
+        self.flush_residue(opts, source, out)
     }
 
     /// 把缓冲里的残余字节收成一帧（定时器 / 关闭 / 规则变更）。
@@ -314,7 +320,7 @@ impl RxPipeline {
         source: FrameSource,
         out: &mut Vec<LogLine>,
     ) -> usize {
-        self.gap_deadline = None;
+        self.clear_deadlines();
         let Some(f) = force_flush(&mut self.framer, source) else {
             return 0;
         };
@@ -346,16 +352,14 @@ impl RxPipeline {
         0
     }
 
-    fn arm_gap_timer(&mut self, wait: Option<u32>, delim_usable: bool, now: u64) {
-        match wait {
-            Some(ms) => {
-                // 混合模式：每批数据重置；纯间隔：从首字节起算，不被后续数据推后
-                if delim_usable || self.gap_deadline.is_none() {
-                    self.gap_deadline = Some(now + ms as u64);
-                }
-            }
-            None => self.gap_deadline = None,
-        }
+    fn arm_timers(&mut self, wait: FrameWait, now: u64) {
+        self.idle_deadline = wait.idle_ms.map(|ms| now + ms as u64);
+        self.interval_deadline = wait.interval_ms.map(|ms| now + ms as u64);
+    }
+
+    fn clear_deadlines(&mut self) {
+        self.idle_deadline = None;
+        self.interval_deadline = None;
     }
 }
 

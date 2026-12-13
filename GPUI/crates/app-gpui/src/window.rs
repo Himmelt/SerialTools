@@ -157,17 +157,18 @@ struct FieldSnapshot {
     id: String,
     tab: Tab,
     mode: NetMode,
-    delim_enabled: bool,
+    custom_enabled: bool,
     renaming: Option<String>,
     draft: String,
     net_host: String,
     local_host: String,
     net_port: String,
     local_port: String,
-    gap_ms: String,
+    idle_ms: String,
+    interval_ms: String,
     loop_ms: String,
-    delim_start: String,
-    delim_end: String,
+    custom_start: String,
+    custom_end: String,
     accent: String,
     serial_port: String,
     baud: String,
@@ -555,17 +556,34 @@ impl AppShell {
         )
         .detach();
 
-        let gap_ms = self.inputs.gap_ms.clone();
-        cx.subscribe_in(&gap_ms, window, |this, state, ev: &InputEvent, _w, cx| {
+        let idle_ms = self.inputs.idle_ms.clone();
+        cx.subscribe_in(&idle_ms, window, |this, state, ev: &InputEvent, _w, cx| {
             if matches!(ev, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
                     this.model.update(cx, |m, cx| {
-                        m.patch_recv(cx, |r| r.frame_rules.gap.gap_ms = ms)
+                        m.patch_recv(cx, |r| r.frame_rules.idle.idle_ms = ms)
                     });
                 }
             }
         })
+        .detach();
+
+        let interval_ms = self.inputs.interval_ms.clone();
+        cx.subscribe_in(
+            &interval_ms,
+            window,
+            |this, state, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = state.read(cx).value().to_string();
+                    if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
+                        this.model.update(cx, |m, cx| {
+                            m.patch_recv(cx, |r| r.frame_rules.interval.interval_ms = ms)
+                        });
+                    }
+                }
+            },
+        )
         .detach();
 
         let loop_ms = self.inputs.loop_ms.clone();
@@ -603,30 +621,30 @@ impl AppShell {
         )
         .detach();
 
-        let delim_start = self.inputs.delim_start.clone();
+        let custom_start = self.inputs.custom_start.clone();
         cx.subscribe_in(
-            &delim_start,
+            &custom_start,
             window,
             |this, state, ev: &InputEvent, _w, cx| {
                 if matches!(ev, InputEvent::Change) {
                     let v = state.read(cx).value().to_string();
                     this.model.update(cx, |m, cx| {
-                        m.patch_recv(cx, |r| r.frame_rules.delimiter.start_hex = v)
+                        m.patch_recv(cx, |r| r.frame_rules.custom.start_hex = v)
                     });
                 }
             },
         )
         .detach();
 
-        let delim_end = self.inputs.delim_end.clone();
+        let custom_end = self.inputs.custom_end.clone();
         cx.subscribe_in(
-            &delim_end,
+            &custom_end,
             window,
             |this, state, ev: &InputEvent, _w, cx| {
                 if matches!(ev, InputEvent::Change) {
                     let v = state.read(cx).value().to_string();
                     this.model.update(cx, |m, cx| {
-                        m.patch_recv(cx, |r| r.frame_rules.delimiter.end_hex = v)
+                        m.patch_recv(cx, |r| r.frame_rules.custom.end_hex = v)
                     });
                 }
             },
@@ -751,17 +769,18 @@ impl AppShell {
                 id: m.active_id().to_string(),
                 tab: s.tab,
                 mode: s.params.net.mode,
-                delim_enabled: s.recv.frame_rules.delimiter.enabled,
+                custom_enabled: s.recv.frame_rules.custom.enabled,
                 renaming: m.renaming.clone(),
                 draft: s.draft.clone(),
                 net_host: s.params.net.host.clone(),
                 local_host: s.params.net.local_host.clone(),
                 net_port: s.params.net.port.to_string(),
                 local_port: s.params.net.local_port.to_string(),
-                gap_ms: s.recv.frame_rules.gap.gap_ms.to_string(),
+                idle_ms: s.recv.frame_rules.idle.idle_ms.to_string(),
+                interval_ms: s.recv.frame_rules.interval.interval_ms.to_string(),
                 loop_ms: s.send.loop_ms.to_string(),
-                delim_start: s.recv.frame_rules.delimiter.start_hex.clone(),
-                delim_end: s.recv.frame_rules.delimiter.end_hex.clone(),
+                custom_start: s.recv.frame_rules.custom.start_hex.clone(),
+                custom_end: s.recv.frame_rules.custom.end_hex.clone(),
                 accent: m.settings().accent.clone(),
                 serial_port: s.params.serial.port.clone(),
                 baud: s.params.serial.baud.clone(),
@@ -790,7 +809,7 @@ impl AppShell {
             f.id.clone(),
             f.tab,
             f.mode,
-            f.delim_enabled,
+            f.custom_enabled,
             f.renaming.clone(),
         );
         let ports_sig: Vec<(String, String)> = f
@@ -807,10 +826,11 @@ impl AppShell {
         set_input(&self.inputs.local_host, &f.local_host, window, cx);
         set_input(&self.inputs.net_port, &f.net_port, window, cx);
         set_input(&self.inputs.local_port, &f.local_port, window, cx);
-        set_input(&self.inputs.gap_ms, &f.gap_ms, window, cx);
+        set_input(&self.inputs.idle_ms, &f.idle_ms, window, cx);
+        set_input(&self.inputs.interval_ms, &f.interval_ms, window, cx);
         set_input(&self.inputs.loop_ms, &f.loop_ms, window, cx);
-        set_input(&self.inputs.delim_start, &f.delim_start, window, cx);
-        set_input(&self.inputs.delim_end, &f.delim_end, window, cx);
+        set_input(&self.inputs.custom_start, &f.custom_start, window, cx);
+        set_input(&self.inputs.custom_end, &f.custom_end, window, cx);
         set_input(&self.inputs.accent, &f.accent, window, cx);
 
         set_select(&self.inputs.baud, &f.baud, window, cx);
@@ -869,10 +889,11 @@ impl AppShell {
             self.inputs.local_host.read(cx).focus_handle(cx),
             self.inputs.net_port.read(cx).focus_handle(cx),
             self.inputs.local_port.read(cx).focus_handle(cx),
-            self.inputs.gap_ms.read(cx).focus_handle(cx),
+            self.inputs.idle_ms.read(cx).focus_handle(cx),
+            self.inputs.interval_ms.read(cx).focus_handle(cx),
             self.inputs.loop_ms.read(cx).focus_handle(cx),
-            self.inputs.delim_start.read(cx).focus_handle(cx),
-            self.inputs.delim_end.read(cx).focus_handle(cx),
+            self.inputs.custom_start.read(cx).focus_handle(cx),
+            self.inputs.custom_end.read(cx).focus_handle(cx),
             self.inputs.preset_name.read(cx).focus_handle(cx),
             self.inputs.preset_text.read(cx).focus_handle(cx),
             self.inputs.accent.read(cx).focus_handle(cx),

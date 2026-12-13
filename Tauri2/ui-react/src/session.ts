@@ -5,6 +5,7 @@
  * 也保证 UI 层与持久化层对字段的处理始终一致。
  */
 import type {
+  CustomFrameRule,
   FrameConfig,
   HistoryItem,
   Preset,
@@ -68,11 +69,36 @@ export function makeSession(
 
   /* 断帧规则嵌套较深，逐层合并，避免旧配置缺字段时受控输入变 undefined */
   const baseFrame: FrameConfig = {
-    gap: { kind: 'gap', enabled: true, gapMs: 30 },
-    delimiter: { kind: 'delimiter', enabled: false, startHex: '', endHex: '', include: 'both' },
+    idle: { enabled: true, idleMs: 20 },
+    interval: { enabled: false, intervalMs: 50 },
+    custom: { enabled: false, startHex: '', endHex: '', include: 'both' },
   };
   const savedRecv = saved?.recv ?? {};
-  const savedFrame = savedRecv.frameRules;
+  /* 旧版本只有 gap（静默间隔）与 delimiter（起止标记）：迁移到新三条规则 */
+  type LegacyFrame = {
+    gap?: { enabled?: boolean; gapMs?: number };
+    delimiter?: Partial<CustomFrameRule> & { kind?: string };
+  };
+  const savedFrame = savedRecv.frameRules as
+    | (Partial<FrameConfig> & LegacyFrame)
+    | undefined;
+  const legacyGap = savedFrame?.gap;
+  const legacyDelim = savedFrame?.delimiter;
+  const idle = savedFrame?.idle
+    ? { ...baseFrame.idle, ...savedFrame.idle }
+    : legacyGap?.enabled && (legacyGap.gapMs ?? 0) > 0
+      ? { enabled: true, idleMs: legacyGap.gapMs as number }
+      : baseFrame.idle;
+  const custom = savedFrame?.custom
+    ? { ...baseFrame.custom, ...savedFrame.custom }
+    : legacyDelim
+      ? {
+          enabled: !!legacyDelim.enabled,
+          startHex: legacyDelim.startHex ?? '',
+          endHex: legacyDelim.endHex ?? '',
+          include: legacyDelim.include ?? 'both',
+        }
+      : baseFrame.custom;
   const recv: RecvOptions = {
     hex: false,
     ts: true,
@@ -82,8 +108,9 @@ export function makeSession(
     /* 重启后不应停留在「暂停显示」状态 */
     paused: false,
     frameRules: {
-      gap: { ...baseFrame.gap, ...(savedFrame?.gap ?? {}) },
-      delimiter: { ...baseFrame.delimiter, ...(savedFrame?.delimiter ?? {}) },
+      idle,
+      interval: { ...baseFrame.interval, ...(savedFrame?.interval ?? {}) },
+      custom,
     },
   };
   const send: SendOptions = {

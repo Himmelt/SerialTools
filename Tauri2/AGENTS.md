@@ -158,6 +158,12 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
 
 ## 编码约定
 
+- **断帧规则三条**（与 GPUI 完全一致）：空闲（默认开，20 ms，静默收帧）、
+  间隔（默认关，50 ms，从帧首字节起算的固定窗口强制收帧）、自定义（默认关，起止标记）。
+  时间规则在新字节到来**之前**结算；定时器到点按触发的规则收尾。
+  旧配置的 `gap` / `delimiter` 由 `session.ts` 的 `makeSession` 迁移（`gapMs` → `idleMs`），
+  两条旧规则都关闭时按新默认（空闲 20 ms）处理。改字段必须同步 GPUI 的
+  `core/src/types.rs` / `frame.rs` / `lines.rs`。
 - **纯逻辑与 UI 分离**：不依赖 React 的逻辑抽成独立模块（如 `session.ts`），
   便于 Node 直接单测。
 - **持久化集中在 `session.ts`**：`makeSession` / `snapshotSessions` / `restoreSessions`。

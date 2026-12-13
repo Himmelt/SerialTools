@@ -21,8 +21,8 @@ use crate::logfile;
 use crate::net::local_bind_addr;
 use crate::state::{LockExt, SessionState, SharedSession};
 use crate::types::{
-    AppConfig, DelimiterFrameRule, FrameConfig, FrameInclude, GapFrameRule, LineDir, NetMode,
-    NetParams, RecvOptions, SerialParams, Session, SessionSnapshot, Settings,
+    AppConfig, CustomFrameRule, FrameConfig, FrameInclude, IdleFrameRule, IntervalFrameRule,
+    LineDir, NetMode, NetParams, RecvOptions, SerialParams, Session, SessionSnapshot, Settings,
 };
 use crate::Registry;
 
@@ -103,45 +103,58 @@ fn rx_text(rx: &mpsc::Receiver<CoreEvent>, what: &str) -> String {
 fn no_rules() -> RecvOptions {
     RecvOptions {
         frame_rules: FrameConfig {
-            gap: GapFrameRule {
+            idle: IdleFrameRule {
                 enabled: false,
-                ..GapFrameRule::default()
+                ..IdleFrameRule::default()
             },
-            delimiter: DelimiterFrameRule {
+            interval: IntervalFrameRule {
                 enabled: false,
-                ..DelimiterFrameRule::default()
+                ..IntervalFrameRule::default()
+            },
+            custom: CustomFrameRule {
+                enabled: false,
+                ..CustomFrameRule::default()
             },
         },
         ..RecvOptions::default()
     }
 }
 
-fn gap_only(gap_ms: u32) -> FrameConfig {
+fn idle_only(idle_ms: u32) -> FrameConfig {
     FrameConfig {
-        gap: GapFrameRule {
-            kind: "gap".into(),
+        idle: IdleFrameRule {
             enabled: true,
-            gap_ms,
+            idle_ms,
         },
-        delimiter: DelimiterFrameRule {
-            kind: "delimiter".into(),
-            enabled: false,
-            start_hex: String::new(),
-            end_hex: String::new(),
-            include: FrameInclude::Both,
-        },
+        ..FrameConfig::default()
     }
 }
 
-fn delim_only(start_hex: &str, end_hex: &str, include: FrameInclude) -> FrameConfig {
+fn interval_only(interval_ms: u32) -> FrameConfig {
     FrameConfig {
-        gap: GapFrameRule {
-            kind: "gap".into(),
+        idle: IdleFrameRule {
             enabled: false,
-            gap_ms: 30,
+            ..IdleFrameRule::default()
         },
-        delimiter: DelimiterFrameRule {
-            kind: "delimiter".into(),
+        interval: IntervalFrameRule {
+            enabled: true,
+            interval_ms,
+        },
+        ..FrameConfig::default()
+    }
+}
+
+fn custom_only(start_hex: &str, end_hex: &str, include: FrameInclude) -> FrameConfig {
+    FrameConfig {
+        idle: IdleFrameRule {
+            enabled: false,
+            ..IdleFrameRule::default()
+        },
+        interval: IntervalFrameRule {
+            enabled: false,
+            ..IntervalFrameRule::default()
+        },
+        custom: CustomFrameRule {
             enabled: true,
             start_hex: start_hex.into(),
             end_hex: end_hex.into(),
@@ -150,20 +163,19 @@ fn delim_only(start_hex: &str, end_hex: &str, include: FrameInclude) -> FrameCon
     }
 }
 
-fn both_rules(gap_ms: u32, start_hex: &str, end_hex: &str) -> FrameConfig {
+fn idle_and_custom(idle_ms: u32, start_hex: &str, end_hex: &str) -> FrameConfig {
     FrameConfig {
-        gap: GapFrameRule {
-            kind: "gap".into(),
+        idle: IdleFrameRule {
             enabled: true,
-            gap_ms,
+            idle_ms,
         },
-        delimiter: DelimiterFrameRule {
-            kind: "delimiter".into(),
+        custom: CustomFrameRule {
             enabled: true,
             start_hex: start_hex.into(),
             end_hex: end_hex.into(),
             include: FrameInclude::Both,
         },
+        ..FrameConfig::default()
     }
 }
 
@@ -210,27 +222,49 @@ fn parse_hex_pattern_accepts_many_spellings_and_rejects_odd_length() {
 }
 
 #[test]
-fn gap_framing_cuts_on_silence_and_timer_flushes_the_rest() {
+fn idle_framing_cuts_on_silence_and_timer_flushes_the_rest() {
     let mut st = FramerState::default();
-    let cfg = gap_only(30);
+    let cfg = idle_only(30);
     let a = feed_frame(&mut st, &[0x01, 0x02], 1000, &cfg);
     let b = feed_frame(&mut st, &[0x03], 1010, &cfg);
     assert!(a.0.is_empty() && b.0.is_empty());
-    assert_eq!(a.1, Some(30));
+    assert_eq!(a.1.idle_ms, Some(30));
     let c = feed_frame(&mut st, &[0x04], 1100, &cfg);
     assert_eq!(c.0.len(), 1);
-    assert_eq!(c.0[0].source, crate::frame::FrameSource::Gap);
+    assert_eq!(c.0[0].source, crate::frame::FrameSource::Idle);
     assert_eq!(hx(&c.0[0].bytes), "01 02 03");
     assert_eq!(c.0[0].ts, 1010);
-    let last = force_flush(&mut st, crate::frame::FrameSource::Timer).unwrap();
+    let last = force_flush(&mut st, crate::frame::FrameSource::Close).unwrap();
     assert_eq!(hx(&last.bytes), "04");
-    assert_eq!(last.source, crate::frame::FrameSource::Timer);
+    assert_eq!(last.source, crate::frame::FrameSource::Close);
+}
+
+#[test]
+fn interval_framing_cuts_a_fixed_window_even_without_silence() {
+    let mut st = FramerState::default();
+    let cfg = interval_only(50);
+    // 每 10ms 来一批：没有静默，空闲断帧不会切
+    let a = feed_frame(&mut st, &[0x01], 1000, &cfg);
+    assert_eq!(a.1.idle_ms, None);
+    assert_eq!(a.1.interval_ms, Some(50));
+    feed_frame(&mut st, &[0x02], 1010, &cfg);
+    feed_frame(&mut st, &[0x03], 1020, &cfg);
+    feed_frame(&mut st, &[0x04], 1030, &cfg);
+    // 窗口从首字节（1000）起算，1050 这批到点，先把前 4 字节收成一帧
+    let c = feed_frame(&mut st, &[0x05], 1050, &cfg);
+    assert_eq!(c.0.len(), 1);
+    assert_eq!(c.0[0].source, crate::frame::FrameSource::Interval);
+    assert_eq!(hx(&c.0[0].bytes), "01 02 03 04");
+    // 新帧从 05 开始
+    assert_eq!(c.1.interval_ms, Some(50));
+    let tail = force_flush(&mut st, crate::frame::FrameSource::Close).unwrap();
+    assert_eq!(hx(&tail.bytes), "05");
 }
 
 #[test]
 fn delimiter_framing_cuts_multiple_frames_and_drops_leading_noise() {
     let mut st = FramerState::default();
-    let cfg = delim_only("AA 55", "0D 0A", FrameInclude::Both);
+    let cfg = custom_only("AA 55", "0D 0A", FrameInclude::Both);
     let (frames, _) = feed_frame(
         &mut st,
         &[
@@ -242,8 +276,8 @@ fn delimiter_framing_cuts_multiple_frames_and_drops_leading_noise() {
     assert_eq!(frames.len(), 2);
     assert_eq!(hx(&frames[0].bytes), "AA 55 01 02 0D 0A");
     assert_eq!(hx(&frames[1].bytes), "AA 55 03 0D 0A");
-    assert_eq!(frames[0].source, crate::frame::FrameSource::Delimiter);
-    assert!(force_flush(&mut st, crate::frame::FrameSource::Timer).is_none());
+    assert_eq!(frames[0].source, crate::frame::FrameSource::Custom);
+    assert!(force_flush(&mut st, crate::frame::FrameSource::Close).is_none());
 }
 
 #[test]
@@ -256,33 +290,38 @@ fn delimiter_boundaries_can_be_stripped_or_kept() {
         (FrameInclude::End, "01 0D 0A"),
     ] {
         let mut st = FramerState::default();
-        let (frames, _) = feed_frame(&mut st, &body, 1000, &delim_only("AA 55", "0D 0A", include));
+        let (frames, _) = feed_frame(
+            &mut st,
+            &body,
+            1000,
+            &custom_only("AA 55", "0D 0A", include),
+        );
         assert_eq!(hx(&frames[0].bytes), expected, "include={include:?}");
     }
 }
 
 #[test]
-fn gap_hits_first_then_end_marker_cuts_the_next_frame() {
+fn idle_hits_first_then_end_marker_cuts_the_next_frame() {
     let mut st = FramerState::default();
-    let cfg = both_rules(30, "AA 55", "0D 0A");
+    let cfg = idle_and_custom(30, "AA 55", "0D 0A");
     feed_frame(&mut st, &[0xAA, 0x55, 0x01], 1000, &cfg);
     let (frames, _) = feed_frame(&mut st, &[0xAA, 0x55, 0x02, 0x0D, 0x0A], 1100, &cfg);
     assert_eq!(frames.len(), 2);
-    assert_eq!(frames[0].source, crate::frame::FrameSource::Gap);
+    assert_eq!(frames[0].source, crate::frame::FrameSource::Idle);
     assert_eq!(hx(&frames[0].bytes), "AA 55 01");
-    assert_eq!(frames[1].source, crate::frame::FrameSource::Delimiter);
+    assert_eq!(frames[1].source, crate::frame::FrameSource::Custom);
     assert_eq!(hx(&frames[1].bytes), "AA 55 02 0D 0A");
 }
 
 #[test]
 fn repeated_start_marker_cuts_immediately_without_waiting_for_gap() {
     let mut st = FramerState::default();
-    let cfg = both_rules(5000, "02 C4", "0D 0A");
+    let cfg = custom_only("02 C4", "0D 0A", FrameInclude::Both);
     let r1 = feed_frame(&mut st, &[0x02, 0xC4, 0x0B, 0x01], 1000, &cfg);
     assert!(r1.0.is_empty());
     let r2 = feed_frame(&mut st, &[0x02, 0xC4, 0x0B, 0x02], 1010, &cfg);
     assert_eq!(r2.0.len(), 1);
-    assert_eq!(r2.0[0].source, crate::frame::FrameSource::Delimiter);
+    assert_eq!(r2.0[0].source, crate::frame::FrameSource::Custom);
     assert_eq!(hx(&r2.0[0].bytes), "02 C4 0B 01");
     let r3 = feed_frame(&mut st, &[0x02, 0xC4, 0x0B, 0x03], 1020, &cfg);
     assert_eq!(hx(&r3.0[0].bytes), "02 C4 0B 02");
@@ -293,7 +332,7 @@ fn repeated_start_marker_cuts_immediately_without_waiting_for_gap() {
 #[test]
 fn start_marker_only_resynchronizes() {
     let mut st = FramerState::default();
-    let cfg = delim_only("AA", "", FrameInclude::Both);
+    let cfg = custom_only("AA", "", FrameInclude::Both);
     feed_frame(&mut st, &[0x11, 0x22], 1000, &cfg);
     let (frames, _) = feed_frame(&mut st, &[0xAA, 0x33], 1010, &cfg);
     assert!(frames.is_empty());
@@ -304,7 +343,7 @@ fn start_marker_only_resynchronizes() {
 #[test]
 fn oversized_frame_is_cut_immediately() {
     let mut st = FramerState::default();
-    let cfg = gap_only(30);
+    let cfg = idle_only(30);
     let big = vec![0u8; MAX_FRAME_BYTES + 1];
     let (frames, _) = feed_frame(&mut st, &big, 1000, &cfg);
     assert_eq!(frames.len(), 1);
@@ -315,7 +354,7 @@ fn oversized_frame_is_cut_immediately() {
 #[test]
 fn overlapping_start_marker_never_yields_empty_frames() {
     let mut st = FramerState::default();
-    let cfg = delim_only("AA AA", "", FrameInclude::None);
+    let cfg = custom_only("AA AA", "", FrameInclude::None);
     let (frames, _) = feed_frame(&mut st, &[0xAA, 0xAA, 0xAA, 0x01], 1000, &cfg);
     assert!(frames.iter().all(|f| !f.bytes.is_empty()));
     let tail = force_flush(&mut st, crate::frame::FrameSource::Close).unwrap();
@@ -324,10 +363,10 @@ fn overlapping_start_marker_never_yields_empty_frames() {
 
 #[test]
 fn frame_signature_changes_with_rules() {
-    let a = frame_config_signature(&gap_only(30));
-    let b = frame_config_signature(&gap_only(40));
+    let a = frame_config_signature(&idle_only(30));
+    let b = frame_config_signature(&idle_only(40));
     assert_ne!(a, b);
-    assert_eq!(a, frame_config_signature(&gap_only(30)));
+    assert_eq!(a, frame_config_signature(&idle_only(30)));
 }
 
 // ── 接收流水线：行组装、续写、暂停 ──────────────────────────────────────
@@ -336,7 +375,7 @@ fn frame_signature_changes_with_rules() {
 fn pipeline_emits_decoded_text_and_hex_in_one_pass() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
-    let opts = recv_with(delim_only("AA 55", "0D 0A", FrameInclude::None));
+    let opts = recv_with(custom_only("AA 55", "0D 0A", FrameInclude::None));
     p.feed(&[0xAA, 0x55, b'h', b'i', 0x0D, 0x0A], 1000, &opts, &mut out);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].dir, LineDir::Rx);
@@ -364,7 +403,7 @@ fn pipeline_without_rules_continues_the_same_line() {
 fn pipeline_gap_timer_flushes_residue() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
-    let opts = recv_with(gap_only(30));
+    let opts = recv_with(idle_only(30));
     p.feed(b"abc", 1000, &opts, &mut out);
     assert!(out.is_empty());
     // 未到点：不动
@@ -380,7 +419,7 @@ fn pipeline_gap_timer_flushes_residue() {
 fn paused_pipeline_stages_lines_and_resume_returns_them() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
-    let mut opts = recv_with(delim_only("AA 55", "0D 0A", FrameInclude::None));
+    let mut opts = recv_with(custom_only("AA 55", "0D 0A", FrameInclude::None));
     opts.paused = true;
     let n = p.feed(&[0xAA, 0x55, 0x01, 0x0D, 0x0A], 1000, &opts, &mut out);
     assert_eq!(n, 5, "原始字节数照常回报");
@@ -397,7 +436,7 @@ fn paused_pipeline_stages_lines_and_resume_returns_them() {
 fn paused_gap_timer_flush_is_staged_not_dropped() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
-    let mut opts = recv_with(gap_only(30));
+    let mut opts = recv_with(idle_only(30));
     opts.paused = true;
     p.feed(b"abc", 1000, &opts, &mut out);
     assert!(out.is_empty());
@@ -554,7 +593,7 @@ fn reset_renumbers_mixed_pending_queue_in_original_order() {
     opts.paused = true;
     p.feed(b"+paused", 1010, &opts, &mut Vec::new());
     // 规则切换先 flush 旧 raw，再产生一条带结束符的 framed 暂存行。
-    let mut framed = recv_with(delim_only("", "0D 0A", FrameInclude::None));
+    let mut framed = recv_with(custom_only("", "0D 0A", FrameInclude::None));
     framed.paused = true;
     p.apply_options(&framed, &mut Vec::new());
     p.feed(b"frame\r\n", 1020, &framed, &mut Vec::new());
@@ -615,11 +654,11 @@ fn paused_unframed_continuation_keeps_only_latest_version() {
 fn rule_change_flushes_buffered_bytes_first() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
-    let opts = recv_with(gap_only(5000));
+    let opts = recv_with(idle_only(5000));
     p.feed(b"abc", 1000, &opts, &mut out);
     assert!(out.is_empty());
     // 规则变更：残余按旧规则收成一帧，避免被新规则吞掉
-    let next = recv_with(delim_only("AA", "", FrameInclude::Both));
+    let next = recv_with(custom_only("AA", "", FrameInclude::Both));
     p.apply_options(&next, &mut out);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].text, "abc");
@@ -1132,7 +1171,7 @@ fn close_flushes_unframed_residue() {
     .unwrap();
     let (mut server_side, _) = listener.accept().unwrap();
 
-    reg.set_recv_options("s1", recv_with(gap_only(5000)));
+    reg.set_recv_options("s1", recv_with(idle_only(5000)));
     server_side.write_all(b"tail").unwrap();
     // 规则未命中，先消费掉可能到达的空批次
     let _ = rx.recv_timeout(Duration::from_millis(300));

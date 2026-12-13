@@ -86,11 +86,20 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
   （命中元素状态的 `ptr_eq`，避免 O(n) 前缀和重建）。
 - **滚动位置取整**：小数偏移会让文字按亚像素相位重栅格化，造成行级抖动
   （Tauri2 的 `1a271b2` 修的就是这个，别把它带回来）。
+- **日志行按首行对齐**：时间戳 / 方向标签的高与正文首行一致、垂直居中（`items_start`），
+  不要用 `items_baseline`——`LogLine::text` 里可能带 `\r\n`（关闭断帧时一条记录累积多行），
+  基线对齐会把时间戳推到整段文本的末行甚至行外。行高估算同理要按 `\n` 分段（`hard_line_metrics`）。
 - **字体走主题**：日志等宽字体用 `theme::mono_family(cx)`，不硬编码字体名。
   Windows 的 DirectWrite 回退只查系统字体集合，内嵌字体作 fallback 命不中。
 - **图标用 `icons` 模块**：`svg().data(...)` 只在**自身** `text_color` 有值时绘制，
   颜色不会从父元素继承——每个图标都要在调用处显式着色（见 `views/sidebar.rs`）。
   图标 SVG 与 `Tauri2/ui-react/src/components/{icons,TitleBar}.tsx` 同源，改一边要同步另一边。
+- **断帧规则三条**（与 Tauri2 完全一致）：空闲（默认开，20 ms，静默收帧）、
+  间隔（默认关，50 ms，从帧首字节起算的固定窗口强制收帧）、自定义（默认关，起止标记）。
+  时间规则在新字节到来**之前**结算；定时器到点按触发的规则收尾。
+  旧配置的 `gap` / `delimiter` 由 `FrameConfig` 的反序列化迁移（`gapMs` → `idleMs`），
+  两条旧规则都关闭时按新默认（空闲 20 ms）处理。改字段必须同步 Tauri2 的
+  `types.ts` / `session.ts` / `framing.ts`。
 - **纯逻辑与 UI 分离**：不依赖 GPUI 的逻辑放 core，可直接单测。
 - **搜索语义只有一份**：编译 / 匹配 / 高亮分段都在 `core::search`，外壳只负责渲染。
   非法正则退化为「无匹配」（`is_invalid()` 供界面提示），与 Tauri2 的 `searchRe === undefined` 一致。
@@ -116,6 +125,10 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 | `rc.exe` 报 `RC2135: file not found`，路径里少了几个字符 | `.rc` 字符串按 C 转义解析，路径里的 `\` 必须写成 `\\`（`\a`、`\i` 会被吃掉） |
 | 窗口变矮时卡片被压扁，按钮压到下一张卡上 | 非 `grow` 的 `Card` 要 `flex_none()`：按内容撑高、由列滚动，而不是被 flex 压缩 |
 | 点击面板按钮 panic：`cannot update LogPanel while it is already being updated` | 面板内事件的回调里不能直接 `model.update`（模型会再回头更新面板）；用 `App::defer` 排到本轮更新之后 |
+| 关闭断帧时接收记录累积成多行文本，时间戳/RX 标签整体消失 | 日志行不能用 `items_baseline`：正文变成多行后，时间戳/标签被对齐到整段文本的末行基线（常常在行外被裁掉）。改用 `items_start` + 首行等高盒垂直居中；同时行高估算要按 `\n` 分段累加（`hard_line_metrics`），否则声明高度小于实际内容，多出来的行被 `overflow_hidden` 裁掉 |
+| 日志内容溢出却没有纵向滚动条 | `Scrollbar` 默认 `ScrollbarMode::Scrolling`（只在滚动时淡入、随后消失），看起来就像没有滚动条；日志区要用 `ScrollbarMode::Always` |
+| 相邻 RX/TX 行的同色底连成一大片，看不出行边界 | 行底色不能直接铺满整行高度；用绝对定位的底色层上下各收 1 px（行本身保持 `py(pad_y)`），这样相邻行之间会留一条细缝 |
+| 日志拖选很卡、偶尔选不中 | 多行共用一个 `TextSelectionHandle` 时，`SelectableText::paint` 每次只上报自己那一个 run，共享句柄的投影文本会随绘制顺序反复翻转，触发 `window.refresh()` 循环（拖动卡顿），复制也只能拿到最后绘制的行。每行改用**独立句柄**（`SelectableText::new`），窗口级选区按 `document_order` 聚合 |
 
 ## 当前进度
 
@@ -136,12 +149,13 @@ exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
 细线焦点框、按钮悬浮提示、搜索「全字匹配」下划线图标、侧栏底部左对齐与分隔线、
 重命名输入框只占图标之后、侧栏 / 右栏收起展开动画、
 日志正文可选中（`SelectableText` + 共享选区句柄，`Ctrl+C` 与右键「复制」）、
-关闭自动换行后的横向滚动（横向视口 + `ScrollableMask` + 横向滚动条）。
+关闭自动换行后的横向滚动（横向视口 + `ScrollableMask` + 横向滚动条）、
+断帧规则统一为三条（空闲 20 ms 默认开 / 间隔 50 ms 默认关 / 自定义起止标记默认关，
+旧 `gap`/`delimiter` 配置自动迁移）、日志行按首行对齐 + 硬换行计入行高（修复接收数据时间戳丢失）。
 
-验证状态：第十四轮 `cargo test --workspace --locked` 全绿（core 81 + app-gpui 67），
-`cargo check --workspace --locked` 退出码 0 且无 warning，`cargo fmt --all` 通过。
-第十三 / 十四轮的视觉改动尚未截图核对（验证时 Windows 会话锁屏，截屏与键鼠注入均被系统拒绝），
-需解锁后人工确认。
+验证状态：`cargo test --workspace` 全绿（core 85 + app-gpui 68），`cargo fmt --all` 通过；
+Tauri2 `npm test`（framing 11 + persist 12 + virtual 8）与 `npm run typecheck` 通过。
+视觉改动尚未截图核对（验证时 Windows 会话锁屏），需解锁后人工确认。
 
 待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
 与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（manifest / 安装器）、

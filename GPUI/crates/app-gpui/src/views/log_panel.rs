@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use gpui_kit::base::async_util::Receiver;
 use gpui_kit::base::{
-    v_virtual_list, ScrollableMask, Scrollbar, SelectableText, TextSelection, TextSelectionHandle,
-    VirtualListScrollHandle,
+    v_virtual_list, ScrollableMask, Scrollbar, ScrollbarMode, SelectableText, TextSelection,
+    TextSelectionHandle, VirtualListScrollHandle,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -306,6 +306,40 @@ fn is_wide_char(ch: char) -> bool {
     )
 }
 
+/// 一个硬换行段的度量：字符数与像素宽度。
+///
+/// 关闭断帧时一条接收记录可能累积多行文本，行高必须按段累加，
+/// 因此度量结果不是单个标量而是一组分段。
+#[derive(Clone, Copy, Debug, Default)]
+struct TextLineMetric {
+    chars: f32,
+    width: f32,
+}
+
+/// 按 `\n` 把显示文本拆成硬换行段并逐段度量。
+///
+/// GPUI 的文本布局把 `\n` 当真正的换行，行高估算也必须按段累加；
+/// 否则「一段连续接收累积成一条记录」时声明高度小于实际内容，后几行会被裁掉。
+fn hard_line_metrics(text: &str, font_size: f32) -> Vec<TextLineMetric> {
+    let mut out = vec![TextLineMetric::default()];
+    for ch in text.chars() {
+        if ch == '\n' {
+            out.push(TextLineMetric::default());
+            continue;
+        }
+        if let Some(last) = out.last_mut() {
+            last.chars += 1.0;
+            last.width += char_em(ch) * font_size;
+        }
+    }
+    // 末尾换行（接收帧常以 \r\n 结束）不额外算一行：否则每行底部都多出一条空白，
+    // 视觉上就是「行与行之间多了一个空行」。真正的空行（`\n\n`）仍会保留一行。
+    if out.len() > 1 && text.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
 /// 一行正文的渲染数据：显示文本 + 按顺序排列的高亮区间。
 struct BodyRender {
     text: String,
@@ -467,8 +501,13 @@ pub struct LogPanel {
     max_row_w: f32,
     /// 横向滚动：关闭自动换行时内容区可能宽于视口
     h_scroll: ScrollHandle,
-    /// 各显示行正文共享的选区句柄（每行一个文本 run，按显示下标排序）
-    sel: TextSelectionHandle,
+    /// 上一帧的纵向滚动偏移：用来判断滚动是否已经停下来（停下来才做取整）
+    last_scroll_y: Option<f32>,
+    /// 每个显示行自己的选区参与者。
+    ///
+    /// 由面板持有句柄，行滚出可视区（虚拟列表不再渲染）时实体仍然存活，
+    /// 拖选跨越滚动时锚点不会被 `prune_dead_participants` 清掉。
+    row_sel: std::collections::HashMap<usize, TextSelectionHandle>,
     // ── 搜索 / 过滤 ────────────────────────────────────────────────────
     /// 搜索框状态；首帧在 `render` 里创建（`InputState::new` 需要 `Window`）
     search_input: Option<Entity<InputState>>,
@@ -523,7 +562,8 @@ impl LogPanel {
             content_h: 0.0,
             max_row_w: 0.0,
             h_scroll: ScrollHandle::new(),
-            sel: TextSelectionHandle::new(String::new(), cx),
+            last_scroll_y: None,
+            row_sel: std::collections::HashMap::new(),
             search_input: None,
             query_raw: String::new(),
             search_opts: SearchOptions::default(),
@@ -912,11 +952,25 @@ impl LogPanel {
     }
 
     /// 偏移带小数时向零取整。
-    fn snap_scroll_offset(&self) {
+    ///
+    /// 只在**滚动停下来之后**取整：滚动过程中每帧取整会与虚拟列表自己的
+    /// 小数 `max_offset` 夹紧互相拉扯（贴底时尤其明显：取整后超出上限、下一帧
+    /// 被拉回小数上限，表现为每几行有一行上下微微抖动）。
+    /// 已经贴底时直接跳过：`max_offset` 本身带小数，任何整数偏移都不在合法范围内。
+    fn snap_scroll_offset(&mut self) {
         let cur = self.scroll.offset().y.as_f32();
-        if cur.fract() != 0.0 {
-            self.scroll.set_offset(point(px(0.), px(cur.trunc())));
+        let prev = self.last_scroll_y.replace(cur);
+        if prev != Some(cur) {
+            return;
         }
+        if cur.fract() == 0.0 {
+            return;
+        }
+        let max = self.scroll.max_offset().y.as_f32();
+        if (cur - max).abs() <= 1.0 {
+            return;
+        }
+        self.scroll.set_offset(point(px(0.), px(cur.trunc())));
     }
 
     // ── 行尺寸表 ────────────────────────────────────────────────────────
@@ -1076,51 +1130,54 @@ impl LogPanel {
         let Some(line) = self.line_at(ix) else {
             return (0.0, base);
         };
-        let (chars, text_w) = self.text_metrics(line);
+        let metrics = self.text_metrics(line);
+        let text_w = metrics.iter().fold(0.0f32, |max, m| max.max(m.width));
+        let hard_rows = metrics.len() as f32;
         let char_w = self.style.font_size * CHAR_WIDTH_RATIO;
         let mut reserved = 2.0 * ROW_PAD_X + 2.0 * ROW_GAP + self.style.tag_w;
         if self.recv.ts {
             reserved += TS_CHARS * char_w;
         }
         let content_w = reserved + text_w;
+        // 文本里的硬换行（关闭断帧时一条接收记录会累积多行）必须计入行高，
+        // 否则声明高度小于实际内容，`overflow_hidden` 会把后几行裁掉。
+        let extra = (hard_rows - 1.0).max(0.0) * self.style.line_h;
         if !self.recv.wrap {
-            return (content_w, base);
+            return (content_w, (base + extra).round());
         }
         let width = self.viewport_width();
         if width <= 0.0 {
-            return (content_w, base);
+            return (content_w, (base + extra).round());
         }
         let avail = (width - reserved).max(char_w);
         let per_line = (avail / char_w).floor().max(1.0);
-        let rows = (chars / per_line).ceil().max(1.0);
+        // 每个硬换行段各自折行，行高是各段折行数之和
+        let rows = metrics
+            .iter()
+            .map(|m| (m.chars / per_line).ceil().max(1.0))
+            .sum::<f32>();
         (content_w, (base + (rows - 1.0) * self.style.line_h).round())
     }
 
-    /// 一行显示文本的（字符数, 像素宽度）估算。
+    /// 一行显示文本按**硬换行**拆开后的（字符数, 像素宽度）列表。
     ///
-    /// 不可见字符按展开后的标签计（`CR` 算 2 个字符），与渲染出的文本一致。
-    fn text_metrics(&self, line: &LogLine) -> (f32, f32) {
-        let font_size = self.style.font_size;
-        let mut chars = 0.0;
-        let mut width = 0.0;
-        let mut add = |text: &str| {
-            for ch in text.chars() {
-                chars += 1.0;
-                width += char_em(ch) * font_size;
-            }
-        };
+    /// 不可见字符按展开后的标签计（`CR` 算 2 个字符），与渲染出的文本一致；
+    /// 关闭断帧时接收内容会累积成一条记录，`\r\n` 由渲染层当真正的换行处理，
+    /// 因此这里按 `\n` 分段统计，供 [`Self::estimate_row`] 累加行高。
+    fn text_metrics(&self, line: &LogLine) -> Vec<TextLineMetric> {
+        let mut display = String::new();
         let body = self.body_text(line);
         if self.invis {
             for (_, seg) in invis_parts(body) {
-                add(&seg);
+                display.push_str(&seg);
             }
         } else {
-            add(body);
+            display.push_str(body);
         }
         for (_, seg) in invis_parts(line.eol.as_deref().unwrap_or("")) {
-            add(&seg);
+            display.push_str(&seg);
         }
-        (chars, width)
+        hard_line_metrics(&display, self.style.font_size)
     }
 
     // ── 行渲染 ──────────────────────────────────────────────────────────
@@ -1130,16 +1187,23 @@ impl LogPanel {
         body_of(line, self.recv.hex)
     }
 
-    fn render_row(&self, line: &LogLine, ix: usize, height: f32) -> Div {
+    fn render_row(&self, line: &LogLine, ix: usize, height: f32, sel: TextSelectionHandle) -> Div {
         let st = &self.style;
         let tint_ix = dir_ix(line.dir);
         let wrap = self.recv.wrap;
 
         let mut row = div()
             .flex()
-            .items_baseline()
+            .w_full()
+            .relative()
+            // 不能再用 items_baseline：一条记录里带 \\r\\n 时正文是多行文本，
+            // 基线对齐会把时间戳/标签推到整段文本的基线（常常在视口外），
+            // 表现就是「接收数据前面没有时间戳」。改为顶部对齐 + 首行等高盒居中，
+            // 与 Tauri2 的 flex 布局（基线取首行）视觉一致。
+            .items_start()
             .gap(px(ROW_GAP))
             .px(px(ROW_PAD_X))
+            .py(px(st.pad_y))
             // 显式行高：声明尺寸必须与实际尺寸一致，否则虚拟列表会行重叠
             .h(px(height))
             .overflow_hidden()
@@ -1154,7 +1218,18 @@ impl LogPanel {
             });
 
         if let Some(tint) = st.tint[tint_ix] {
-            row = row.bg(tint);
+            // 底色比行高上下各收 1px：相邻同色行之间留一条细缝，
+            // 否则整片 RX/TX 会糊成一块，看不出行边界（Tauri2 靠行内 padding 达到类似效果）。
+            row = row.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .top(px(1.))
+                    .bottom(px(1.))
+                    .rounded(px(st.radius))
+                    .bg(tint),
+            );
         }
         if !wrap {
             // 关闭自动换行：行不折行，超出视口的部分由外层横向滚动查看
@@ -1165,6 +1240,10 @@ impl LogPanel {
             row = row.child(
                 div()
                     .flex_none()
+                    // 与正文首行等高并垂直居中，视觉上与首行文字对齐
+                    .h(px(st.line_h))
+                    .flex()
+                    .items_center()
                     .text_color(self.palette.dim)
                     .child(fmt_ts(line.ts, self.tz_offset_min)),
             );
@@ -1173,7 +1252,10 @@ impl LogPanel {
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(self.render_body(line, ix)),
+                // 只有正文区是可选文本：I 形光标也限制在这里，
+                // 时间戳/方向标签像编辑器的行号栏一样保持箭头，拖选请从正文开始。
+                .cursor(CursorStyle::IBeam)
+                .child(self.render_body(line, ix, sel)),
         )
     }
 
@@ -1183,7 +1265,11 @@ impl LogPanel {
         let mut tag = div()
             .flex_none()
             .w(px(st.tag_w))
-            .text_center()
+            .h(px(st.line_h))
+            // 与时间戳同样按首行盒子居中：多行正文时标签仍贴在首行
+            .flex()
+            .items_center()
+            .justify_center()
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(st.tag_font))
             .rounded(px(4.))
@@ -1195,12 +1281,28 @@ impl LogPanel {
         tag
     }
 
+    /// 取该显示行的选区参与者，没有就创建一个。
+    ///
+    /// 句柄由面板持有（而不是交给 `SelectableText::new` 的元素状态）：
+    /// 行滚出可视区后实体仍然存活，拖选跨滚动时锚点不会被当成“已死”清掉。
+    fn selection_handle(&mut self, ix: usize, cx: &mut App) -> TextSelectionHandle {
+        if let Some(handle) = self.row_sel.get(&ix) {
+            return handle.clone();
+        }
+        let handle = TextSelectionHandle::new(String::new(), cx);
+        self.row_sel.insert(ix, handle.clone());
+        handle
+    }
+
     /// 正文：一个可选中文本 run。
     ///
-    /// 同一面板的所有行共享 [`LogPanel::sel`]，用显示行下标作为文档顺序，
-    /// 因此可以跨行拖选；复制走窗口级选区（`Root` 已绑定 `Ctrl+C`），
+    /// 每行**独立**一个选区参与者（`SelectableText::new` 会按元素 id 保留句柄）。
+    /// 早前所有行共用一个 `TextSelectionHandle`：`SelectableText::paint` 每次只上报
+    /// 自己那一个 run，共享句柄的投影文本会随绘制顺序反复翻转，触发 `window.refresh()`
+    /// 循环（拖动时非常卡），复制也只能拿到最后绘制的那一行。
+    /// 独立句柄由窗口级选区按 `document_order` 聚合，跨行拖选与复制仍然成立；
     /// 时间戳与方向标签不在 run 内，不会被复制。右键菜单见 [`LogPanel::render`]。
-    fn render_body(&self, line: &LogLine, ix: usize) -> SelectableText {
+    fn render_body(&self, line: &LogLine, ix: usize, sel: TextSelectionHandle) -> SelectableText {
         let eol = line.eol.as_deref().unwrap_or("");
         let body = body_render(
             self.body_text(line),
@@ -1209,7 +1311,7 @@ impl LogPanel {
             &self.search,
             &self.style,
         );
-        SelectableText::with_handle(("log-line", ix), self.sel.clone(), body.text)
+        SelectableText::with_handle(("log-line", ix), sel, body.text)
             .document_order(ix as u64)
             .highlights(body.highlights)
     }
@@ -1623,9 +1725,11 @@ impl Render for LogPanel {
             "serialtools-log-list",
             sizes,
             // 只渲染可见区间：按区间直接下标取行，不克隆整段缓冲
-            |this, range, _window, _cx| {
+            |this, range, _window, cx| {
+                let keep: std::collections::HashSet<usize> = range.clone().collect();
                 let mut rows = Vec::with_capacity(range.len());
                 for ix in range {
+                    let sel = this.selection_handle(ix, cx);
                     let Some(line) = this.line_at(ix) else {
                         continue;
                     };
@@ -1634,7 +1738,11 @@ impl Render for LogPanel {
                         .get(ix)
                         .map(|s| s.height.as_f32())
                         .unwrap_or_else(|| this.style.base_row_h());
-                    rows.push(this.render_row(line, ix, h));
+                    rows.push(this.render_row(line, ix, h, sel));
+                }
+                // 句柄数量设上限：跳转很远时只保留当前可见行的参与者
+                if this.row_sel.len() > 8192 {
+                    this.row_sel.retain(|ix, _| keep.contains(ix));
                 }
                 rows
             },
@@ -1701,6 +1809,14 @@ impl Render for LogPanel {
             .when(!self.recv.wrap && content_w > 0.0, |this| {
                 this.child(Scrollbar::horizontal(&self.h_scroll))
             })
+            // 纵向滚动条：内容超出视口时常显（默认只在滚动时淡入，用户会觉得“没有滚动条”）；
+            // 视口取自身布局边界——虚拟列表在关闭换行时宽度等于内容宽，
+            // 用 handle 的 viewport 会让滚动条跟着文本跑到右边看不见。
+            .child(
+                Scrollbar::vertical(&self.scroll)
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            )
             // 右键：有选区才给「复制」；点击别处由菜单自己关掉（与 Tauri2 的 `.ctx-menu` 一致）
             .context_menu(|menu, window, cx| {
                 if TextSelection::has_selection(window, cx) {
@@ -1741,8 +1857,8 @@ mod tests {
     // 刻意不用 `use super::*`：父模块的 `use gpui_kit::*` 会把 GPUI 的 `test`
     // 属性宏带进来，遮蔽内置的 `#[test]`（宏展开时递归爆栈）。
     use super::{
-        adjust_log_font_size, body_render, char_em, ctrl_wheel_direction, fmt_ts, invis_parts,
-        RowStyle, CHAR_WIDTH_RATIO,
+        adjust_log_font_size, body_render, char_em, ctrl_wheel_direction, fmt_ts,
+        hard_line_metrics, invis_parts, RowStyle, CHAR_WIDTH_RATIO,
     };
     use gpui_kit::{point, px, Bounds, ScrollDelta};
     use serialtools_core::search::{SearchOptions, SearchQuery};
@@ -1845,6 +1961,31 @@ mod tests {
         assert_eq!(out.text, "CR");
         let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
         assert_eq!(ranges, [0..2]);
+    }
+
+    #[test]
+    fn hard_line_metrics_counts_every_physical_line() {
+        // 末尾换行不额外占一行：接收帧以 \r\n 结束时不应多出一条空白
+        let metrics = hard_line_metrics("ab\ncd\n", 10.0);
+        assert_eq!(metrics.len(), 2);
+        assert_eq!(metrics[0].chars, 2.0);
+        assert_eq!(metrics[1].chars, 2.0);
+        assert!(metrics[0].width > 0.0);
+
+        // 真正的空行（连续两个换行）要保留
+        let with_blank = hard_line_metrics("ab\n\ncd", 10.0);
+        assert_eq!(with_blank.len(), 3);
+        assert_eq!(with_blank[1].chars, 0.0);
+
+        // \r 记作 1 个字符（与渲染出来的文本一致），不会另起一行
+        let crlf = hard_line_metrics("a\r\n", 10.0);
+        assert_eq!(crlf.len(), 1);
+        assert_eq!(crlf[0].chars, 2.0);
+
+        // 没有换行时只有一段
+        let single = hard_line_metrics("RS485_SendData:01", 10.0);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].chars, 17.0);
     }
 
     #[test]
