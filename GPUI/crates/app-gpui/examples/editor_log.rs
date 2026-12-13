@@ -23,6 +23,8 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{
@@ -40,17 +42,45 @@ fn env_usize(key: &str, default: usize) -> usize {
 
 // ── 日志着色 ────────────────────────────────────────────────────────────
 
+/// `styles()` 的调用统计：用来确认编辑器请求的是可见范围还是整份文档。
+#[derive(Default)]
+struct StylesStats {
+    calls: AtomicU64,
+    bytes: AtomicU64,
+    max_range: AtomicUsize,
+}
+
+impl StylesStats {
+    fn record(&self, len: usize) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(len as u64, Ordering::Relaxed);
+        self.max_range.fetch_max(len, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> (u64, u64, usize) {
+        (
+            self.calls.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+            self.max_range.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// 按固定列宽给时间戳 / 方向 / 正文上色。
 ///
 /// `InputHighlighter::styles` 只对编辑器请求的可见字节范围调用，
 /// 不在内存里保存逐行装饰，因此高频追加时不会被装饰索引拖垮。
 struct LogHighlighter {
     text: Rope,
+    stats: Arc<StylesStats>,
 }
 
 impl LogHighlighter {
-    fn new() -> Self {
-        Self { text: Rope::new() }
+    fn new(stats: Arc<StylesStats>) -> Self {
+        Self {
+            text: Rope::new(),
+            stats,
+        }
     }
 
     fn ts_style() -> HighlightStyle {
@@ -111,6 +141,7 @@ impl InputHighlighter for LogHighlighter {
         if len == 0 || range.start >= range.end || range.start >= len {
             return Vec::new();
         }
+        self.stats.record(range.end.min(len) - range.start);
         let query_start = range.start;
         let query_end = range.end.min(len);
         let default_style = HighlightStyle::default();
@@ -165,11 +196,11 @@ impl InputHighlighter for LogHighlighter {
     }
 }
 
-fn log_highlighter_factory() -> InputHighlighterFactory {
-    Rc::new(|language: &str| {
+fn log_highlighter_factory(stats: Arc<StylesStats>) -> InputHighlighterFactory {
+    Rc::new(move |language: &str| {
         let language = language.to_ascii_lowercase();
         if language == "log" || language == "plaintext" {
-            Some(Box::new(LogHighlighter::new()) as Box<dyn InputHighlighter>)
+            Some(Box::new(LogHighlighter::new(stats.clone())) as Box<dyn InputHighlighter>)
         } else {
             None
         }
@@ -214,6 +245,13 @@ struct Proto {
     fps: f32,
     selection_len: usize,
     skipped_batches: u64,
+    /// `styles()` 调用统计（每秒刷新）
+    styles_stats: Arc<StylesStats>,
+    styles_calls: u64,
+    styles_bytes: u64,
+    styles_calls_s: f32,
+    styles_bytes_s: f32,
+    styles_max: usize,
     /// 上一次追加的时间，用于按真实经过时间补足行数
     last_tick: Instant,
 }
@@ -223,6 +261,7 @@ impl Proto {
         let lps = env_usize("PROTO_LPS", 10_000);
         let cap = env_usize("PROTO_CAP", 0);
         let fill = env_usize("PROTO_FILL", 0);
+        let styles_stats = Arc::new(StylesStats::default());
 
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
@@ -230,7 +269,7 @@ impl Proto {
                 .language("log")
                 .default_value("");
             state.set_soft_wrap(env_usize("PROTO_WRAP", 1) != 0, window, cx);
-            state.set_highlighter_factory(log_highlighter_factory(), cx);
+            state.set_highlighter_factory(log_highlighter_factory(styles_stats.clone()), cx);
             state
         });
         let focus = cx.focus_handle();
@@ -277,6 +316,12 @@ impl Proto {
             fps: 0.0,
             selection_len: 0,
             skipped_batches: 0,
+            styles_stats,
+            styles_calls: 0,
+            styles_bytes: 0,
+            styles_calls_s: 0.0,
+            styles_bytes_s: 0.0,
+            styles_max: 0,
             last_tick: Instant::now(),
         };
         if fill > 0 {
@@ -458,6 +503,15 @@ impl Proto {
             self.lps_actual = self.stat_lines as f32 / elapsed.as_secs_f32();
             self.stat_lines = 0;
             self.stat_window = Instant::now();
+
+            let (calls, bytes, max_range) = self.styles_stats.snapshot();
+            let call_delta = calls.saturating_sub(self.styles_calls);
+            let byte_delta = bytes.saturating_sub(self.styles_bytes);
+            self.styles_calls = calls;
+            self.styles_bytes = bytes;
+            self.styles_max = max_range;
+            self.styles_calls_s = call_delta as f32 / elapsed.as_secs_f32();
+            self.styles_bytes_s = byte_delta as f32 / elapsed.as_secs_f32();
         }
         let fps_elapsed = self.fps_window.elapsed();
         if fps_elapsed >= Duration::from_secs(1) {
@@ -475,7 +529,7 @@ impl Render for Proto {
         self.selection_len = self.editor.read(cx).selected_range().len();
 
         let status = format!(
-            "行数 {} / 上限 {}   追加 {:.0} 行/秒   本批 {:.1} ms（均值 {:.1}）   重建 {:.1} ms（均值 {:.1}）   FPS {:.1}   选区 {} 字符   跳过 {} 批",
+            "行数 {} / 上限 {}   追加 {:.0} 行/秒   本批 {:.1} ms（均值 {:.1}）   重建 {:.1} ms（均值 {:.1}）   FPS {:.1}   选区 {} 字符   跳过 {} 批   styles {:.0} 次/秒 {:.1} KB/秒 最大 {} B",
             self.line_count,
             self.max_lines,
             self.lps_actual,
@@ -485,7 +539,10 @@ impl Render for Proto {
             self.trim_ms_avg,
             self.fps,
             self.selection_len,
-            self.skipped_batches
+            self.skipped_batches,
+            self.styles_calls_s,
+            self.styles_bytes_s / 1024.0,
+            self.styles_max
         );
         let flags =
             format!(
