@@ -21,6 +21,8 @@ use crate::types::LogLine;
 
 /// 读线程每读一次就把字节喂给流水线并投递一批；`bytes` 是这一批的原始字节数。
 fn feed(session: &SharedSession, notifier: &Notifier, bytes: &[u8]) {
+    let rx_order = session.lock_ok().rx_order.clone();
+    let _rx_guard = rx_order.lock_ok();
     let ts = now_ms();
     let (id, lines, n) = {
         let mut guard = session.lock_ok();
@@ -38,6 +40,8 @@ fn feed(session: &SharedSession, notifier: &Notifier, bytes: &[u8]) {
 
 /// 两次读之间的空档：间隔断帧到点则收尾。返回是否投递了行。
 fn tick(session: &SharedSession, notifier: &Notifier) {
+    let rx_order = session.lock_ok().rx_order.clone();
+    let _rx_guard = rx_order.lock_ok();
     let now = now_ms();
     let (id, lines) = {
         let mut guard = session.lock_ok();
@@ -64,6 +68,8 @@ fn finish(
     on_exit: Option<ExitHook>,
     reason: Option<String>,
 ) {
+    let rx_order = session.lock_ok().rx_order.clone();
+    let _rx_guard = rx_order.lock_ok();
     let (id, residue) = {
         let mut guard = session.lock_ok();
         let s = &mut *guard;

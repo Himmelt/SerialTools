@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{HistoryItem, Preset, SendItem};
 
-use crate::components::{switch_row, text_input, ButtonKind, Card, StButton};
+use crate::components::{switch_row, text_input, ButtonKind, Card, HintExt, StButton};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -30,7 +30,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
     };
     let sid = session.id.clone();
     let presets = session.presets.clone();
-    let form_open = app.preset_form_open;
+    let form_open = app.preset_form.open;
     let checked_count = presets.iter().filter(|p| p.checked).count();
     let total = presets.len();
 
@@ -51,10 +51,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
             },
             cx,
             move |_, _, cx| {
-                m_toggle_form.update(cx, |m, cx| {
-                    m.preset_form_open = !m.preset_form_open;
-                    cx.notify();
-                });
+                m_toggle_form.update(cx, |m, cx| m.toggle_preset_form(cx));
             },
         ));
 
@@ -114,6 +111,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                         .primary()
                         .wide()
                         .label("一键发送勾选项")
+                        .hint("发送所有已勾选的预设")
                         .on_click(move |_, _, cx| {
                             m_send_all.update(cx, |m, cx| m.send_checked_presets(cx));
                         }),
@@ -129,14 +127,13 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
 fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
-    let hex = app.active().map(|s| s.send.hex).unwrap_or(false);
+    let hex = app.preset_form.hex;
     let m_cancel = model.clone();
     let m_hex = model.clone();
 
-    let m_add = model.clone();
     let name_state = inputs.preset_name.clone();
     let text_state = inputs.preset_text.clone();
-    let add_hex = hex;
+    let m_add = model.clone();
 
     div()
         .id("preset-form")
@@ -164,7 +161,7 @@ fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEl
             hex,
             cx,
             move |v, _, cx| {
-                m_hex.update(cx, |m, cx| m.patch_send(cx, |s| s.hex = v));
+                m_hex.update(cx, |m, cx| m.set_preset_form_hex(v, cx));
             },
         ))
         .child(
@@ -178,15 +175,7 @@ fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEl
                         .small()
                         .label("添加")
                         .on_click(move |_, window, cx| {
-                            let name = name_state.read(cx).value().to_string();
-                            let text = text_state.read(cx).value().to_string();
-                            if text.trim().is_empty() {
-                                m_add.update(cx, |m, cx| m.toast("预设内容不能为空", cx));
-                                return;
-                            }
-                            m_add.update(cx, |m, cx| m.add_preset(name, text, add_hex, cx));
-                            name_state.update(cx, |state, cx| state.set_value("", window, cx));
-                            text_state.update(cx, |state, cx| state.set_value("", window, cx));
+                            submit_preset_form(&m_add, &name_state, &text_state, window, cx);
                         }),
                 )
                 .child(
@@ -195,14 +184,31 @@ fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEl
                         .small()
                         .label("取消")
                         .on_click(move |_, _, cx| {
-                            m_cancel.update(cx, |m, cx| {
-                                m.preset_form_open = false;
-                                cx.notify();
-                            });
+                            m_cancel.update(cx, |m, cx| m.toggle_preset_form(cx));
                         }),
                 ),
         )
         .into_any_element()
+}
+
+/// 预设表单「添加」与内容框 Enter 的共同提交路径。
+pub fn submit_preset_form(
+    model: &Entity<AppModel>,
+    name_state: &Entity<gpui_kit::component::input::InputState>,
+    text_state: &Entity<gpui_kit::component::input::InputState>,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) {
+    let name = name_state.read(cx).value().to_string();
+    let text = text_state.read(cx).value().to_string();
+    let hex = model.read(cx).preset_form.hex;
+    if text.trim().is_empty() {
+        model.update(cx, |m, cx| m.toast("预设内容不能为空", cx));
+        return;
+    }
+    model.update(cx, |m, cx| m.add_preset(name, text, hex, cx));
+    name_state.update(cx, |state, cx| state.set_value("", window, cx));
+    text_state.update(cx, |state, cx| state.set_value("", window, cx));
 }
 
 fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyElement {
@@ -245,16 +251,30 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
         .bg(theme.colors.ctl)
         .when(looping, |this| this.bg(theme.tint_tx))
         .hover(|s| s.bg(theme.colors.ctl_hover))
-        .child({
-            let pid = pid.clone();
-            let checked = p.checked;
-            Checkbox::new(ElementId::Name(format!("preset-check-{pid}").into()))
-                .checked(checked)
-                .on_change(move |value, _, cx| {
-                    let pid = pid.clone();
-                    m_check.update(cx, |m, cx| m.toggle_preset_checked(&pid, *value, cx));
-                })
+        .on_click({
+            let m_fill = m_fill.clone();
+            let fill_item = fill_item.clone();
+            move |event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    m_fill.update(cx, |m, cx| m.fill_draft(&fill_item, cx));
+                }
+            }
         })
+        .child(
+            div()
+                .id(ElementId::Name(format!("preset-check-wrap-{pid}").into()))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child({
+                    let pid = pid.clone();
+                    let checked = p.checked;
+                    Checkbox::new(ElementId::Name(format!("preset-check-{pid}").into()))
+                        .checked(checked)
+                        .on_change(move |value, _, cx| {
+                            let pid = pid.clone();
+                            m_check.update(cx, |m, cx| m.toggle_preset_checked(&pid, *value, cx));
+                        })
+                }),
+        )
         .child(
             div()
                 .flex_1()
@@ -294,7 +314,9 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
                 .small()
                 .kind(ButtonKind::Ghost)
                 .label("填")
+                .hint("填充到发送框")
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     m_fill.update(cx, |m, cx| m.fill_draft(&fill_item, cx));
                 }),
         )
@@ -302,7 +324,9 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
             StButton::new(ElementId::Name(format!("preset-send-{pid}").into()))
                 .small()
                 .label("发送")
+                .hint("发送此预设")
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     m_send.update(cx, |m, cx| m.send_item(&sid_send, &send_item, cx));
                 }),
         )
@@ -315,7 +339,13 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
                     ButtonKind::Ghost
                 })
                 .label(if looping { "停止" } else { "循环" })
+                .hint(if looping {
+                    "停止循环发送"
+                } else {
+                    "循环发送此预设"
+                })
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     m_loop.update(cx, |m, cx| m.toggle_loop(&sid_loop, &loop_item, cx));
                 }),
         )
@@ -334,10 +364,12 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.err))
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     let pid = pid.clone();
                     m_delete.update(cx, |m, cx| m.request_remove_preset(&pid, cx));
                 })
                 .child("✕")
+                .hint("删除此预设")
         })
         .into_any_element()
 }
@@ -455,6 +487,15 @@ fn history_row(model: &Entity<AppModel>, sid: &str, h: &HistoryItem, cx: &App) -
         .bg(theme.colors.ctl)
         .when(looping, |this| this.bg(theme.tint_tx))
         .hover(|s| s.bg(theme.colors.ctl_hover))
+        .on_click({
+            let m_fill = m_fill.clone();
+            let fill_item = fill_item.clone();
+            move |event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    m_fill.update(cx, |m, cx| m.fill_draft(&fill_item, cx));
+                }
+            }
+        })
         .child(
             div()
                 .flex_1()
@@ -504,6 +545,7 @@ fn history_row(model: &Entity<AppModel>, sid: &str, h: &HistoryItem, cx: &App) -
                 .kind(ButtonKind::Ghost)
                 .label("填")
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     m_fill.update(cx, |m, cx| m.fill_draft(&fill_item, cx));
                 }),
         )
@@ -512,6 +554,7 @@ fn history_row(model: &Entity<AppModel>, sid: &str, h: &HistoryItem, cx: &App) -
                 .small()
                 .label("发送")
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     m_send.update(cx, |m, cx| m.send_item(&sid_send, &send_item, cx));
                 }),
         )
@@ -525,6 +568,7 @@ fn history_row(model: &Entity<AppModel>, sid: &str, h: &HistoryItem, cx: &App) -
                 })
                 .label(if looping { "停止" } else { "循环" })
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     m_loop.update(cx, |m, cx| m.toggle_loop(&sid_loop, &loop_item, cx));
                 }),
         )

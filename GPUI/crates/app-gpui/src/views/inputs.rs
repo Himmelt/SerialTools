@@ -146,7 +146,7 @@ impl Inputs {
         Self {
             draft,
             rename: text_state(window, cx, "名称"),
-            net_port: text_state(window, cx, "6000"),
+            net_port: text_state(window, cx, "502"),
             local_port: text_state(window, cx, "0"),
             gap_ms: text_state(window, cx, "50"),
             loop_ms: text_state(window, cx, "1000"),

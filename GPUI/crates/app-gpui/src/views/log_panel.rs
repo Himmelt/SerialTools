@@ -27,7 +27,7 @@ use serialtools_core::event::RxBatch;
 use serialtools_core::search::{SearchFlag, SearchOptions, SearchQuery};
 use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings, ThemeMode};
 
-use crate::components::search_input;
+use crate::components::{search_input, HintExt};
 use crate::icons;
 use crate::model::AppModel;
 use crate::theme::{mono_family, DesignTheme as _};
@@ -573,6 +573,9 @@ impl LogPanel {
 
     /// 清空日志。
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        // 收件箱里可能还有本帧尚未合并的行；一起丢弃，避免清屏后旧行复活。
+        self.inbox.clear();
+        self.total_bytes = 0;
         self.buffer.clear();
         self.filter_index.clear();
         self.pending_head_drop = 0;
@@ -613,6 +616,64 @@ impl LogPanel {
         })
         .detach();
         self.search_input = Some(input);
+    }
+
+    /// 全局「聚焦搜索」快捷键：确保输入框已创建并取得键盘焦点。
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_search_input(window, cx);
+        if let Some(input) = &self.search_input {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// 窗口级 Capture 滚轮使用：指针是否位于已布局的日志列表视口内。
+    pub fn search_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.search_input.as_ref().is_some_and(|input| {
+            window
+                .focused(cx)
+                .is_some_and(|focused| focused == input.read(cx).focus_handle(cx))
+        })
+    }
+
+    /// Ctrl+滚轮：每次按一个固定步长调整日志字号；普通滚轮交给列表。
+    pub fn handle_ctrl_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(increase) = ctrl_wheel_direction(
+            event.modifiers.control,
+            event.position,
+            self.scroll.bounds(),
+            &event.delta,
+        ) else {
+            return false;
+        };
+        // Windows 上滚为正，增大字号；下滚减小。
+        self.adjust_font_size(increase, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+        true
+    }
+
+    /// Ctrl+滚轮：每次按一个固定步长调整日志字号；普通滚轮交给列表。
+    fn adjust_font_size(&mut self, increase: bool, cx: &mut Context<Self>) {
+        let next = adjust_log_font_size(self.settings.log_font_size, increase);
+        if (next - self.settings.log_font_size).abs() < f32::EPSILON {
+            return;
+        }
+        self.settings.log_font_size = next;
+        // 面板事件回调里直接更新模型可能重入 LogPanel；延到本轮更新之后。
+        if let Some(model) = self.model.clone() {
+            cx.defer(move |cx| {
+                model.update(cx, |model, cx| {
+                    model.update_settings(cx, |s| s.log_font_size = next);
+                });
+            });
+        }
+        cx.notify();
     }
 
     /// 重新编译查询并刷新过滤结果，同时回到顶部（过滤后旧位置已无意义）。
@@ -1033,6 +1094,11 @@ impl LogPanel {
         });
 
         if let Some(input) = self.search_input.as_ref() {
+            let word_color = if self.search_opts.whole_word {
+                theme.accent
+            } else {
+                theme.colors.dim
+            };
             let toggles = div()
                 .absolute()
                 .right(px(4.))
@@ -1043,22 +1109,25 @@ impl LogPanel {
                 .gap(px(1.))
                 .child(self.search_toggle(
                     "log-search-case",
-                    "Aa",
                     self.search_opts.case_sensitive,
+                    div().child("Aa").into_any_element(),
+                    "区分大小写",
                     cx,
                     on_case,
                 ))
                 .child(self.search_toggle(
                     "log-search-word",
-                    "ab",
                     self.search_opts.whole_word,
+                    whole_word_glyph(word_color),
+                    "全字匹配",
                     cx,
                     on_word,
                 ))
                 .child(self.search_toggle(
                     "log-search-regex",
-                    ".*",
                     self.search_opts.regex,
+                    div().child(".*").into_any_element(),
+                    "正则表达式",
                     cx,
                     on_regex,
                 ));
@@ -1079,6 +1148,7 @@ impl LogPanel {
                 "log-toggle-filter",
                 self.filter_on,
                 icons::filter(16.),
+                "筛选：开启后只显示匹配的行",
                 cx,
                 on_filter,
             ))
@@ -1086,6 +1156,7 @@ impl LogPanel {
                 "log-toggle-wrap",
                 self.recv.wrap,
                 icons::wrap(16.),
+                "自动换行",
                 cx,
                 on_wrap,
             ))
@@ -1093,10 +1164,18 @@ impl LogPanel {
                 "log-toggle-invis",
                 self.invis,
                 icons::invis(16.),
+                "显示不可见字符",
                 cx,
                 on_invis,
             ))
-            .child(self.action_button("log-toggle-ts", self.recv.ts, icons::clock(16.), cx, on_ts));
+            .child(self.action_button(
+                "log-toggle-ts",
+                self.recv.ts,
+                icons::clock(16.),
+                "显示时间戳",
+                cx,
+                on_ts,
+            ));
 
         if self.search.is_invalid() {
             row = row.child(
@@ -1188,12 +1267,31 @@ impl LogPanel {
                 .flex()
                 .items_center()
                 .gap(px(2.))
-                .child(self.action_button("log-action-pause", paused, pause_icon, cx, on_pause))
-                .child(self.action_button("log-action-open", false, icons::open(16.), cx, on_open))
+                .child(self.action_button(
+                    "log-action-pause",
+                    paused,
+                    pause_icon,
+                    if paused {
+                        "继续显示"
+                    } else {
+                        "暂停显示"
+                    },
+                    cx,
+                    on_pause,
+                ))
+                .child(self.action_button(
+                    "log-action-open",
+                    false,
+                    icons::open(16.),
+                    "打开记录文件",
+                    cx,
+                    on_open,
+                ))
                 .child(self.action_button(
                     "log-action-export",
                     false,
                     icons::export(16.),
+                    "导出日志",
                     cx,
                     on_export,
                 ))
@@ -1201,6 +1299,11 @@ impl LogPanel {
                     "log-action-record",
                     recording,
                     record_icon,
+                    if recording {
+                        "停止录制"
+                    } else {
+                        "开始录制"
+                    },
                     cx,
                     on_record,
                 ))
@@ -1208,6 +1311,7 @@ impl LogPanel {
                     "log-action-clear",
                     false,
                     icons::clear(16.),
+                    "清空日志",
                     cx,
                     on_clear,
                 )),
@@ -1218,8 +1322,9 @@ impl LogPanel {
     fn search_toggle<F>(
         &self,
         id: &'static str,
-        label: &'static str,
         on: bool,
+        content: AnyElement,
+        hint: &'static str,
         cx: &App,
         handler: F,
     ) -> impl IntoElement
@@ -1249,7 +1354,8 @@ impl LogPanel {
                     .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
             })
             .on_click(handler)
-            .child(label)
+            .child(content)
+            .hint(hint)
     }
 
     /// 动作按钮：`.ibtn` 尺寸（30×28、圆角 8），激活态用强调色 + 强调色描边。
@@ -1258,6 +1364,7 @@ impl LogPanel {
         id: &'static str,
         on: bool,
         icon: Svg,
+        hint: &'static str,
         cx: &App,
         handler: F,
     ) -> impl IntoElement
@@ -1285,7 +1392,44 @@ impl LogPanel {
             .hover(|style| style.bg(theme.colors.ctl_hover))
             .on_click(handler)
             .child(icon.text_color(color))
+            .hint(hint)
     }
+}
+
+/// 全字匹配图标：`ab` 下加一条短横线（VSCode 的 whole-word 图标），
+/// 与 `Aa` / `.*` 一起读作「区分大小写 / 全字 / 正则」。
+fn whole_word_glyph(color: Hsla) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(1.))
+        .child(div().line_height(px(11.)).child("ab"))
+        .child(div().w(px(13.)).h(px(1.)).rounded(px(0.5)).bg(color))
+        .into_any_element()
+}
+
+/// 判断一次滚轮是否应调整日志字号；返回 `true` 表示增大。
+fn ctrl_wheel_direction(
+    control: bool,
+    position: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    delta: &ScrollDelta,
+) -> Option<bool> {
+    if !control || !bounds.contains(&position) {
+        return None;
+    }
+    let dy = match delta {
+        ScrollDelta::Pixels(point) => point.y.as_f32(),
+        ScrollDelta::Lines(point) => point.y * 20.0,
+    };
+    (dy.abs() >= f32::EPSILON).then_some(dy > 0.0)
+}
+
+/// Ctrl+滚轮的字号规则：固定 0.5px 步进，夹紧到设置页使用的 10–20px。
+fn adjust_log_font_size(current: f32, increase: bool) -> f32 {
+    let delta = if increase { 0.5 } else { -0.5 };
+    (current + delta).clamp(10.0, 20.0)
 }
 
 impl Render for LogPanel {
@@ -1368,8 +1512,47 @@ impl Render for LogPanel {
 mod tests {
     // 刻意不用 `use super::*`：父模块的 `use gpui_kit::*` 会把 GPUI 的 `test`
     // 属性宏带进来，遮蔽内置的 `#[test]`（宏展开时递归爆栈）。
-    use super::{fmt_ts, invis_parts, RowStyle};
+    use super::{adjust_log_font_size, ctrl_wheel_direction, fmt_ts, invis_parts, RowStyle};
+    use gpui_kit::{point, px, Bounds, ScrollDelta};
     use serialtools_core::types::Settings;
+
+    #[test]
+    fn ctrl_wheel_font_size_uses_half_pixel_steps_and_limits() {
+        assert_eq!(adjust_log_font_size(12.5, true), 13.0);
+        assert_eq!(adjust_log_font_size(12.5, false), 12.0);
+        assert_eq!(adjust_log_font_size(10.0, false), 10.0);
+        assert_eq!(adjust_log_font_size(20.0, true), 20.0);
+        assert_eq!(adjust_log_font_size(20.0, false), 19.5);
+    }
+
+    #[test]
+    fn ctrl_wheel_requires_control_and_pointer_inside_log_viewport() {
+        let bounds = Bounds::new(
+            point(px(100.0), px(80.0)),
+            gpui_kit::size(px(500.0), px(300.0)),
+        );
+        let inside = point(px(200.0), px(160.0));
+        let outside = point(px(20.0), px(160.0));
+        let up = ScrollDelta::Pixels(point(px(0.0), px(12.0)));
+        let down = ScrollDelta::Lines(point(0.0, -1.0));
+
+        assert_eq!(ctrl_wheel_direction(true, inside, bounds, &up), Some(true));
+        assert_eq!(
+            ctrl_wheel_direction(true, inside, bounds, &down),
+            Some(false)
+        );
+        assert_eq!(ctrl_wheel_direction(false, inside, bounds, &up), None);
+        assert_eq!(ctrl_wheel_direction(true, outside, bounds, &up), None);
+        assert_eq!(
+            ctrl_wheel_direction(
+                true,
+                inside,
+                bounds,
+                &ScrollDelta::Pixels(point(px(0.0), px(0.0)))
+            ),
+            None
+        );
+    }
 
     #[test]
     fn invis_parts_tags_control_characters() {

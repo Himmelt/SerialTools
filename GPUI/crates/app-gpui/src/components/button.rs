@@ -39,6 +39,7 @@ pub struct StButton {
     kind: ButtonKind,
     small: bool,
     wide: bool,
+    hint: Option<SharedString>,
 }
 
 impl StButton {
@@ -50,7 +51,14 @@ impl StButton {
             kind: ButtonKind::Default,
             small: false,
             wide: false,
+            hint: None,
         }
+    }
+
+    /// 悬浮提示（对应 Tauri2 的 `title=`）。
+    pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
+        self.hint = Some(text.into());
+        self
     }
 
     /// 指定语义。
@@ -136,6 +144,10 @@ impl RenderOnce for StButton {
             button = button
                 .accessibility_label(label.clone())
                 .child(div().text_size(text_size).whitespace_nowrap().child(label));
+        }
+
+        if let Some(hint) = self.hint {
+            button = button.tooltip(hint);
         }
 
         button

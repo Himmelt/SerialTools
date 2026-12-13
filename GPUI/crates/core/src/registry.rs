@@ -121,6 +121,8 @@ impl Registry {
         let Some(session) = self.existing_session(id) else {
             return;
         };
+        let rx_order = session.lock_ok().rx_order.clone();
+        let _rx_guard = rx_order.lock_ok();
         // 先把未成帧的残余字节收成一帧并投出去，避免主动关闭时丢数据
         let (sid, lines, notifier) = {
             let mut guard = session.lock_ok();
@@ -182,11 +184,19 @@ impl Registry {
     /// 调用方应同时把已缓冲的未成帧字节按新规则重算（core 内部处理）。
     pub fn set_recv_options(&self, id: &str, opts: RecvOptions) {
         let session = self.session_of(id);
+        let rx_order = session.lock_ok().rx_order.clone();
+        let _rx_guard = rx_order.lock_ok();
         let (sid, lines, notifier) = {
             let mut guard = session.lock_ok();
             let s = &mut *guard;
+            let was_paused = s.recv.paused;
+            let resuming = was_paused && !opts.paused;
             s.recv = opts;
             let mut lines = Vec::new();
+            // 先补发更早的暂停队列，再处理本次规则变更冲出的残帧，保持接收顺序。
+            if resuming {
+                lines.extend(s.rx.take_pending(&s.recv));
+            }
             // 规则变更：先按旧规则把残余字节收成一帧，再切到新规则
             s.rx.apply_options(&s.recv, &mut lines);
             (s.id.clone(), lines, s.notifier.clone())
@@ -202,24 +212,52 @@ impl Registry {
         }
     }
 
-    /// 暂停 / 继续显示。暂停期间 core 不生成日志行，只累加 `pending_count`。
+    /// 暂停 / 继续显示。暂停时保留接收内容，继续时把待显示行一次性补发。
     pub fn set_paused(&self, id: &str, paused: bool) {
-        let session = self.session_of(id);
-        session.lock_ok().recv.paused = paused;
+        let opts = {
+            let session = self.session_of(id);
+            let mut recv = session.lock_ok().recv.clone();
+            recv.paused = paused;
+            recv
+        };
+        self.set_recv_options(id, opts);
     }
 
-    /// 暂停期间被丢弃的行数。
+    /// 外壳追加 TX/SYS 时同步 RX 续写关系，避免后续接收行因末尾已是本地行而被丢弃。
+    pub fn note_local_line(&self, id: &str) {
+        let session = self.session_of(id);
+        let rx_order = session.lock_ok().rx_order.clone();
+        let _rx_guard = rx_order.lock_ok();
+        let mut guard = session.lock_ok();
+        let paused = guard.recv.paused;
+        guard.rx.note_local_line(paused);
+    }
+
+    /// 暂停期间尚未显示的行数（同一续写行只计最后一版）。
     pub fn pending_count(&self, id: &str) -> u64 {
         let session = self.session_of(id);
         let n = session.lock_ok().rx.pending();
         n
     }
 
-    /// 清零暂停计数（恢复显示时调用）。
+    /// 丢弃暂停期间尚未显示的行（清空日志时调用）。
     pub fn clear_pending(&self, id: &str) {
+        self.clear_pending_then(id, || {});
+    }
+
+    /// 在同一个 RX 顺序锁内清空暂停队列并执行外壳清理。
+    ///
+    /// 读线程从组装批次到调用 notifier 都持有该锁；因此 `then` 完成前不会有
+    /// 新的 RX 批次插入，避免「core 已清、面板收件箱尚未清」之间旧批次复活。
+    pub fn clear_pending_then<R>(&self, id: &str, then: impl FnOnce() -> R) -> R {
         let session = self.session_of(id);
-        let mut guard = session.lock_ok();
-        guard.rx.clear_pending();
+        let rx_order = session.lock_ok().rx_order.clone();
+        let _rx_guard = rx_order.lock_ok();
+        {
+            let mut guard = session.lock_ok();
+            guard.rx.clear_pending();
+        }
+        then()
     }
 
     // ── 日志落盘与录制 ──────────────────────────────────────────────────

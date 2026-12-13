@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, Tab};
 
-use crate::components::{text_input, Card};
+use crate::components::{text_input, Card, HintExt};
 use crate::icons;
 use crate::model::{AppModel, Page};
 use crate::theme::font;
@@ -61,7 +61,7 @@ pub fn render_sidebar(
         .flex()
         .flex_col()
         .gap(px(2.))
-        .px(px(6.))
+        .px(px(8.))
         .py(px(4.));
 
     for (id, name, tab, status, active) in sessions {
@@ -70,7 +70,7 @@ pub fn render_sidebar(
             continue;
         }
         if renaming.as_deref() == Some(id.as_str()) {
-            list = list.child(rename_row(inputs, cx));
+            list = list.child(rename_row(inputs, tab, cx));
             continue;
         }
         list = list.child(session_row(model, &id, &name, tab, status, active, cx));
@@ -95,18 +95,22 @@ pub fn render_sidebar(
                     m.update(cx, |m, cx| m.add_session(cx));
                 })
                 .child(icons::add(17.).text_color(theme.colors.dim))
-                .child("新建接口会话"),
+                .child("新建接口会话")
+                .hint("新建接口会话"),
         );
     }
 
+    // 底部导航（历史 / 设置）：与 Tauri2 的 `.side-bottom` 一致，
+    // 顶部一条细分隔线，条目与上方会话行同一起点左对齐。
     let bottom = div()
         .id("sess-bottom")
         .flex()
         .flex_col()
         .flex_none()
         .gap(px(2.))
-        .px(px(6.))
-        .py(px(6.))
+        .p(px(8.))
+        .border_t_1()
+        .border_color(theme.colors.hairline)
         .child({
             let m = model.clone();
             let label = if collapsed { "" } else { "历史" };
@@ -114,7 +118,7 @@ pub fn render_sidebar(
                 .id("sess-history")
                 .flex()
                 .items_center()
-                .justify_center()
+                .when(collapsed, |this| this.justify_center())
                 .gap(px(8.))
                 .h(px(30.))
                 .px(px(8.))
@@ -129,12 +133,21 @@ pub fn render_sidebar(
                         .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
                 })
                 .on_click(move |_, _, cx| m.update(cx, |m, cx| m.toggle_history_page(cx)))
-                .child(icons::history(17.).text_color(if on_history {
-                    theme.colors.text
-                } else {
-                    theme.colors.dim
-                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icons::history(17.).text_color(if on_history {
+                            theme.colors.text
+                        } else {
+                            theme.colors.dim
+                        })),
+                )
                 .when(!collapsed, |this| this.child(label))
+                .hint("历史日志与录制")
         })
         .child({
             let m = model.clone();
@@ -143,7 +156,7 @@ pub fn render_sidebar(
                 .id("sess-settings")
                 .flex()
                 .items_center()
-                .justify_center()
+                .when(collapsed, |this| this.justify_center())
                 .gap(px(8.))
                 .h(px(30.))
                 .px(px(8.))
@@ -158,12 +171,21 @@ pub fn render_sidebar(
                         .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
                 })
                 .on_click(move |_, _, cx| m.update(cx, |m, cx| m.toggle_config_page(cx)))
-                .child(icons::settings(17.).text_color(if on_settings {
-                    theme.colors.text
-                } else {
-                    theme.colors.dim
-                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icons::settings(17.).text_color(if on_settings {
+                            theme.colors.text
+                        } else {
+                            theme.colors.dim
+                        })),
+                )
                 .when(!collapsed, |this| this.child(label))
+                .hint("设置")
         });
 
     Card::new()
@@ -212,6 +234,7 @@ fn session_row(
         ConnStatus::Waiting => theme.colors.warn,
         ConnStatus::Idle => Hsla::transparent_black(),
     };
+    let hint = format!("{name}（双击改名）");
 
     div()
         .id(ElementId::Name(format!("sess-{id}").into()))
@@ -291,7 +314,9 @@ fn session_row(
                     m.update(cx, |m, cx| m.request_close_session(&close_id, cx));
                 })
                 .child("×")
+                .hint("关闭选项卡")
         })
+        .hint(hint)
         .into_any_element()
 }
 
@@ -331,16 +356,33 @@ fn collapsed_row(
         .into_any_element()
 }
 
-fn rename_row(inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+/// 重命名行：图标保持原位，输入框只占图标之后的剩余宽度
+/// （与 Tauri2 的 `.sess.editing` + `.sess-input { flex: 1 }` 一致）。
+fn rename_row(inputs: &Rc<Inputs>, tab: Tab, cx: &App) -> AnyElement {
     let theme = cx.design();
     div()
         .id("sess-renaming")
         .flex()
         .items_center()
+        .gap(px(8.))
         .h(px(30.))
-        .px(px(4.))
+        .px(px(8.))
         .rounded(theme.metrics.radius_sm)
         .bg(theme.colors.panel_2)
-        .child(text_input(&inputs.rename, cx))
+        .child(
+            div()
+                .flex_none()
+                .w(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tab_icon(tab, 17., theme.colors.dim)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(text_input(&inputs.rename, cx)),
+        )
         .into_any_element()
 }

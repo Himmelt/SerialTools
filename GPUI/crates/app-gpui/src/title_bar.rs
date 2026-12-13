@@ -15,6 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, TITLE_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::components::HintExt;
 use crate::icons;
 
 /// 标题栏左侧的应用名。
@@ -160,6 +161,7 @@ pub fn render_title_bar<H: TitleBarHost>(
         .child(tool_button(
             "title-bar-toggle-side",
             !side_collapsed,
+            "折叠 / 展开侧栏",
             colors,
             panel_icon(true, colors.foreground),
             on_toggle_side,
@@ -176,6 +178,7 @@ pub fn render_title_bar<H: TitleBarHost>(
         .child(tool_button(
             "title-bar-shortcuts",
             shortcuts_open,
+            "快捷键说明",
             colors,
             icons::keyboard(18.)
                 .text_color(colors.foreground)
@@ -185,6 +188,7 @@ pub fn render_title_bar<H: TitleBarHost>(
         .child(tool_button(
             "title-bar-toggle-right",
             !right_collapsed,
+            "折叠 / 展开右栏",
             colors,
             panel_icon(false, colors.foreground),
             on_toggle_right,
@@ -193,6 +197,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             this.child(tool_button(
                 "title-bar-toggle-theme",
                 is_dark,
+                "切换明暗主题",
                 colors,
                 theme_icon(is_dark, colors.foreground),
                 on_toggle_theme,
@@ -299,6 +304,7 @@ fn theme_icon(dark: bool, color: Hsla) -> AnyElement {
 fn tool_button<F>(
     id: &'static str,
     on: bool,
+    hint: &'static str,
     colors: BarColors,
     icon: AnyElement,
     on_click: F,
@@ -320,6 +326,7 @@ where
         .active(|style| style.bg(colors.active))
         .on_click(on_click)
         .child(icon)
+        .hint(hint)
 }
 
 /// 窗口控制按钮。

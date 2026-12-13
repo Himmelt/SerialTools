@@ -62,7 +62,7 @@ impl Default for NetParams {
         Self {
             mode: NetMode::TcpClient,
             host: "127.0.0.1".into(),
-            port: 6000,
+            port: 502,
             local_host: String::new(),
             local_port: 0,
             reply_to_source: false,
@@ -121,8 +121,8 @@ impl Default for GapFrameRule {
     fn default() -> Self {
         Self {
             kind: "gap".into(),
-            enabled: false,
-            gap_ms: 50,
+            enabled: true,
+            gap_ms: 30,
         }
     }
 }
@@ -149,7 +149,7 @@ impl Default for DelimiterFrameRule {
             enabled: false,
             start_hex: String::new(),
             end_hex: String::new(),
-            include: FrameInclude::None,
+            include: FrameInclude::Both,
         }
     }
 }
@@ -191,20 +191,31 @@ impl Default for RecvOptions {
             hex: false,
             ts: true,
             frame_rules: FrameConfig::default(),
-            encoding: "UTF-8".into(),
+            encoding: "utf-8".into(),
             paused: false,
             wrap: true,
         }
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SendOptions {
     pub hex: bool,
     pub eol: String,
     pub loop_ms: u32,
     pub timer: bool,
+}
+
+impl Default for SendOptions {
+    fn default() -> Self {
+        Self {
+            hex: false,
+            eol: "\\r\\n".into(),
+            loop_ms: 1000,
+            timer: false,
+        }
+    }
 }
 
 // ── 会话 ────────────────────────────────────────────────────────────────
@@ -319,6 +330,9 @@ pub struct SessionSnapshot {
     pub history: Option<Vec<HistoryItem>>,
 }
 
+/// 每个会话保留的发送历史上限（与 Tauri2 `HIST_LIMIT` 一致）。
+pub const SESSION_HISTORY_LIMIT: usize = 20;
+
 impl SessionSnapshot {
     /// 从运行时会话导出快照。
     pub fn from_session(s: &Session) -> Self {
@@ -336,18 +350,35 @@ impl SessionSnapshot {
     }
 
     /// 恢复成运行时会话：运行时状态一律取初始值。
+    ///
+    /// 旧配置缺少 `presets` 时保持空数组；需要全局模板回退的外壳使用
+    /// [`Self::into_session_with_presets`]。
     pub fn into_session(self, id: String) -> Session {
+        self.into_session_with_presets(id, &[])
+    }
+
+    /// 恢复会话，并在快照完全缺少 `presets` 字段时使用 `default_presets`。
+    /// `Some([])` 是用户显式保存的空列表，必须保持为空。
+    pub fn into_session_with_presets(self, id: String, default_presets: &[Preset]) -> Session {
+        let mut recv = self.recv.unwrap_or_default();
+        let mut send = self.send.unwrap_or_default();
+        // 暂停与定时发送是运行时状态，重启后不能自动继续。
+        recv.paused = false;
+        send.timer = false;
+        let mut history = self.history.unwrap_or_default();
+        history.truncate(SESSION_HISTORY_LIMIT);
+        let presets = self.presets.unwrap_or_else(|| default_presets.to_vec());
         Session {
             id,
             name: self.name,
             custom_name: self.custom_name,
             tab: self.tab,
             params: self.params,
-            recv: self.recv.unwrap_or_default(),
-            send: self.send.unwrap_or_default(),
+            recv,
+            send,
             draft: self.draft.unwrap_or_default(),
-            presets: self.presets.unwrap_or_default(),
-            history: self.history.unwrap_or_default(),
+            presets,
+            history,
             ..Session::default()
         }
     }
@@ -812,6 +843,68 @@ mod tests {
         let p: NetParams = serde_json::from_str(r#"{"mode":"tcp-server","port":9000}"#).unwrap();
         assert_eq!(p.mode, NetMode::TcpServer);
         assert_eq!(p.port, 9000);
+    }
+
+    #[test]
+    fn session_defaults_match_tauri_session_ts() {
+        let net = NetParams::default();
+        assert_eq!(net.port, 502);
+        assert_eq!(net.host, "127.0.0.1");
+        let recv = RecvOptions::default();
+        assert!(recv.frame_rules.gap.enabled);
+        assert_eq!(recv.frame_rules.gap.gap_ms, 30);
+        assert_eq!(recv.frame_rules.delimiter.include, FrameInclude::Both);
+        assert_eq!(recv.encoding, "utf-8");
+        let send = SendOptions::default();
+        assert_eq!(send.eol, "\\r\\n");
+        assert_eq!(send.loop_ms, 1000);
+        assert!(!send.timer);
+    }
+
+    #[test]
+    fn restore_resets_runtime_state_and_truncates_history() {
+        let mut snap = SessionSnapshot::default();
+        snap.recv = Some(RecvOptions {
+            paused: true,
+            ..RecvOptions::default()
+        });
+        snap.send = Some(SendOptions {
+            timer: true,
+            ..SendOptions::default()
+        });
+        snap.history = Some(
+            (0..25)
+                .map(|i| HistoryItem {
+                    key: format!("k{i}"),
+                    ts: i,
+                    ..HistoryItem::default()
+                })
+                .collect(),
+        );
+        let restored = snap.into_session("s1".into());
+        assert!(!restored.recv.paused);
+        assert!(!restored.send.timer);
+        assert_eq!(restored.history.len(), 20);
+        assert_eq!(restored.history[0].key, "k0");
+        assert_eq!(restored.history[19].key, "k19");
+    }
+
+    #[test]
+    fn restore_distinguishes_missing_presets_from_explicit_empty() {
+        let template = vec![Preset {
+            id: "template".into(),
+            ..Preset::default()
+        }];
+        let missing = SessionSnapshot::default().into_session_with_presets("s1".into(), &template);
+        assert_eq!(missing.presets.len(), 1);
+        assert_eq!(missing.presets[0].id, "template");
+
+        let explicit_empty = SessionSnapshot {
+            presets: Some(Vec::new()),
+            ..SessionSnapshot::default()
+        }
+        .into_session_with_presets("s2".into(), &template);
+        assert!(explicit_empty.presets.is_empty());
     }
 
     #[test]

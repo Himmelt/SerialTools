@@ -1,12 +1,15 @@
 # GPUI 重构 交接备忘
 
-> 状态：**第八轮完成**（2026-12-12）。第一轮铺开六个区域 + 状态中心 + 数据面；
+> 状态：**第十二轮代码与自动化验证完成**（2026-12-13，独立复审 R5 通过；真机键鼠待人工走查）。第一轮铺开六个区域 + 状态中心 + 数据面；
 > 第二轮修红灯、补接收选项；第三轮日志搜索；第四轮设置页取色器/滑块；
 > 第五轮侧栏/标题栏图标同源；第六轮补齐日志工具栏动作；第七轮历史日志页 + 打开目录；
 > 第八轮标题栏（彩色 logo / 窗口控制）、色块与布局细节、exe 图标；
 > 第九轮日志显示开关与快捷键弹窗；第十轮搜索框与工具栏按钮对齐；
-> 第十一轮日志卡片、发送区与右栏卡片结构。
-> 当前 `cargo test` 全绿（core 65 + app-gpui 48），`cargo check` 零 warning。
+> 第十一轮日志卡片、发送区与右栏卡片结构；第十二轮对齐暂停恢复、会话默认值/恢复、
+> 搜索聚焦、字号/分隔条操作、双击填充与预设表单状态。
+> 第十二轮验证：最终 `cargo test --workspace --locked` 全绿（core 81 + app-gpui 62），
+> `cargo check --workspace --locked` 零 warning，`cargo fmt --all -- --check` 通过；
+> 构建、启动截图、独立复审与未完成的真机键鼠项见 §1.12。
 
 ## 1. 本轮新增/改动的文件
 
@@ -183,6 +186,45 @@ SVG 里的颜色值本身不生效，logo 那种多彩图标会退化成单色�
 | `views/log_panel.rs` | 工具栏回到页面底色上（去掉底部分隔线与左右内边距），日志本体改成独立卡片：面板底色 + 圆角 + 描边 + 阴影（`.logs`）；暂停提示行不再额外缩进 |
 | `views/send_bar.rs` | 去掉外层卡片（底色/圆角/描边/内边距），输入框自己就是卡片，底栏落在页面底色上（`.sendbar` + `.sendopts`） |
 | `views/right_panel.rs` | 发送预设 / 历史发送改成 `.rcard` 结构：标题行 12/14，内容区左右 14、底部 14、行距 8；列表项常态浅灰底（`ctl`）、内边距 8/7，悬停 `ctl-hover` |
+
+### 1.12 第十二轮改动（2026-12-13）：功能与交互对齐
+
+| 改动 | 说明 |
+|---|---|
+| 暂停显示恢复 | `RxPipeline` 暂停时保留原始帧并累计待显示批次，恢复时按当前编码一次补发；同一续写 id 只保留最新整行。清屏同时丢弃 core 暂停队列和外壳收件箱，并断开 `last_raw`，避免旧内容复活。RX 顺序锁保证恢复批次不被新数据越过。 |
+| 会话默认值 / 恢复 | 网络默认端口 502；间隔断帧默认开启 30ms；起止标记默认保留边界；编码默认 `utf-8`；发送默认 `\r\n`、1000ms。恢复时强制 `paused=false`、`timer=false`，历史截断 20 条；快照缺少 `presets` 时使用全局模板，显式 `[]` 保持为空。连接前同步接收选项。 |
+| 旧配置迁移 | 缺失快捷键逐项补默认值（显式空串仍表示未设置）；旧配置缺少 LF/CR 颜色时继承 `invisTagFg/Bg`。 |
+| 键盘 / 鼠标 | `FocusSearch` 聚焦当前面板搜索框；发送快捷键仅在发送框聚焦时生效；重命名 Esc 取消；日志区 Ctrl+滚轮按 0.5px 在 10–20px 内调字号；发送高度与预设比例分隔条双击复位 170 / 0.55。 |
+| 预设 / 历史 | 整行双击填充；按钮阻止冒泡；预设表单 HEX 使用独立局部状态，不再修改当前会话发送 HEX；内容框 Enter 与「添加」共用提交路径，成功后关闭并清空输入。 |
+| R1/R2 复审修复 | 恢复行按是否有 TX/SYS 交错决定沿用旧 id 或重新编号；本地行立即断开无断帧续写，旧半行只补发新增后缀。清 core 队列、面板 inbox 与计数在同一 RX 顺序临界区。Ctrl+滚轮与拖动监听改到 paint 阶段的不可见 canvas；分隔条在第二次 mouse-down 复位，3px 后才进入拖动。StopLoops 在输入框/搜索框聚焦时不拦截 Esc。 |
+
+最终验证（2026-12-13）：`cargo test --workspace --locked` 退出码 0，core 81 + app-gpui 62；
+`cargo check --workspace --locked` 退出码 0、无 warning；`cargo fmt --all -- --check` 退出码 0。
+debug 产物为 `F:\cargo-target\serialtools-check\debug\serialtools-gpui.exe`，已启动并截图确认完整界面。
+真实键鼠注入一次返回 `input_borrow_unavailable`（`dispatch=not_sent`），因此快捷键、Ctrl+滚轮、
+双击和拖动只完成代码/纯函数验证，仍需人工走查。暂停期间自动记录与 Tauri2 一致：
+没有显示行时不追加，恢复补齐后由同一行增量机制补写。
+
+构建环境注意：本轮机器 C 盘曾多次写满，导致编译失败，极端情况下截断过正在写入的
+`window.rs` / `right_panel.rs` / `lines.rs`（均已从 Git 基线恢复并重做改动）。
+若再次出现 `os error 112`，先清理 C 盘或把 `CARGO_TARGET_DIR` 指到可写的非系统盘，
+不要在空间不足时连续编辑。`cargo fmt` 需要 `rustup component add rustfmt`。
+
+### 1.13 第十三轮改动（2026-12-13）：界面细节修正
+
+| 改动 | 说明 |
+|---|---|
+| 焦点框线 | `Theme::focus_ring = false`：框架原本在控件边框外再画 3px 焦点环，搜索框等会被卡片 / 工具栏边界裁掉一段，显得又粗又断。关掉后聚焦只保留 1px 强调色描边；`ThemeColor::ring` 改为实色强调色，细线才清晰。 |
+| 悬浮提示 | 新增 `components::HintExt::hint()`（给任意带 id 的元素挂原生 tooltip，内容用组件 `Tooltip` 样式）与 `StButton::hint()`；日志工具栏（搜索三开关、四个显示开关、五个动作）、标题栏工具按钮、侧栏会话 / 关闭 / 新建 / 历史 / 设置、右栏预设按钮、发送区暂停 / 发送都已补上。 |
+| 全字匹配图标 | 由纯文本 `ab` 改为「`ab` + 下划线」（VSCode whole-word 图标），与 `Aa` / `.*` 同一组等宽小字。 |
+| 侧栏底部 | 历史 / 设置去掉 `justify_center`，图标放进与会话行相同的 14px 图标框、条目左对齐；`sess-bottom` 顶部加 1px `hairline` 分隔线、内边距 8px（对齐 `.side-bottom`）。 |
+| 重命名行 | 重命名时保留会话图标，输入框只占图标之后的剩余宽度（对齐 Tauri2 `.sess.editing` + `.sess-input{flex:1}`），不再整行铺满。 |
+| 收起 / 展开动画 | 侧栏与右栏折叠改为 220ms 缓入缓出宽度过渡：`LayoutState::{side_visual,right_visual}` 只影响渲染，`AppShell` 每帧推进并经 `Window::request_animation_frame()` 请求下一帧；右栏收起动画期间继续按动画宽度渲染；开始拖动或 `reduce_motion` 时直接切换。 |
+
+验证：`cargo test --workspace --locked` 全绿（core 81 + app-gpui 62），`cargo check` 零 warning，
+`cargo fmt --all -- --check` 通过。截图核对未完成：验证时 Windows 会话处于锁屏
+（前台窗口为「Windows 默认锁屏界面」），截屏只能拿到锁屏底色，键鼠注入也被系统拒绝；
+这几项视觉改动需在解锁后人工确认。
 
 ## 2. 已接线的数据面
 

@@ -129,10 +129,17 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 日志显示开关（筛选 / 自动换行 / 不可见字符 / 时间戳）、标题栏快捷键说明弹窗、
 日志卡片与右栏 `.rcard` 结构对齐（工具栏/底栏在卡片外）、
 历史日志页（侧栏入口，日志 / 录制文件列表、刷新、打开、删除、一键清空，48 测试）、
-exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）。
+exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
+暂停显示恢复（保留接收内容，恢复后补发；清屏丢弃待显示队列）、
+会话默认值/旧配置回退、搜索聚焦、Ctrl+滚轮调字号、分隔条双击复位、
+预设/历史双击填充与独立的新增预设表单 HEX 状态、
+细线焦点框、按钮悬浮提示、搜索「全字匹配」下划线图标、侧栏底部左对齐与分隔线、
+重命名输入框只占图标之后、侧栏 / 右栏收起展开动画。
 
-验证状态：`cargo test` 全绿（core 65 + app-gpui 48），`cargo check` 零 warning，
-`cargo fmt --check` 通过。
+验证状态：第十三轮 `cargo test --workspace --locked` 全绿（core 81 + app-gpui 62），
+`cargo check --workspace --locked` 退出码 0 且无 warning，`cargo fmt --all -- --check` 通过。
+第十三轮的视觉改动尚未截图核对（验证时 Windows 会话锁屏，截屏与键鼠注入均被系统拒绝），
+需解锁后人工确认。
 
 待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
 与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（manifest / 安装器）、

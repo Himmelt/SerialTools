@@ -299,6 +299,27 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 // ── 模型 ────────────────────────────────────────────────────────────────
 
+/// 新增预设表单的局部状态；HEX 不属于当前会话的发送选项。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PresetFormState {
+    pub open: bool,
+    pub hex: bool,
+}
+
+impl PresetFormState {
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+        if !self.open {
+            self.hex = false;
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.hex = false;
+    }
+}
+
 /// 应用模型。
 pub struct AppModel {
     registry: Arc<Registry>,
@@ -331,8 +352,8 @@ pub struct AppModel {
     pub settings_tab: SettingsTab,
     /// 正在等待录入的快捷键
     pub capturing: Option<ShortcutId>,
-    /// 右栏「新增预设」表单是否展开
-    pub preset_form_open: bool,
+    /// 右栏「新增预设」表单的局部状态。
+    pub preset_form: PresetFormState,
     /// 侧栏正在重命名的会话
     pub renaming: Option<String>,
     /// 设置页展示的默认目录（启动时取一次）
@@ -349,6 +370,18 @@ fn new_session_id() -> String {
         util::now_ms(),
         SESSION_SEQ.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// 与 Tauri2 `refreshPorts` 一致：只给当前没有端口的串口会话补第一个候选。
+fn apply_first_serial_port(sessions: &mut [Session], ports: &[serialtools_core::PortItem]) {
+    let Some(first) = ports.first().map(|p| p.name.clone()) else {
+        return;
+    };
+    for s in sessions {
+        if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
+            s.params.serial.port = first.clone();
+        }
+    }
 }
 
 fn default_serial() -> SerialParams {
@@ -431,9 +464,6 @@ fn normalize_session(s: &mut Session) {
     if s.send.loop_ms < 10 {
         s.send.loop_ms = 1000;
     }
-    if s.send.eol.is_empty() {
-        s.send.eol = String::new();
-    }
 }
 
 impl AppModel {
@@ -446,7 +476,7 @@ impl AppModel {
             .sessions
             .iter()
             .cloned()
-            .map(|snap| snap.into_session(new_session_id()))
+            .map(|snap| snap.into_session_with_presets(new_session_id(), &settings.presets))
             .collect();
         if sessions.is_empty() {
             sessions.push(make_session("接口 1", &settings.presets));
@@ -477,13 +507,7 @@ impl AppModel {
             }
         };
         // 首次启动把第一个可用串口填进去
-        if let Some(first) = ports.first() {
-            for s in &mut sessions {
-                if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
-                    s.params.serial.port = first.name.clone();
-                }
-            }
-        }
+        apply_first_serial_port(&mut sessions, &ports);
         let default_dirs = registry.default_dirs();
         let next_session_no = sessions.len() + 1;
 
@@ -511,7 +535,7 @@ impl AppModel {
             tz_min,
             settings_tab: SettingsTab::default(),
             capturing: None,
-            preset_form_open: false,
+            preset_form: PresetFormState::default(),
             renaming: None,
             default_dirs,
             history_files: Vec::new(),
@@ -559,6 +583,11 @@ impl AppModel {
 
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    /// 当前已创建的日志面板，供窗口级输入适配层按会话定位。
+    pub fn panel_entities(&self) -> &HashMap<String, Entity<LogPanel>> {
+        &self.panels
     }
 
     pub fn ports(&self) -> &[PortItem] {
@@ -734,7 +763,7 @@ impl AppModel {
         self.active_id = id.to_string();
         self.page = Page::Session;
         self.capturing = None;
-        self.preset_form_open = false;
+        self.close_preset_form();
         self.sync_timers(cx);
         self.schedule_persist(cx);
         cx.notify();
@@ -906,6 +935,13 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Esc 取消重命名：丢弃输入框内容，不写回 customName。
+    pub fn cancel_renaming(&mut self, cx: &mut Context<Self>) {
+        if cancel_rename_state(&mut self.renaming) {
+            cx.notify();
+        }
+    }
+
     /// 重命名会话；空输入表示回到自动标签。
     pub fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         let name = name.trim().to_string();
@@ -922,15 +958,8 @@ impl AppModel {
     pub fn refresh_ports(&mut self, cx: &mut Context<Self>) {
         match Registry::list_ports() {
             Ok(list) => {
-                let first = list.first().map(|p| p.name.clone());
+                apply_first_serial_port(&mut self.sessions, &list);
                 self.ports = list;
-                if let Some(first) = first {
-                    for s in &mut self.sessions {
-                        if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
-                            s.params.serial.port = first.clone();
-                        }
-                    }
-                }
             }
             Err(e) => {
                 self.toast(&format!("枚举串口失败：{e}"), cx);
@@ -958,6 +987,8 @@ impl AppModel {
 
         let panel = self.panel_for(&id, cx);
         let notifier = self.notifier(&id, &panel, cx);
+        // 恢复的会话配置必须在第一个读批次前生效（core 默认值只用于新会话）。
+        self.registry.set_recv_options(&id, s.recv.clone());
 
         let result = if s.tab == Tab::Serial {
             if s.params.serial.port.trim().is_empty() {
@@ -1100,6 +1131,8 @@ impl AppModel {
         if lines.is_empty() {
             return;
         }
+        // 与 Tauri2 pushLine 更新 lastLineRef 一样，本地行之后不能继续覆盖旧 RX 行。
+        self.registry.note_local_line(sid);
         self.sink.push(sid, &lines);
         let panel = self.panel_for(sid, cx);
         panel.read(cx).push_batch(RxBatch {
@@ -1123,14 +1156,21 @@ impl AppModel {
 
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        if let Some(panel) = self.panels.get(&id).cloned() {
-            panel.update(cx, |panel, cx| panel.clear(cx));
-        }
-        if let Some(s) = self.session_mut(&id) {
-            s.rx = 0;
-            s.tx = 0;
-            s.pending_count = 0;
-        }
+        // core 清队列与外壳清收件箱必须在同一个 RX 顺序临界区内完成：
+        // notifier 也在该锁内投递，因此不会有旧批次落在两次清理之间。
+        let panel = self.panels.get(&id).cloned();
+        let sessions = &mut self.sessions;
+        let active_id = id.clone();
+        self.registry.clear_pending_then(&id, || {
+            if let Some(panel) = panel {
+                panel.update(cx, |panel, cx| panel.clear(cx));
+            }
+            if let Some(s) = sessions.iter_mut().find(|s| s.id == active_id) {
+                s.rx = 0;
+                s.tx = 0;
+                s.pending_count = 0;
+            }
+        });
         cx.notify();
     }
 
@@ -1142,10 +1182,8 @@ impl AppModel {
         };
         let next = !paused;
         self.patch_session(&id, cx, |s| s.recv.paused = next);
+        // 恢复时 core 会把暂停队列作为一个批次补发；这里不能再清空计数。
         self.registry.set_paused(&id, next);
-        if !next {
-            self.registry.clear_pending(&id);
-        }
         if let Some(panel) = self.panels.get(&id).cloned() {
             let pending = self.registry.pending_count(&id);
             panel.update(cx, |panel, cx| panel.set_paused(next, pending, cx));
@@ -1536,6 +1574,20 @@ impl AppModel {
 
     // ── 预设 / 历史 ────────────────────────────────────────────────────
 
+    pub fn toggle_preset_form(&mut self, cx: &mut Context<Self>) {
+        self.preset_form.toggle();
+        cx.notify();
+    }
+
+    pub fn set_preset_form_hex(&mut self, hex: bool, cx: &mut Context<Self>) {
+        self.preset_form.hex = hex;
+        cx.notify();
+    }
+
+    fn close_preset_form(&mut self) {
+        self.preset_form.close();
+    }
+
     pub fn add_preset(&mut self, name: String, text: String, hex: bool, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -1556,7 +1608,7 @@ impl AppModel {
             checked: true,
         };
         self.patch_active(cx, |s| s.presets.push(preset));
-        self.preset_form_open = false;
+        self.close_preset_form();
         cx.notify();
     }
 
@@ -1637,13 +1689,7 @@ impl AppModel {
 
     /// 双击预设 / 历史：填充到发送框。
     pub fn fill_draft(&mut self, item: &SendItem, cx: &mut Context<Self>) {
-        self.patch_active(cx, |s| {
-            s.draft = item.text.clone();
-            s.send.hex = item.hex;
-            if !item.hex {
-                s.send.eol = item.eol.clone();
-            }
-        });
+        self.patch_active(cx, |s| apply_fill_draft(s, item));
         self.toast("已填充到发送窗口", cx);
         cx.notify();
     }
@@ -1807,6 +1853,20 @@ impl AppModel {
     }
 }
 
+/// 返回是否确有重命名状态被取消；调用方据此决定是否重绘。
+fn cancel_rename_state(renaming: &mut Option<String>) -> bool {
+    renaming.take().is_some()
+}
+
+/// 双击填充规则：文本项携带自己的结尾；HEX 项不改当前 eol。
+fn apply_fill_draft(session: &mut Session, item: &SendItem) {
+    session.draft = item.text.clone();
+    session.send.hex = item.hex;
+    if !item.hex {
+        session.send.eol = item.eol.clone();
+    }
+}
+
 fn loop_key(sid: &str, item: &SendItem) -> String {
     format!("{sid}|{}", util::item_key(item.hex, &item.text, &item.eol))
 }
@@ -1829,8 +1889,92 @@ fn record_history(s: &mut Session, item: &SendItem) {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_file_name_at, file_delta, resolve_dir, ConfirmRequest, LogFileState};
-    use serialtools_core::types::{LineDir, LogLine};
+    use super::{
+        apply_fill_draft, apply_first_serial_port, cancel_rename_state, export_file_name_at,
+        file_delta, resolve_dir, ConfirmRequest, LogFileState, PresetFormState,
+    };
+    use serialtools_core::types::{LineDir, LogLine, SendItem, Session, Tab};
+    use serialtools_core::PortItem;
+
+    #[test]
+    fn escape_cancel_clears_only_renaming_state() {
+        let mut renaming = Some("s1".to_string());
+        assert!(cancel_rename_state(&mut renaming));
+        assert_eq!(renaming, None);
+        assert!(!cancel_rename_state(&mut renaming));
+    }
+
+    #[test]
+    fn preset_form_hex_resets_without_touching_session_send_options() {
+        let mut form = PresetFormState::default();
+        let session = Session::default();
+        let session_hex_before = session.send.hex;
+        form.toggle();
+        form.hex = true;
+        assert!(form.open);
+        assert!(form.hex);
+        assert_eq!(
+            session.send.hex, session_hex_before,
+            "表单开关不能修改当前会话发送 HEX"
+        );
+
+        form.close();
+        assert!(!form.open);
+        assert!(!form.hex);
+        assert_eq!(session.send.hex, session_hex_before);
+    }
+
+    #[test]
+    fn fill_draft_text_and_hex_follow_reference_rules() {
+        let mut s = Session::default();
+        s.send.eol = "\\n".into();
+        apply_fill_draft(
+            &mut s,
+            &SendItem {
+                text: "AT".into(),
+                hex: false,
+                eol: "\\r\\n".into(),
+                ..SendItem::default()
+            },
+        );
+        assert_eq!(s.draft, "AT");
+        assert!(!s.send.hex);
+        assert_eq!(s.send.eol, "\\r\\n");
+
+        apply_fill_draft(
+            &mut s,
+            &SendItem {
+                text: "AA 55".into(),
+                hex: true,
+                eol: String::new(),
+                ..SendItem::default()
+            },
+        );
+        assert_eq!(s.draft, "AA 55");
+        assert!(s.send.hex);
+        assert_eq!(s.send.eol, "\\r\\n", "HEX 填充不能清空已有结尾");
+    }
+
+    #[test]
+    fn first_serial_port_only_fills_empty_serial_sessions() {
+        let mut empty = Session::default();
+        empty.tab = Tab::Serial;
+        let mut chosen = Session::default();
+        chosen.tab = Tab::Serial;
+        chosen.params.serial.port = "COM9".into();
+        let mut network = Session::default();
+        network.tab = Tab::Net;
+        let mut sessions = vec![empty, chosen, network];
+        let ports = vec![PortItem {
+            name: "COM3".into(),
+            desc: String::new(),
+            detail: String::new(),
+        }];
+        apply_first_serial_port(&mut sessions, &ports);
+        assert_eq!(sessions[0].params.serial.port, "COM3");
+        assert_eq!(sessions[1].params.serial.port, "COM9");
+        assert!(sessions[2].params.serial.port.is_empty());
+    }
 
     #[test]
     fn resolve_dir_prefers_custom_then_default() {

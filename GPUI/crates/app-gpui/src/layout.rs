@@ -63,6 +63,10 @@ pub struct LayoutState {
     pub send_height: f32,
     /// 分栏间距（外观密度里的 `pane_gap`）
     pub pane_gap: f32,
+    /// 收起 / 展开动画中的实际渲染宽度（`None` = 与配置一致）。
+    /// 只影响渲染，不写回配置。
+    pub side_visual: Option<f32>,
+    pub right_visual: Option<f32>,
 }
 
 impl LayoutState {
@@ -77,11 +81,16 @@ impl LayoutState {
             preset_ratio: settings.preset_ratio.clamp(0.05, 0.95),
             send_height: settings.send_height.max(pane::SEND_MIN_H),
             pane_gap: settings.density.pane_gap.max(0.0),
+            side_visual: None,
+            right_visual: None,
         }
     }
 
     /// 实际渲染的侧栏宽度：收起时是可见窄条。
     pub fn side_width(&self) -> f32 {
+        if let Some(width) = self.side_visual {
+            return width;
+        }
         if self.side_collapsed {
             pane::SIDE_COLLAPSED
         } else {
@@ -91,11 +100,19 @@ impl LayoutState {
 
     /// 实际渲染的右栏宽度：收起时为 0（不渲染）。
     pub fn right_width(&self) -> f32 {
+        if let Some(width) = self.right_visual {
+            return width;
+        }
         if self.right_collapsed {
             pane::RIGHT_COLLAPSED
         } else {
             self.right_w
         }
+    }
+
+    /// 右栏此刻是否还需要渲染：收起动画尚未结束时继续画，避免硬切。
+    pub fn right_visible(&self) -> bool {
+        !self.right_collapsed || self.right_visual.is_some()
     }
 
     pub fn toggle_side(&mut self) {
@@ -104,6 +121,16 @@ impl LayoutState {
 
     pub fn toggle_right(&mut self) {
         self.right_collapsed = !self.right_collapsed;
+    }
+
+    /// 发送区分隔条双击：恢复 Tauri2 的默认高度。
+    pub fn reset_send_height(&mut self) {
+        self.send_height = 170.0;
+    }
+
+    /// 预设 / 历史分隔条双击：恢复默认占比。
+    pub fn reset_preset_ratio(&mut self) {
+        self.preset_ratio = 0.55;
     }
 }
 
@@ -115,6 +142,9 @@ pub struct ResizeDrag {
     pub origin: Point<Pixels>,
     /// 按下时的尺寸状态
     pub start: LayoutState,
+    /// 是否已越过拖动阈值。未越过时仍按普通点击处理，不显示拖动遮罩，
+    /// 否则第一次点击后的遮罩会抢走第二次按下，双击复位永远无法触发。
+    pub active: bool,
     /// 可分配总宽：已扣掉左右外边距与三条分界线
     pub avail_width: f32,
     /// 可分配总高：已扣掉标题栏与上下外边距
@@ -133,9 +163,17 @@ impl ResizeDrag {
             kind,
             origin,
             start: state.clone(),
+            active: false,
             avail_width,
             avail_height,
         }
+    }
+
+    /// 3px 内的移动仍视为点击，避免双击复位前的轻微抖动进入拖动。
+    pub fn exceeds_threshold(&self, position: Point<Pixels>) -> bool {
+        let dx = f32::from(position.x - self.origin.x);
+        let dy = f32::from(position.y - self.origin.y);
+        dx * dx + dy * dy > 9.0
     }
 
     /// 按当前指针位置算出新的尺寸状态，结果已夹紧到 [`pane`] 的上下限。
@@ -221,16 +259,20 @@ pub trait LayoutHost: Sized + 'static {
         cx: &mut Context<Self>,
     );
 
-    /// 指针移动：按位移量重算尺寸（只改本地状态，不写配置）。
+    /// 指针移动：超过点击阈值后按位移量重算尺寸（只改本地状态，不写配置）。
+    /// 返回本次是否已进入实际拖动，供窗口级事件决定是否阻止默认行为。
     fn update_resize(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    );
+    ) -> bool;
 
     /// 松手：结束拖动并回写配置。
     fn end_resize(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    /// 双击分隔条：恢复默认尺寸并立即持久化。
+    fn reset_resize(&mut self, kind: ResizeKind, cx: &mut Context<Self>);
 
     /// 折叠 / 展开侧栏。
     fn toggle_side(&mut self, cx: &mut Context<Self>);
@@ -301,6 +343,29 @@ struct GutterColors {
     handle: Hsla,
 }
 
+/// 分隔条按下：双击在 `mouse-down` 阶段直接复位，不能等 `click`。
+///
+/// 第一次按下后会建立待判定拖动；若等 `click` 才处理双击，第二次按下前出现的
+/// 拖动遮罩会改变事件命中目标，导致双击无法成立。
+fn on_gutter_down<H: LayoutHost>(
+    host: &mut H,
+    kind: ResizeKind,
+    event: &MouseDownEvent,
+    window: &mut Window,
+    cx: &mut Context<H>,
+) {
+    if gutter_double_click_resets(kind, event.click_count) {
+        host.reset_resize(kind, cx);
+        return;
+    }
+    host.begin_resize(kind, event.position, window, cx);
+}
+
+/// 只有参照实现支持双击复位的两条纵向分隔条响应双击。
+pub(crate) fn gutter_double_click_resets(kind: ResizeKind, click_count: usize) -> bool {
+    click_count >= 2 && matches!(kind, ResizeKind::Send | ResizeKind::Preset)
+}
+
 /// 渲染三栏骨架。标题栏之下的全部空间都归它。
 pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement {
     let state = host.layout().clone();
@@ -308,19 +373,19 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
     let gap = px(state.pane_gap.max(0.0));
 
     let on_side = cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-        this.begin_resize(ResizeKind::Side, ev.position, window, cx)
+        on_gutter_down(this, ResizeKind::Side, ev, window, cx)
     });
     let on_left = cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-        this.begin_resize(ResizeKind::Left, ev.position, window, cx)
+        on_gutter_down(this, ResizeKind::Left, ev, window, cx)
     });
     let on_right = cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-        this.begin_resize(ResizeKind::Right, ev.position, window, cx)
+        on_gutter_down(this, ResizeKind::Right, ev, window, cx)
     });
     let on_send = cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-        this.begin_resize(ResizeKind::Send, ev.position, window, cx)
+        on_gutter_down(this, ResizeKind::Send, ev, window, cx)
     });
     let on_preset = cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-        this.begin_resize(ResizeKind::Preset, ev.position, window, cx)
+        on_gutter_down(this, ResizeKind::Preset, ev, window, cx)
     });
 
     let theme = cx.theme();
@@ -383,6 +448,12 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
     let left_w = px(state.left_w);
     let right_w = px(state.right_width());
     let send_h = px(state.send_height);
+    // 右栏收起 / 展开进度：0 = 完全收起，1 = 完全展开。
+    // 动画期间用它同时插值分界线宽度与整块不透明度（对齐 Tauri2 的 CSS transition）。
+    let right_ratio = state
+        .right_visual
+        .map(|width| (width / state.right_w.max(1.0)).clamp(0.0, 1.0))
+        .unwrap_or(if state.right_collapsed { 0.0 } else { 1.0 });
 
     div()
         .id("layout")
@@ -456,17 +527,17 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
                         .child(send),
                 ),
         )
-        // 右栏：预设 + 历史；收起时整块不渲染
+        // 右栏：预设 + 历史；收起时整块不渲染（收起动画期间继续按动画宽度渲染）
         .child(gutter(
             "gutter-right",
             ResizeKind::Right,
             !state.right_collapsed,
             resizing == Some(ResizeKind::Right),
-            if state.right_collapsed { px(0.) } else { gap },
+            px(state.pane_gap.max(0.0) * right_ratio),
             colors,
             on_right,
         ))
-        .when(!state.right_collapsed, |this| {
+        .when(state.right_visible(), |this| {
             this.child(
                 div()
                     .id("pane-right")
@@ -476,7 +547,13 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
                     .flex_basis(right_w)
                     .flex_grow_0()
                     .flex_shrink_1()
-                    .min_w(px(pane::RIGHT_MIN))
+                    .min_w(if state.right_visual.is_some() {
+                        px(0.)
+                    } else {
+                        px(pane::RIGHT_MIN)
+                    })
+                    // 与 Tauri2 的 `opacity 0.18s` 相同：收起 / 展开时整块淡出淡入
+                    .opacity(right_ratio)
                     .min_h_0()
                     .overflow_hidden()
                     .child(
@@ -544,7 +621,7 @@ fn gutter<F>(
     size: Pixels,
     colors: GutterColors,
     on_down: F,
-) -> impl IntoElement
+) -> AnyElement
 where
     F: Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 {
@@ -575,4 +652,64 @@ where
                 .on_mouse_down(MouseButton::Left, on_down)
                 .child(handle)
         })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gutter_double_click_resets, LayoutState, ResizeDrag, ResizeKind};
+    use gpui_kit::{point, px};
+    use serialtools_core::types::{pane, Settings};
+
+    #[test]
+    fn splitter_double_click_restores_reference_defaults() {
+        let mut layout = LayoutState::from_settings(&Settings::default());
+        layout.send_height = 321.0;
+        layout.preset_ratio = 0.8;
+        layout.reset_send_height();
+        layout.reset_preset_ratio();
+        assert_eq!(layout.send_height, 170.0);
+        assert_eq!(layout.preset_ratio, 0.55);
+        assert!(layout.send_height >= pane::SEND_MIN_H);
+        assert!(layout.preset_ratio > 0.0 && layout.preset_ratio < 1.0);
+    }
+
+    #[test]
+    fn only_vertical_splitters_reset_on_double_click() {
+        assert!(!gutter_double_click_resets(ResizeKind::Send, 1));
+        assert!(gutter_double_click_resets(ResizeKind::Send, 2));
+        assert!(gutter_double_click_resets(ResizeKind::Preset, 3));
+        assert!(!gutter_double_click_resets(ResizeKind::Side, 2));
+        assert!(!gutter_double_click_resets(ResizeKind::Left, 2));
+        assert!(!gutter_double_click_resets(ResizeKind::Right, 2));
+    }
+
+    #[test]
+    fn small_pointer_jitter_stays_a_click_and_large_move_starts_resize() {
+        let state = LayoutState::from_settings(&Settings::default());
+        let origin = point(px(300.0), px(400.0));
+        let drag = ResizeDrag::new(ResizeKind::Send, origin, &state, 1000.0, 700.0);
+
+        assert!(!drag.exceeds_threshold(point(px(302.0), px(401.0))));
+        assert!(drag.exceeds_threshold(point(px(304.0), px(400.0))));
+        assert!(drag.exceeds_threshold(point(px(300.0), px(404.0))));
+    }
+
+    #[test]
+    fn visual_width_overrides_config_while_animating() {
+        let mut layout = LayoutState::from_settings(&Settings::default());
+        layout.side_collapsed = true;
+        assert_eq!(layout.side_width(), pane::SIDE_COLLAPSED);
+        // 动画中的宽度优先于折叠后的固定窄条
+        layout.side_visual = Some(120.0);
+        assert_eq!(layout.side_width(), 120.0);
+
+        layout.right_collapsed = true;
+        assert_eq!(layout.right_width(), pane::RIGHT_COLLAPSED);
+        assert!(!layout.right_visible(), "收起完成后右栏不再渲染");
+        // 收起动画期间继续渲染，避免硬切
+        layout.right_visual = Some(80.0);
+        assert_eq!(layout.right_width(), 80.0);
+        assert!(layout.right_visible());
+    }
 }

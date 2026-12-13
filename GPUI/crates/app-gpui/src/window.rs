@@ -7,6 +7,7 @@
 //! - 关闭前先把各会话的最新状态落盘。
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::searchable_list::SearchableVec;
@@ -179,12 +180,55 @@ struct FieldSnapshot {
     ports: Vec<serialtools_core::PortItem>,
 }
 
+/// 侧栏 / 右栏收起展开动画时长（与 Tauri2 的 CSS `0.22s ease` 一致）。
+const PANE_ANIM_DURATION: Duration = Duration::from_millis(220);
+
+/// 一次宽度过渡：只影响渲染，不写回配置。
+#[derive(Clone, Copy)]
+struct PaneAnim {
+    started: Instant,
+    from: f32,
+    to: f32,
+}
+
+impl PaneAnim {
+    fn new(from: f32, to: f32) -> Self {
+        Self {
+            started: Instant::now(),
+            from,
+            to,
+        }
+    }
+
+    /// 当前帧的宽度；动画结束后返回 `None`。
+    fn value(&self, now: Instant) -> Option<f32> {
+        let total = PANE_ANIM_DURATION.as_secs_f32();
+        let t = ((now - self.started).as_secs_f32() / total).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return None;
+        }
+        Some(self.from + (self.to - self.from) * ease_in_out(t))
+    }
+}
+
+/// 与 CSS `ease` 近似的三次缓入缓出。
+fn ease_in_out(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
 /// 应用外壳。
 pub struct AppShell {
     model: Entity<AppModel>,
     inputs: Rc<Inputs>,
     layout: LayoutState,
     drag: Option<ResizeDrag>,
+    /// 侧栏 / 右栏收起展开动画
+    side_anim: Option<PaneAnim>,
+    right_anim: Option<PaneAnim>,
     close_guard_installed: bool,
     subscriptions_installed: bool,
     /// 上一次把模型值写回控件时的状态签名
@@ -210,6 +254,8 @@ impl AppShell {
             inputs,
             layout,
             drag: None,
+            side_anim: None,
+            right_anim: None,
             close_guard_installed: false,
             subscriptions_installed: false,
             sync_key: None,
@@ -264,6 +310,39 @@ impl AppShell {
         self.controls.sync(&settings, window, cx);
     }
 
+    /// 推进侧栏 / 右栏的收起展开动画，并在动画结束前请求下一帧。
+    fn step_pane_anims(&mut self, window: &mut Window) {
+        let now = Instant::now();
+        let mut ticking = false;
+        if let Some(anim) = self.side_anim {
+            match anim.value(now) {
+                Some(width) => {
+                    self.layout.side_visual = Some(width);
+                    ticking = true;
+                }
+                None => {
+                    self.layout.side_visual = None;
+                    self.side_anim = None;
+                }
+            }
+        }
+        if let Some(anim) = self.right_anim {
+            match anim.value(now) {
+                Some(width) => {
+                    self.layout.right_visual = Some(width);
+                    ticking = true;
+                }
+                None => {
+                    self.layout.right_visual = None;
+                    self.right_anim = None;
+                }
+            }
+        }
+        if ticking {
+            window.request_animation_frame();
+        }
+    }
+
     fn commit_layout(&mut self, cx: &mut Context<Self>) {
         let layout = self.layout.clone();
         self.model.update(cx, |m, cx| {
@@ -305,6 +384,88 @@ impl AppShell {
                 cx.quit();
             },
         );
+    }
+
+    fn ctrl_scroll_canvas(&self) -> AnyElement {
+        // Window 鼠标监听只能在 paint 阶段注册；视图 render 处于 prepaint，
+        // 因此借不可见 canvas 的 paint 回调安装，且每一帧重新注册。
+        let model = self.model.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !event.modifiers.control {
+                        return;
+                    }
+                    let panel = {
+                        let app = model.read(cx);
+                        if app.page() != Page::Session {
+                            return;
+                        }
+                        let id = app.active_id();
+                        let Some(panel) = app.panel_entities().get(id).cloned() else {
+                            return;
+                        };
+                        panel
+                    };
+                    panel.update(cx, |panel, cx| {
+                        panel.handle_ctrl_scroll(event, window, cx);
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
+    /// 分隔条拖动使用窗口级事件：指针离开窄分隔条或遮罩后仍能收到移动 / 松手。
+    /// 监听随每一帧重建，因此只在存在待判定或生效中的拖动时注册。
+    fn resize_events_canvas(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.drag.is_none() {
+            return None;
+        }
+        let this = cx.entity();
+        let move_entity = this.clone();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _cx| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            // 丢失 mouse-up 时，下一次无按键移动也能结束拖动。
+                            move_entity.update(cx, |this, cx| this.end_resize(window, cx));
+                            return;
+                        }
+                        let active = move_entity.update(cx, |this, cx| {
+                            this.update_resize(event.position, window, cx)
+                        });
+                        if active {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                            return;
+                        }
+                        let was_active =
+                            this.read(cx).drag.as_ref().is_some_and(|drag| drag.active);
+                        this.update(cx, |this, cx| this.end_resize(window, cx));
+                        if was_active {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
     }
 
     fn ensure_subscriptions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -419,6 +580,27 @@ impl AppShell {
                 }
             }
         })
+        .detach();
+
+        // 新增预设：内容框 Enter 与「添加」按钮走同一提交逻辑。
+        let preset_text = self.inputs.preset_text.clone();
+        cx.subscribe_in(
+            &preset_text,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && this.model.read(cx).preset_form.open
+                {
+                    right_panel::submit_preset_form(
+                        &this.model,
+                        &this.inputs.preset_name,
+                        state,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
         .detach();
 
         let delim_start = self.inputs.delim_start.clone();
@@ -699,6 +881,13 @@ impl AppShell {
     }
 
     fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).renaming.is_some() && ev.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            self.model.update(cx, |m, cx| m.cancel_renaming(cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.shortcuts_open && ev.keystroke.key.eq_ignore_ascii_case("escape") {
             self.shortcuts_open = false;
             cx.notify();
@@ -726,7 +915,20 @@ impl AppShell {
         use serialtools_core::types::ShortcutId as K;
 
         if hit(K::Send) {
+            let draft_focused = window
+                .focused(cx)
+                .is_some_and(|focused| focused == self.inputs.draft.read(cx).focus_handle(cx));
+            if !draft_focused {
+                return;
+            }
             self.model.update(cx, |m, cx| m.send_draft(cx));
+        } else if hit(K::FocusSearch) {
+            if self.page != Page::Session {
+                return;
+            }
+            let id = self.model.read(cx).active_id().to_string();
+            let panel = self.model.update(cx, |m, cx| m.panel_for(&id, cx));
+            panel.update(cx, |panel, cx| panel.focus_search(window, cx));
         } else if hit(K::NewSession) {
             self.model.update(cx, |m, cx| m.add_session(cx));
         } else if hit(K::TogglePause) {
@@ -742,7 +944,18 @@ impl AppShell {
         } else if hit(K::ToggleRight) {
             self.layout.toggle_right();
             self.commit_layout(cx);
-        } else if hit(K::StopLoops) && !self.any_input_focused(window, cx) {
+        } else if hit(K::StopLoops) {
+            let search_focused = {
+                let app = self.model.read(cx);
+                let id = app.active_id();
+                app.panel_entities()
+                    .get(id)
+                    .is_some_and(|panel| panel.read(cx).search_has_focus(window, cx))
+            };
+            if search_focused || self.any_input_focused(window, cx) {
+                // 输入框内的 Esc 必须继续交给重命名取消、失焦等控件行为。
+                return;
+            }
             self.model.update(cx, |m, cx| m.stop_loops(cx));
         } else {
             return;
@@ -847,7 +1060,10 @@ impl LayoutHost for AppShell {
     }
 
     fn resizing_kind(&self) -> Option<ResizeKind> {
-        self.drag.as_ref().map(|drag| drag.kind)
+        self.drag
+            .as_ref()
+            .filter(|drag| drag.active)
+            .map(|drag| drag.kind)
     }
 
     fn content_page(&self) -> Option<ContentPage> {
@@ -870,6 +1086,12 @@ impl LayoutHost for AppShell {
         let avail_width = f32::from(viewport.width) - gap * 5.0;
         let avail_height = f32::from(viewport.height) - f32::from(TITLE_BAR_HEIGHT) - gap * 3.0;
 
+        // 拖动优先于收起动画：立即停掉动画，从当前可见宽度开始拖。
+        self.side_anim = None;
+        self.right_anim = None;
+        self.layout.side_visual = None;
+        self.layout.right_visual = None;
+
         self.drag = Some(ResizeDrag::new(
             kind,
             origin,
@@ -885,27 +1107,73 @@ impl LayoutHost for AppShell {
         position: Point<Pixels>,
         _window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(drag) = self.drag.as_ref() {
-            self.layout = drag.apply(position);
-            cx.notify();
+    ) -> bool {
+        let Some(drag) = self.drag.as_mut() else {
+            return false;
+        };
+        if !drag.active {
+            if !drag.exceeds_threshold(position) {
+                return false;
+            }
+            drag.active = true;
         }
+        self.layout = drag.apply(position);
+        cx.notify();
+        true
     }
 
     fn end_resize(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        // 阈值内的松开只是点击（包括第二次按下后的复位流程），不制造一次无意义的配置写入。
+        if drag.active {
             self.commit_layout(cx);
         }
+        cx.notify();
+    }
+
+    fn reset_resize(&mut self, kind: ResizeKind, cx: &mut Context<Self>) {
+        match kind {
+            ResizeKind::Send => self.layout.reset_send_height(),
+            ResizeKind::Preset => self.layout.reset_preset_ratio(),
+            _ => return,
+        }
+        self.drag = None;
+        self.commit_layout(cx);
+        cx.notify();
     }
 
     fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        let animate = !cx.reduce_motion();
+        let from = self.layout.side_width();
+        self.layout.side_visual = None;
         self.layout.toggle_side();
+        let to = self.layout.side_width();
+        if !animate || (to - from).abs() < 0.5 {
+            self.side_anim = None;
+        } else {
+            self.layout.side_visual = Some(from);
+            self.side_anim = Some(PaneAnim::new(from, to));
+        }
         self.commit_layout(cx);
+        cx.notify();
     }
 
     fn toggle_right(&mut self, cx: &mut Context<Self>) {
+        let animate = !cx.reduce_motion();
+        let from = self.layout.right_width();
+        self.layout.right_visual = None;
         self.layout.toggle_right();
+        let to = self.layout.right_width();
+        if !animate || (to - from).abs() < 0.5 {
+            self.right_anim = None;
+        } else {
+            self.layout.right_visual = Some(from);
+            self.right_anim = Some(PaneAnim::new(from, to));
+        }
         self.commit_layout(cx);
+        cx.notify();
     }
 
     fn sidebar_slot(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1002,6 +1270,7 @@ impl TitleBarHost for AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.step_pane_anims(window);
         self.refresh_cache(cx);
         self.ensure_close_guard(window, cx);
         self.ensure_subscriptions(window, cx);
@@ -1010,16 +1279,6 @@ impl Render for AppShell {
 
         let resizing = self.resizing_kind();
         let cursor = resizing.map(ResizeKind::cursor).unwrap_or_default();
-        let on_move = cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-            if ev.pressed_button == Some(MouseButton::Left) {
-                this.update_resize(ev.position, window, cx);
-            } else {
-                this.end_resize(window, cx);
-            }
-        });
-        let on_up = cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_resize(window, cx));
-        let on_up_out =
-            cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_resize(window, cx));
         let on_key =
             cx.listener(|this, ev: &KeyDownEvent, window, cx| this.handle_key(ev, window, cx));
 
@@ -1034,6 +1293,8 @@ impl Render for AppShell {
         let shortcuts = self
             .shortcuts_open
             .then(|| settings_page::shortcut_rows(self.model.read(cx).settings()));
+        let ctrl_scroll = self.ctrl_scroll_canvas();
+        let resize_events = self.resize_events_canvas(cx);
         let close_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.shortcuts_open = false;
             cx.notify();
@@ -1049,16 +1310,15 @@ impl Render for AppShell {
             .capture_key_down(on_key)
             .child(render_title_bar(self, window, cx))
             .child(render_layout(self, cx))
+            .child(ctrl_scroll)
+            .children(resize_events)
             .when(resizing.is_some(), |this| {
                 this.child(
                     div()
                         .id("resize-overlay")
                         .absolute()
                         .inset_0()
-                        .cursor(cursor)
-                        .on_mouse_move(on_move)
-                        .on_mouse_up(MouseButton::Left, on_up)
-                        .on_mouse_up_out(MouseButton::Left, on_up_out),
+                        .cursor(cursor),
                 )
             })
             .when_some(confirm_el, |this, el| this.child(el))
@@ -1104,4 +1364,40 @@ fn set_select(state: &Entity<StSelectState>, value: &str, window: &mut Window, c
     state.update(cx, |state, cx| {
         state.set_selected_value(&value, window, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ease_in_out, PaneAnim, PANE_ANIM_DURATION};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pane_anim_runs_from_start_width_to_end_width() {
+        let started = Instant::now();
+        let anim = PaneAnim {
+            started,
+            from: 60.0,
+            to: 196.0,
+        };
+        assert!((anim.value(started).unwrap() - 60.0).abs() < 0.01);
+        let mid = anim
+            .value(started + PANE_ANIM_DURATION / 2)
+            .expect("动画中点仍有宽度");
+        assert!(mid > 60.0 && mid < 196.0);
+        // 到点即结束，调用方据此去掉 `*_visual` 并停止请求下一帧
+        assert!(anim.value(started + PANE_ANIM_DURATION).is_none());
+        assert!(anim.value(started + Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn ease_in_out_is_clamped_between_endpoints() {
+        assert!((ease_in_out(0.0) - 0.0).abs() < 1e-6);
+        assert!((ease_in_out(1.0) - 1.0).abs() < 1e-6);
+        let mut previous = 0.0;
+        for step in 1..=20 {
+            let value = ease_in_out(step as f32 / 20.0);
+            assert!(value >= previous, "缓动必须单调递增");
+            previous = value;
+        }
+    }
 }

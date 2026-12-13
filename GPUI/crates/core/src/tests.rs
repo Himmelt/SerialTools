@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -64,10 +64,30 @@ fn recv_event(rx: &mpsc::Receiver<CoreEvent>, what: &str) -> CoreEvent {
         .unwrap_or_else(|e| panic!("等待 {what} 超时: {e}"))
 }
 
-fn expect_rx(rx: &mpsc::Receiver<CoreEvent>, what: &str) -> RxBatch {
+/// 等待后台读线程完成状态更新；最多 3 秒，避免测试依赖固定长 sleep。
+fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "等待状态条件超时");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn expect_empty_rx(rx: &mpsc::Receiver<CoreEvent>, what: &str) -> RxBatch {
     match recv_event(rx, what) {
         CoreEvent::Rx(b) => b,
         other => panic!("期望 Rx（{what}），实际 {other:?}"),
+    }
+}
+
+fn expect_rx(rx: &mpsc::Receiver<CoreEvent>, what: &str) -> RxBatch {
+    // 默认间隔断帧会先发“只有字节计数、尚未成帧”的批次；测试等待真正有行的事件。
+    loop {
+        match recv_event(rx, what) {
+            CoreEvent::Rx(b) if b.lines.is_empty() => continue,
+            CoreEvent::Rx(b) => return b,
+            other => panic!("期望 Rx（{what}），实际 {other:?}"),
+        }
     }
 }
 
@@ -78,6 +98,22 @@ fn rx_text(rx: &mpsc::Receiver<CoreEvent>, what: &str) -> String {
         .last()
         .map(|l| l.text.clone())
         .unwrap_or_else(|| panic!("{what}：批次里没有日志行"))
+}
+
+fn no_rules() -> RecvOptions {
+    RecvOptions {
+        frame_rules: FrameConfig {
+            gap: GapFrameRule {
+                enabled: false,
+                ..GapFrameRule::default()
+            },
+            delimiter: DelimiterFrameRule {
+                enabled: false,
+                ..DelimiterFrameRule::default()
+            },
+        },
+        ..RecvOptions::default()
+    }
 }
 
 fn gap_only(gap_ms: u32) -> FrameConfig {
@@ -313,7 +349,7 @@ fn pipeline_emits_decoded_text_and_hex_in_one_pass() {
 fn pipeline_without_rules_continues_the_same_line() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
-    let opts = RecvOptions::default(); // 两条规则都关闭
+    let opts = no_rules();
     p.feed(b"ab", 1000, &opts, &mut out);
     p.feed(b"cd", 1010, &opts, &mut out);
     assert_eq!(out.len(), 2);
@@ -341,17 +377,238 @@ fn pipeline_gap_timer_flushes_residue() {
 }
 
 #[test]
-fn paused_pipeline_drops_lines_and_counts_pending() {
+fn paused_pipeline_stages_lines_and_resume_returns_them() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
     let mut opts = recv_with(delim_only("AA 55", "0D 0A", FrameInclude::None));
     opts.paused = true;
     let n = p.feed(&[0xAA, 0x55, 0x01, 0x0D, 0x0A], 1000, &opts, &mut out);
     assert_eq!(n, 5, "原始字节数照常回报");
-    assert!(out.is_empty(), "暂停期间不生成日志行");
+    assert!(out.is_empty(), "暂停期间不立即投递日志行");
     assert_eq!(p.pending(), 1);
+
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].hex_text, "01");
+    assert_eq!(p.pending(), 0);
+}
+
+#[test]
+fn paused_gap_timer_flush_is_staged_not_dropped() {
+    let mut p = RxPipeline::default();
+    let mut out = Vec::new();
+    let mut opts = recv_with(gap_only(30));
+    opts.paused = true;
+    p.feed(b"abc", 1000, &opts, &mut out);
+    assert!(out.is_empty());
+    p.tick(1040, &opts, &mut out);
+    assert!(out.is_empty(), "定时收尾在暂停时也不应直接显示");
+    assert_eq!(p.pending(), 1);
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].text, "abc");
+}
+
+#[test]
+fn paused_pipeline_clear_discards_staged_lines() {
+    let mut p = RxPipeline::default();
+    let mut out = Vec::new();
+    let mut opts = no_rules();
+    opts.paused = true;
+    p.feed(b"before clear", 1000, &opts, &mut out);
+    assert_eq!(p.pending(), 1);
+
     p.clear_pending();
     assert_eq!(p.pending(), 0);
+    assert!(p.take_pending(&opts).is_empty());
+
+    // 清屏后的下一批必须另起 id，不能把清空前的字节拼回同一行。
+    p.feed(b"new", 1020, &opts, &mut out);
+    assert!(out.is_empty());
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].text, "new");
+}
+
+#[test]
+fn resumed_rx_without_local_line_keeps_id_and_full_prefix() {
+    let mut p = RxPipeline::default();
+    let mut out = Vec::new();
+    let mut opts = no_rules();
+    p.feed(b"before", 1000, &opts, &mut out);
+    let before_id = out[0].id;
+
+    opts.paused = true;
+    p.feed(b" paused", 1010, &opts, &mut Vec::new());
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].id, before_id);
+    assert_eq!(resumed[0].text, "before paused");
+
+    opts.paused = false;
+    let mut after = Vec::new();
+    p.feed(b"!", 1020, &opts, &mut after);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, before_id);
+    assert_eq!(after[0].text, "before paused!");
+}
+
+#[test]
+fn local_line_between_paused_rx_replays_only_new_suffix_in_a_new_line() {
+    let mut p = RxPipeline::default();
+    let mut out = Vec::new();
+    let mut opts = no_rules();
+    p.feed(b"rx-before", 1000, &opts, &mut out);
+    let old_id = out[0].id;
+
+    opts.paused = true;
+    p.feed(b"+paused", 1010, &opts, &mut Vec::new());
+    p.note_local_line(true);
+    let local_id = crate::next_line_id();
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_ne!(resumed[0].id, old_id);
+    assert!(resumed[0].id > local_id);
+    assert_eq!(resumed[0].text, "+paused");
+
+    opts.paused = false;
+    let mut after_resume = Vec::new();
+    p.feed(b"!", 1030, &opts, &mut after_resume);
+    assert_eq!(after_resume[0].id, resumed[0].id);
+    assert_eq!(after_resume[0].text, "+paused!");
+}
+
+#[test]
+fn local_line_without_pending_rx_starts_a_new_line_for_next_bytes() {
+    let mut p = RxPipeline::default();
+    let mut opts = no_rules();
+    let mut out = Vec::new();
+    p.feed(b"rx-before", 1000, &opts, &mut out);
+    let old_id = out[0].id;
+
+    p.note_local_line(false);
+    let mut after_tx = Vec::new();
+    p.feed(b"rx-after-tx", 1010, &opts, &mut after_tx);
+    assert_eq!(after_tx.len(), 1);
+    assert_ne!(after_tx[0].id, old_id);
+    assert_eq!(after_tx[0].text, "rx-after-tx");
+
+    opts.paused = true;
+    p.note_local_line(true);
+    p.feed(b"+paused", 1020, &opts, &mut Vec::new());
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed[0].text, "+paused");
+    assert_ne!(resumed[0].id, after_tx[0].id);
+}
+
+#[test]
+fn local_line_before_any_pending_frame_still_breaks_paused_continuation() {
+    let mut p = RxPipeline::default();
+    let mut opts = no_rules();
+    let mut out = Vec::new();
+    p.feed(b"old", 1000, &opts, &mut out);
+    let old_id = out[0].id;
+
+    opts.paused = true;
+    p.note_local_line(true);
+    p.feed(b"new", 1010, &opts, &mut Vec::new());
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_ne!(resumed[0].id, old_id);
+    assert_eq!(resumed[0].text, "new");
+}
+
+#[test]
+fn reset_then_local_line_does_not_replay_already_shown_prefix() {
+    let mut p = RxPipeline::default();
+    let mut opts = no_rules();
+    let mut out = Vec::new();
+    p.feed(b"old", 1000, &opts, &mut out);
+    let old_id = out[0].id;
+
+    opts.paused = true;
+    p.feed(b"+paused", 1010, &opts, &mut Vec::new());
+    p.reset();
+    p.note_local_line(true);
+    let local_id = crate::next_line_id();
+    let resumed = p.take_pending(&opts);
+
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].text, "+paused");
+    assert_ne!(resumed[0].id, old_id);
+    assert!(resumed[0].id > local_id);
+    opts.paused = false;
+    let mut new_connection = Vec::new();
+    p.feed(b"next", 1020, &opts, &mut new_connection);
+    assert_ne!(new_connection[0].id, resumed[0].id);
+    assert_eq!(new_connection[0].text, "next");
+}
+
+#[test]
+fn reset_renumbers_mixed_pending_queue_in_original_order() {
+    let mut p = RxPipeline::default();
+    let mut opts = no_rules();
+    let mut out = Vec::new();
+    p.feed(b"raw-old", 1000, &opts, &mut out);
+
+    opts.paused = true;
+    p.feed(b"+paused", 1010, &opts, &mut Vec::new());
+    // 规则切换先 flush 旧 raw，再产生一条带结束符的 framed 暂存行。
+    let mut framed = recv_with(delim_only("", "0D 0A", FrameInclude::None));
+    framed.paused = true;
+    p.apply_options(&framed, &mut Vec::new());
+    p.feed(b"frame\r\n", 1020, &framed, &mut Vec::new());
+    p.reset();
+    let resumed = p.take_pending(&framed);
+
+    assert!(resumed.len() >= 2);
+    assert!(
+        resumed.windows(2).all(|w| w[0].id < w[1].id),
+        "reset 后混合队列 id 必须严格递增：{:?}",
+        resumed.iter().map(|l| l.id).collect::<Vec<_>>()
+    );
+    assert_eq!(resumed[0].text, "+paused");
+    assert!(resumed.iter().any(|l| l.text == "frame"));
+}
+
+#[test]
+fn multiple_paused_batches_after_local_line_do_not_repeat_prefix() {
+    let mut p = RxPipeline::default();
+    let mut opts = no_rules();
+    let mut out = Vec::new();
+    p.feed(b"prefix", 1000, &opts, &mut out);
+
+    opts.paused = true;
+    p.feed(b" a", 1010, &opts, &mut Vec::new());
+    p.feed(b" b", 1020, &opts, &mut Vec::new());
+    p.note_local_line(true);
+    p.feed(b" c", 1030, &opts, &mut Vec::new());
+    let resumed = p.take_pending(&opts);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].text, " a b c");
+
+    opts.paused = false;
+    let mut more = Vec::new();
+    p.feed(b"!", 1040, &opts, &mut more);
+    assert_eq!(more[0].id, resumed[0].id);
+    assert_eq!(more[0].text, " a b c!");
+}
+
+#[test]
+fn paused_unframed_continuation_keeps_only_latest_version() {
+    let mut p = RxPipeline::default();
+    let mut out = Vec::new();
+    let mut opts = no_rules();
+    opts.paused = true;
+    p.feed(b"hello ", 1000, &opts, &mut out);
+    p.feed(b"world", 1010, &opts, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(p.pending(), 2, "待显示批次数与 Tauri2 一样累计");
+
+    let resumed = p.take_pending(&opts);
+    assert_eq!(p.pending(), 0);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].text, "hello world");
 }
 
 #[test]
@@ -746,7 +1003,7 @@ fn flush_failure_is_not_a_send_failure() {
 }
 
 #[test]
-fn paused_session_reports_bytes_but_no_lines() {
+fn paused_session_stages_bytes_and_resume_replays_lines_once() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
 
@@ -759,25 +1016,104 @@ fn paused_session_reports_bytes_but_no_lines() {
     )
     .unwrap();
     let (mut server_side, _) = listener.accept().unwrap();
+    reg.set_recv_options("s1", no_rules());
 
     reg.set_paused("s1", true);
     server_side.write_all(b"hello").unwrap();
-    let batch = expect_rx(&rx, "暂停期间的数据");
-    assert!(batch.lines.is_empty(), "暂停期间不应生成日志行");
+    let batch = expect_empty_rx(&rx, "暂停期间的数据");
+    assert!(batch.lines.is_empty(), "暂停期间不立即投递日志行");
     assert_eq!(batch.bytes, 5);
-    assert_eq!(reg.pending_count("s1"), 1);
+    wait_until(|| reg.pending_count("s1") == 1);
 
-    reg.clear_pending("s1");
+    reg.set_paused("s1", false);
+    let resumed = expect_rx(&rx, "恢复后补发的数据");
+    assert_eq!(resumed.bytes, 0, "原始字节已在接收批次计数，不重复累计");
+    assert_eq!(resumed.lines.len(), 1);
+    assert_eq!(resumed.lines[0].text, "hello");
     assert_eq!(reg.pending_count("s1"), 0);
 
-    // 恢复显示后重新成行
-    reg.set_paused("s1", false);
+    // 恢复后的新数据照常即时投递；无断帧时续写同一 id，整行覆盖为最新内容。
     server_side.write_all(b"world").unwrap();
     let batch = expect_rx(&rx, "恢复后的数据");
     assert_eq!(batch.bytes, 5);
     assert_eq!(batch.lines.len(), 1);
-    assert_eq!(batch.lines[0].text, "world");
+    assert_eq!(batch.lines[0].id, resumed.lines[0].id);
+    assert_eq!(batch.lines[0].text, "helloworld");
 
+    reg.close("s1");
+}
+
+#[test]
+fn clear_pending_discards_paused_network_lines() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reg = Registry::new();
+    let (notifier, rx) = test_notifier();
+    reg.open_net(
+        "s1",
+        &net_cfg(NetMode::TcpClient, "127.0.0.1", port),
+        notifier,
+    )
+    .unwrap();
+    let (mut server_side, _) = listener.accept().unwrap();
+
+    reg.set_paused("s1", true);
+    server_side.write_all(b"discard me").unwrap();
+    let _ = expect_empty_rx(&rx, "暂停期间的字节通知");
+    wait_until(|| reg.pending_count("s1") == 1);
+    reg.clear_pending("s1");
+    reg.set_paused("s1", false);
+    assert!(rx.try_recv().is_err(), "清空后恢复不应补发旧行");
+
+    reg.close("s1");
+}
+
+#[test]
+fn clear_pending_then_waits_for_in_flight_rx_delivery() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reg = Arc::new(Registry::new());
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let first_rx = AtomicBool::new(true);
+    let notifier: Notifier = Arc::new(move |ev| {
+        if matches!(ev, CoreEvent::Rx(_)) && first_rx.swap(false, Ordering::AcqRel) {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock_ok().recv();
+        }
+    });
+    reg.open_net(
+        "s1",
+        &net_cfg(NetMode::TcpClient, "127.0.0.1", port),
+        notifier,
+    )
+    .unwrap();
+    let (mut server_side, _) = listener.accept().unwrap();
+    reg.set_recv_options("s1", no_rules());
+    reg.set_paused("s1", true);
+
+    server_side.write_all(b"old batch").unwrap();
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("RX 投递应已进入 notifier");
+
+    let reg_clear = reg.clone();
+    let (started_tx, started_rx) = mpsc::channel();
+    let clear = std::thread::spawn(move || {
+        let mut ran = false;
+        let _ = started_tx.send(());
+        reg_clear.clear_pending_then("s1", || ran = true);
+        ran
+    });
+    started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !clear.is_finished(),
+        "notifier 仍在 RX 顺序锁内时，清屏不能提前执行"
+    );
+    release_tx.send(()).unwrap();
+    assert!(clear.join().unwrap(), "释放投递后清理应完成");
     reg.close("s1");
 }
 
@@ -872,6 +1208,39 @@ fn config_missing_fields_fall_back_to_defaults() {
     // 完全损坏的 JSON 也只是回退默认值，不能 panic
     let broken = crate::config::parse_config("{ not json");
     assert_eq!(broken.settings.log_max_lines, 3000);
+}
+
+#[test]
+fn config_migrates_partial_shortcuts_and_legacy_invis_colors() {
+    let cfg = crate::config::parse_config(
+        r##"{
+            "settings": {
+                "shortcuts": {"newSession": ""},
+                "invisTagFg": "#123456",
+                "invisTagBg": "#654321",
+                "lfFg": "#abcdef"
+            }
+        }"##,
+    );
+    assert_eq!(
+        cfg.settings
+            .shortcuts
+            .get(&crate::types::ShortcutId::NewSession)
+            .unwrap(),
+        "",
+        "显式清空的快捷键不能被默认值覆盖"
+    );
+    assert_eq!(
+        cfg.settings
+            .shortcuts
+            .get(&crate::types::ShortcutId::ClearLog)
+            .unwrap(),
+        "Ctrl+L"
+    );
+    assert_eq!(cfg.settings.lf_fg, "#abcdef", "显式 LF 前景保持不变");
+    assert_eq!(cfg.settings.cr_fg, "#123456");
+    assert_eq!(cfg.settings.lf_bg, "#654321");
+    assert_eq!(cfg.settings.cr_bg, "#654321");
 }
 
 #[test]

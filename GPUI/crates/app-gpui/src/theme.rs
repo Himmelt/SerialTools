@@ -486,7 +486,10 @@ fn install(cx: &mut App, theme: AppTheme) {
         kit.shadow = false;
         kit.font_size = px(font::SIZE);
         kit.mono_font_size = px(font::SIZE);
-        kit.focus_ring = true;
+        // 细框线焦点：框架默认在控件边框外再画 3px 焦点环，搜索框、卡片内输入框
+        // 会被工具栏 / 卡片的裁切边界切掉一段，看起来既粗又断。
+        // 关掉外环后，聚焦只保留 1px 强调色描边（`Input` 的 focused 边框仍在）。
+        kit.focus_ring = false;
     });
 }
 
@@ -513,7 +516,8 @@ fn component_colors(theme: &AppTheme) -> ThemeColor {
     colors.foreground = text;
     colors.border = c.hairline;
     colors.input = c.hairline;
-    colors.ring = theme.ring;
+    // 焦点环已关闭，`ring` 现在只用于聚焦时的 1px 描边，取实色强调色更清晰。
+    colors.ring = accent;
     colors.selection = accent.alpha(0.28);
     colors.caret = accent;
 

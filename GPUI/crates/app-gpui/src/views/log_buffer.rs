@@ -209,6 +209,21 @@ mod tests {
     }
 
     #[test]
+    fn replayed_rx_after_local_line_can_continue_with_new_id() {
+        let mut b = LogBuffer::new(100);
+        b.extend(vec![line(10, "old rx"), line(20, "tx while paused")]);
+        let resumed = b.extend(vec![line(30, "new rx suffix")]);
+        assert_eq!(resumed.appended, 1);
+        assert_eq!(resumed.stale, 0);
+
+        let continued = b.extend(vec![line(30, "new rx suffix!")]);
+        assert_eq!(continued.overwritten, 1);
+        assert_eq!(continued.stale, 0);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b.get(2).unwrap().text, "new rx suffix!");
+    }
+
+    #[test]
     fn continuation_of_an_evicted_line_is_dropped() {
         let mut b = LogBuffer::new(2);
         b.extend(vec![line(1, "a"), line(2, "b"), line(3, "c")]);

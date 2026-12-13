@@ -69,6 +69,13 @@ impl LogInbox {
         }
     }
 
+    /// 清空尚未渲染的行与字节计数（用户清空日志时使用）。
+    pub fn clear(&self) {
+        self.poked.store(false, Ordering::Release);
+        lock(&self.lines).clear();
+        self.bytes.store(0, Ordering::Release);
+    }
+
     /// 取走当前全部行与字节数。**只能在 UI 线程调用**。
     pub fn take(&self) -> (Vec<LogLine>, usize) {
         // 先清标志再取数据：此后到达的投递一定会重新 poke，不会丢唤醒
@@ -124,6 +131,16 @@ mod tests {
         let (lines, bytes) = inbox.take();
         assert!(lines.is_empty());
         assert_eq!(bytes, 64);
+    }
+
+    #[test]
+    fn clear_drops_lines_and_pending_bytes() {
+        let (inbox, _rx) = LogInbox::new();
+        inbox.push("s1", vec![line(1)], 64);
+        inbox.clear();
+        let (lines, bytes) = inbox.take();
+        assert!(lines.is_empty());
+        assert_eq!(bytes, 0);
     }
 
     #[test]

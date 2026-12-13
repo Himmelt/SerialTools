@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::components::{mono_textarea, StButton};
+use crate::components::{mono_textarea, HintExt, StButton};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -104,13 +104,18 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
                         .on_click(move |_, _, cx| {
                             m_pause.update(cx, |m, cx| m.toggle_pause(cx));
                         })
-                        .child(if paused { "继续" } else { "暂停" }),
+                        .child(if paused { "继续" } else { "暂停" })
+                        .hint("暂停 / 继续显示（数据仍会接收）"),
                 )
-                .child(StButton::new("send-go").primary().label("发送").on_click(
-                    move |_, _, cx| {
-                        m_send.update(cx, |m, cx| m.send_draft(cx));
-                    },
-                )),
+                .child(
+                    StButton::new("send-go")
+                        .primary()
+                        .label("发送")
+                        .hint("发送（Ctrl+Enter）")
+                        .on_click(move |_, _, cx| {
+                            m_send.update(cx, |m, cx| m.send_draft(cx));
+                        }),
+                ),
         )
         .into_any_element()
 }

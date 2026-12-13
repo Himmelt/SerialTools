@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::types::AppConfig;
+use crate::types::{default_shortcuts, AppConfig};
 
 const CONFIG_FILE: &str = "serialtools.json";
 #[cfg(windows)]
@@ -42,7 +42,37 @@ pub(crate) fn config_path() -> Result<PathBuf, String> {
 
 /// 解析配置文本；任何解析失败都回退默认值（与 Tauri2 的 `unwrap_or_default` 一致）。
 pub(crate) fn parse_config(text: &str) -> AppConfig {
-    serde_json::from_str::<AppConfig>(text).unwrap_or_default()
+    let Ok(mut cfg) = serde_json::from_str::<AppConfig>(text) else {
+        return AppConfig::default();
+    };
+
+    // 旧配置可能只保存部分快捷键：逐项补齐默认值，显式设为空串表示未设置。
+    let shortcuts = std::mem::take(&mut cfg.settings.shortcuts);
+    let mut merged = default_shortcuts();
+    merged.extend(shortcuts);
+    cfg.settings.shortcuts = merged;
+
+    // 旧配置只有一份 invisTag 颜色：首次升级时 LF / CR 分别继承。
+    // 必须依据原始 JSON 判断“字段缺失”，不能用默认值是否相等代替。
+    if let Ok(root) = serde_json::from_str::<serde_json::Value>(text) {
+        let settings = root.get("settings");
+        let has = |key: &str| settings.and_then(|s| s.get(key)).is_some();
+        let fg = cfg.settings.invis_tag_fg.clone();
+        let bg = cfg.settings.invis_tag_bg.clone();
+        if !has("lfFg") {
+            cfg.settings.lf_fg = fg.clone();
+        }
+        if !has("lfBg") {
+            cfg.settings.lf_bg = bg.clone();
+        }
+        if !has("crFg") {
+            cfg.settings.cr_fg = fg;
+        }
+        if !has("crBg") {
+            cfg.settings.cr_bg = bg;
+        }
+    }
+    cfg
 }
 
 /// 旧版本配置在 `%APPDATA%\com.serialtools.app`，首次启动时迁移一次。

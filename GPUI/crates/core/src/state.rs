@@ -51,6 +51,8 @@ pub(crate) struct SessionState {
     pub(crate) recv: RecvOptions,
     /// 断帧 + 解码 + 行组装流水线
     pub(crate) rx: RxPipeline,
+    /// 串行化 RX 批次的组装与投递，保证暂停恢复批次不会被新数据越过。
+    pub(crate) rx_order: Arc<Mutex<()>>,
 }
 
 pub(crate) fn now_ms() -> u64 {
