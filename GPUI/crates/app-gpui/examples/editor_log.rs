@@ -38,8 +38,10 @@ struct Proto {
     lps: usize,
     /// 保留行数（0 = 不裁剪）
     cap: usize,
-    /// 超出上限多少行才做一次整体重建（0 = 每批都重建）
+    /// 超出上限多少行才裁一次（0 = 每批都裁）
     trim_extra: usize,
+    /// 裁头用范围删除（true）还是 set_value 整体重建（false）
+    trim_delete: bool,
     /// 追加到该行数后停止
     max_lines: usize,
     /// 当前窗口里的行（cap > 0 时维护，用于 set_value 重建）
@@ -122,6 +124,7 @@ impl Proto {
             lps,
             cap,
             trim_extra: env_usize("PROTO_TRIM_EXTRA", 0),
+            trim_delete: env_usize("PROTO_TRIM_DELETE", 0) != 0,
             max_lines: env_usize("PROTO_MAX", 300_000),
             ring: VecDeque::new(),
             seq: 0,
@@ -258,14 +261,34 @@ impl Proto {
         }
         if self.cap > 0 && self.ring.len() > self.cap + self.trim_extra {
             let over = self.ring.len().saturating_sub(self.cap);
+            let mut dropped_bytes = 0usize;
             for _ in 0..over {
-                self.ring.pop_front();
+                if let Some(line) = self.ring.pop_front() {
+                    dropped_bytes += line.len();
+                }
             }
-            let text: String = self.ring.iter().map(|s| s.as_str()).collect();
             let trim_started = Instant::now();
-            self.editor.update(cx, |state, cx| {
-                state.set_value(text, window, cx);
-            });
+            if self.trim_delete {
+                // 用「选中头部 + replace("")」做范围删除，避免 set_value 整体重建。
+                self.editor.update(cx, |state, cx| {
+                    let (selection, reversed) =
+                        (state.selected_range(), state.is_selection_reversed());
+                    state.set_selected_range(0..dropped_bytes, cx);
+                    state.replace("", window, cx);
+                    // 选区整体左移；落在被删区域里的夹到 0
+                    let shift = |v: usize| v.saturating_sub(dropped_bytes);
+                    let start = shift(selection.start);
+                    let end = shift(selection.end);
+                    if !selection.is_empty() {
+                        state.set_selected_range_with_direction(start..end, reversed, cx);
+                    }
+                });
+            } else {
+                let text: String = self.ring.iter().map(|s| s.as_str()).collect();
+                self.editor.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                });
+            }
             if self.follow {
                 Proto::scroll_to_bottom(&self.editor, cx);
             }
