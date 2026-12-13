@@ -13,6 +13,7 @@
 //! $env:PROTO_CAP = 3000       # 保留行数上限（0 = 不裁剪）
 //! $env:PROTO_TRIM_DELETE = 1  # 裁头用范围删除（0 = set_value 整体重建）
 //! $env:PROTO_WRAP = 1         # 软换行
+//! $env:PROTO_TICK_MS = 16     # 追加定时器周期（1 = 模拟每 1ms 一帧）
 //! $env:PROTO_FOLLOW = 0       # 强制跟随底部
 //! cargo run -p serialtools-gpui --example editor_log
 //! ```
@@ -29,8 +30,6 @@ use gpui_kit::component::input::{
     InputHighlighterFactory, Rope, RopeExt,
 };
 use gpui_kit::*;
-
-const TICK: Duration = Duration::from_millis(16);
 
 fn env_usize(key: &str, default: usize) -> usize {
     std::env::var(key)
@@ -237,8 +236,10 @@ impl Proto {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
 
+        let tick_ms = env_usize("PROTO_TICK_MS", 16).max(1);
+        let tick = Duration::from_millis(tick_ms as u64);
         let ticker = cx.spawn_in(window, async move |this, cx| loop {
-            cx.background_executor().timer(TICK).await;
+            cx.background_executor().timer(tick).await;
             if this
                 .update_in(cx, |this, window, cx| this.tick(window, cx))
                 .is_err()
