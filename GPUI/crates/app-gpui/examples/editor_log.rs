@@ -18,7 +18,11 @@
 //! cargo run -p serialtools-gpui --example editor_log
 //! ```
 //!
-//! 快捷键：Space 暂停/继续，F 跟随到底，S 选区期间是否暂停追加。
+//! 快捷键：Space 暂停/继续，F 跟随到底，S 选区期间是否暂停追加，R 立即重建回收历史。
+//!
+//! 内存观测：
+//! - `PROTO_REBUILD_S`：每隔 N 秒用 `set_value` 整体重建一次（回收 undo 历史）；
+//! - `PROTO_STDOUT=1`：每秒把统计打到控制台（默认开，便于无界面采集）。
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -38,6 +42,58 @@ fn env_usize(key: &str, default: usize) -> usize {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.parse::<usize>().map(|n| n != 0).unwrap_or(default))
+        .unwrap_or(default)
+}
+
+// ── 内存观测 ────────────────────────────────────────────────────────────
+
+/// `PROCESS_MEMORY_COUNTERS_EX`：手写 FFI，避免为一次实验引新依赖。
+#[repr(C)]
+#[derive(Default)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn K32GetProcessMemoryInfo(
+        process: *mut std::ffi::c_void,
+        counters: *mut ProcessMemoryCounters,
+        cb: u32,
+    ) -> i32;
+}
+
+/// 返回（私有字节 MB，工作集 MB）。
+fn process_memory_mb() -> (f32, f32) {
+    let mut counters = ProcessMemoryCounters::default();
+    counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+    let cb = counters.cb;
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, cb) };
+    if ok == 0 {
+        return (0.0, 0.0);
+    }
+    const MB: f32 = 1024.0 * 1024.0;
+    (
+        counters.private_usage as f32 / MB,
+        counters.working_set_size as f32 / MB,
+    )
 }
 
 // ── 日志着色 ────────────────────────────────────────────────────────────
@@ -254,6 +310,24 @@ struct Proto {
     styles_max: usize,
     /// 上一次追加的时间，用于按真实经过时间补足行数
     last_tick: Instant,
+    /// 内存采样（私有字节 / 工作集，单位 MB）
+    mem_private: f32,
+    mem_working: f32,
+    mem_peak_private: f32,
+    mem_window: Instant,
+    /// 周期性整体重建（回收 undo 历史）：间隔 0 = 关闭
+    rebuild_every: Option<Duration>,
+    last_rebuild: Instant,
+    /// 最近一次重建的耗时与回收到的内存
+    rebuild_ms: f32,
+    rebuild_freed_mb: f32,
+    rebuild_count: u64,
+    /// 重建前内存（待 2 秒后回采，避免立刻读到分配器尚未归还的页）
+    pending_reclaim: Option<(f32, Instant)>,
+    /// 统计是否打到控制台
+    stdout: bool,
+    /// 进程启动时刻（输出里的 t=）
+    started_at: Instant,
 }
 
 impl Proto {
@@ -323,6 +397,21 @@ impl Proto {
             styles_bytes_s: 0.0,
             styles_max: 0,
             last_tick: Instant::now(),
+            mem_private: 0.0,
+            mem_working: 0.0,
+            mem_peak_private: 0.0,
+            mem_window: Instant::now(),
+            rebuild_every: match env_usize("PROTO_REBUILD_S", 0) {
+                0 => None,
+                secs => Some(Duration::from_secs(secs as u64)),
+            },
+            last_rebuild: Instant::now(),
+            rebuild_ms: 0.0,
+            rebuild_freed_mb: 0.0,
+            rebuild_count: 0,
+            pending_reclaim: None,
+            stdout: env_bool("PROTO_STDOUT", true),
+            started_at: Instant::now(),
         };
         if fill > 0 {
             let mut lines = Vec::new();
@@ -410,8 +499,39 @@ impl Proto {
         })
     }
 
+    /// 用 `set_value` 整体重建：唯一能清空 undo 历史（`UndoManager::clear`）的公开路径。
+    fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (before, _) = process_memory_mb();
+        let selection = self.editor.read(cx).selected_range();
+        let started = Instant::now();
+        let text = self.editor.read(cx).text().to_string();
+        self.editor.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+        });
+        if self.follow {
+            Proto::scroll_to_bottom(&self.editor, cx);
+        } else if !selection.is_empty() {
+            // 重建会重置选区，这里只是记录一下，不再恢复（实验里选区已失效）。
+            self.selection_len = 0;
+        }
+        self.rebuild_ms = started.elapsed().as_secs_f32() * 1000.0;
+        // 立刻读到的仍是分配器没归还的页，2 秒后再回采一次才算真正回收量。
+        self.pending_reclaim = Some((before, Instant::now()));
+        self.rebuild_count += 1;
+        self.last_rebuild = Instant::now();
+    }
+
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tick_stats();
+        if let Some(every) = self.rebuild_every {
+            if self.last_rebuild.elapsed() >= every {
+                self.rebuild(window, cx);
+            }
+        }
+        // 重建后 2 秒是内存回采窗口，期间暂停追加，避免新数据淹没回收量。
+        if self.pending_reclaim.is_some() {
+            return;
+        }
         if self.paused || self.lps == 0 || self.line_count >= self.max_lines {
             if self.line_count >= self.max_lines {
                 self.paused = true;
@@ -498,6 +618,19 @@ impl Proto {
     }
 
     fn tick_stats(&mut self) {
+        if self.mem_window.elapsed() >= Duration::from_millis(500) {
+            let (private, working) = process_memory_mb();
+            self.mem_private = private;
+            self.mem_working = working;
+            self.mem_peak_private = self.mem_peak_private.max(private);
+            self.mem_window = Instant::now();
+            if let Some((before, at)) = self.pending_reclaim {
+                if at.elapsed() >= Duration::from_secs(2) {
+                    self.rebuild_freed_mb = before - private;
+                    self.pending_reclaim = None;
+                }
+            }
+        }
         let elapsed = self.stat_window.elapsed();
         if elapsed >= Duration::from_secs(1) {
             self.lps_actual = self.stat_lines as f32 / elapsed.as_secs_f32();
@@ -518,6 +651,23 @@ impl Proto {
             self.fps = self.frames as f32 / fps_elapsed.as_secs_f32();
             self.frames = 0;
             self.fps_window = Instant::now();
+            if self.stdout {
+                // 每秒一行，便于把窗口进程的输出重定向到文件后离线分析内存曲线。
+                println!(
+                    "t={:>6.1}s lines={} lps={:.0} fps={:.1} priv={:.1}MB work={:.1}MB peak={:.1}MB styles={:.1}KB/s rebuilds={} last_rebuild={:.1}ms freed={:.1}MB",
+                    self.started_at.elapsed().as_secs_f32(),
+                    self.line_count,
+                    self.lps_actual,
+                    self.fps,
+                    self.mem_private,
+                    self.mem_working,
+                    self.mem_peak_private,
+                    self.styles_bytes_s / 1024.0,
+                    self.rebuild_count,
+                    self.rebuild_ms,
+                    self.rebuild_freed_mb
+                );
+            }
         }
     }
 }
@@ -544,9 +694,19 @@ impl Render for Proto {
             self.styles_bytes_s / 1024.0,
             self.styles_max
         );
+        let memory = format!(
+            "内存 私有 {:.1} MB（峰值 {:.1}）   工作集 {:.1} MB   整体重建 ×{}：最近 {:.1} ms / 回收 {:.1} MB   （PROTO_REBUILD_S={}）",
+            self.mem_private,
+            self.mem_peak_private,
+            self.mem_working,
+            self.rebuild_count,
+            self.rebuild_ms,
+            self.rebuild_freed_mb,
+            self.rebuild_every.map(|d| d.as_secs()).unwrap_or(0)
+        );
         let flags =
             format!(
-            "Space 暂停 {}   F 跟随 {}   S 选区暂停 {}   （只读 Editor，Ctrl+A 全选，Ctrl+C 复制）",
+            "Space 暂停 {}   F 跟随 {}   S 选区暂停 {}   R 立即重建   （只读 Editor，Ctrl+A 全选，Ctrl+C 复制）",
             if self.paused { "开" } else { "关" },
             if self.follow { "开" } else { "关" },
             if self.pause_on_selection { "开" } else { "关" }
@@ -558,7 +718,7 @@ impl Render for Proto {
             .flex_col()
             .bg(rgb(0xffffff))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
                     "space" => {
                         this.paused = !this.paused;
@@ -570,6 +730,10 @@ impl Render for Proto {
                     }
                     "s" => {
                         this.pause_on_selection = !this.pause_on_selection;
+                        cx.notify();
+                    }
+                    "r" => {
+                        this.rebuild(window, cx);
                         cx.notify();
                     }
                     _ => {}
@@ -585,6 +749,15 @@ impl Render for Proto {
                     .text_size(px(12.))
                     .text_color(rgb(0x333333))
                     .child(status),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(2.))
+                    .text_size(px(11.5))
+                    .text_color(rgb(0x553300))
+                    .child(memory),
             )
             .child(
                 div()
