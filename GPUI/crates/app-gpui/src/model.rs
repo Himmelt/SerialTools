@@ -25,6 +25,7 @@ use serialtools_core::types::{
 };
 use serialtools_core::{next_line_id, HistoryFile, PortItem, Registry};
 
+use crate::dlog;
 use crate::theme;
 use crate::views::log_panel::fmt_ts;
 use crate::views::util;
@@ -760,6 +761,11 @@ impl AppModel {
         if self.session(id).is_none() {
             return;
         }
+        dlog!(
+            "切换会话 -> {id}（面板已存在={}，原会话={}）",
+            self.panels.contains_key(id),
+            self.active_id
+        );
         self.active_id = id.to_string();
         self.page = Page::Session;
         self.capturing = None;
@@ -1113,6 +1119,7 @@ impl AppModel {
             panel.attach(model_entity, cx);
             panel
         });
+        dlog!("创建日志面板 {id}");
         panel.update(cx, |panel, _| panel.set_session(Some(id.to_string())));
         if let Some(recv) = self.session(id).map(|s| s.recv.clone()) {
             panel.update(cx, |panel, cx| panel.set_recv_options(&recv, cx));

@@ -20,8 +20,7 @@ use std::time::Duration;
 
 use gpui_kit::base::async_util::Receiver;
 use gpui_kit::base::{
-    v_virtual_list, ScrollableMask, Scrollbar, ScrollbarMode, SelectableText, TextSelection,
-    TextSelectionHandle, VirtualListScrollHandle,
+    v_virtual_list, ScrollableMask, Scrollbar, ScrollbarMode, VirtualListScrollHandle,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -40,6 +39,7 @@ use crate::theme::{mono_family, DesignTheme as _};
 use super::filter_index::FilterIndex;
 use super::log_buffer::{AppendOutcome, LogBuffer};
 use super::log_inbox::LogInbox;
+use super::log_selection::{LogSelection, Pos};
 
 /// 合并窗口：约 60 fps。窗口内到达的所有批次合成一次刷新。
 pub const FLUSH_WINDOW: Duration = Duration::from_millis(16);
@@ -55,6 +55,10 @@ const ROW_PAD_X: f32 = 8.0;
 const ROW_GAP: f32 = 8.0;
 /// 时间戳固定 12 个字符宽（`HH:MM:SS.mmm`）。
 const TS_CHARS: f32 = 12.0;
+/// 拖动选区时，指针进入视口上下这么多像素内就开始自动滚动。
+const EDGE_SCROLL_PX: f32 = 20.0;
+/// 自动滚动每个心跳移动的像素（16 ms 一跳，约 500 px/s）。
+const EDGE_SCROLL_STEP_PX: f32 = 8.0;
 
 // ── 调色板 ──────────────────────────────────────────────────────────────
 
@@ -134,6 +138,8 @@ struct RowStyle {
     invis_bg: Hsla,
     /// 搜索命中片段底色（主题强调色 28%，与 `--ring` 一致）
     hit: Hsla,
+    /// 选区底色（主题强调色 22%，比搜索命中淡一档）
+    sel: Hsla,
 }
 
 impl RowStyle {
@@ -191,6 +197,10 @@ impl RowStyle {
                 a: 0.28,
                 ..parse_color(&settings.accent, "#5b4be0")
             },
+            sel: Hsla {
+                a: 0.22,
+                ..parse_color(&settings.accent, "#5b4be0")
+            },
         }
     }
 
@@ -210,7 +220,7 @@ impl RowStyle {
 }
 
 /// 方向在配色数组里的下标。
-fn dir_ix(dir: LineDir) -> usize {
+pub(crate) fn dir_ix(dir: LineDir) -> usize {
     match dir {
         LineDir::Rx => 0,
         LineDir::Tx => 1,
@@ -218,7 +228,7 @@ fn dir_ix(dir: LineDir) -> usize {
     }
 }
 
-fn dir_label(dir: LineDir) -> &'static str {
+pub(crate) fn dir_label(dir: LineDir) -> &'static str {
     match dir {
         LineDir::Rx => "RX",
         LineDir::Tx => "TX",
@@ -232,7 +242,7 @@ fn dir_label(dir: LineDir) -> &'static str {
 ///
 /// 独立成函数（而不是方法）是为了在维护过滤表时只借用 `buffer` / `search`，
 /// 与 `&mut FilterIndex` 的借用互不冲突。
-fn body_of(line: &LogLine, hex: bool) -> &str {
+pub(crate) fn body_of(line: &LogLine, hex: bool) -> &str {
     match line.dir {
         LineDir::Sys => &line.text,
         _ if hex => &line.hex_text,
@@ -243,7 +253,7 @@ fn body_of(line: &LogLine, hex: bool) -> &str {
 /// 把不可见字符换成可读标签：CR / LF / TAB / NUL / ESC / BEL / `0xHH`。
 ///
 /// 与 `LogPanel.tsx` 的 `invisParts` 逐条对齐。
-fn invis_parts(text: &str) -> Vec<(bool, String)> {
+pub(crate) fn invis_parts(text: &str) -> Vec<(bool, String)> {
     let mut out = Vec::new();
     let mut buf = String::new();
     for ch in text.chars() {
@@ -346,6 +356,167 @@ struct BodyRender {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
 }
 
+/// 按 `\n` 拆硬换行段，返回（段起始字节, 段文本）。行尾的 `\n` 不产生空段，
+/// 与 [`hard_line_metrics`] 的取舍保持一致。
+fn hard_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for (ix, ch) in text.char_indices() {
+        if ch == '\n' {
+            out.push((start, &text[start..ix]));
+            start = ix + 1;
+        }
+    }
+    if start < text.len() {
+        out.push((start, &text[start..]));
+    }
+    out
+}
+
+/// 段内命中：`x` 是相对**该视觉行起点**的像素偏移，返回段内字节偏移。
+///
+/// `skip` 是这条视觉行在段内的起始字符下标（换行折行时不为 0），`limit` 是
+/// 这条视觉行最多容纳到第几个字符。命中点取「离字符中心最近」的边界。
+fn col_in_line(seg: &str, x: f32, skip: usize, limit: usize, font_size: f32) -> usize {
+    let mut acc = 0.0f32;
+    let mut bytes = 0usize;
+    for (ix, ch) in seg.chars().enumerate() {
+        if ix >= limit {
+            break;
+        }
+        let w = char_em(ch) * font_size;
+        if ix >= skip {
+            if x < acc + w * 0.5 {
+                return bytes;
+            }
+            acc += w;
+        }
+        bytes += ch.len_utf8();
+    }
+    bytes
+}
+
+/// 内容坐标 y → （显示行号, 该行顶端的内容 y）。
+///
+/// 行高逐行不等，只能累加；越界时向首 / 末行吸附（拖到视口外选区仍继续延伸）。
+fn row_at_content_y(sizes: &[Size<Pixels>], content_y: f32) -> Option<(usize, f32)> {
+    if sizes.is_empty() {
+        return None;
+    }
+    let mut top = 0.0f32;
+    for (ix, size) in sizes.iter().enumerate() {
+        if content_y < top + size.height.as_f32() {
+            return Some((ix, top));
+        }
+        top += size.height.as_f32();
+    }
+    let last = sizes.len() - 1;
+    Some((last, top - sizes[last].height.as_f32()))
+}
+
+/// 行内命中：显示文本 + 行内相对 y（正文顶端为 0）+ 相对正文起点的 x → 字节列。
+///
+/// 关闭自动换行时一条记录里的硬换行各占一条视觉行；打开换行时每段还会再按
+/// `per_line` 折成多条，`line_y` 先定位到视觉行、再换算成段内字符下标。
+fn pos_in_text(
+    text: &str,
+    line_y: f32,
+    x: f32,
+    line_h: f32,
+    per_line: f32,
+    wrap: bool,
+    font_size: f32,
+) -> usize {
+    let line_h = line_h.max(1.0);
+    let visual = if line_y <= 0.0 {
+        0
+    } else {
+        (line_y / line_h) as usize
+    };
+    let mut remaining = visual;
+    for (start, seg) in hard_lines(text) {
+        let chars = seg.chars().count();
+        let rows = if wrap {
+            (chars as f32 / per_line).ceil().max(1.0) as usize
+        } else {
+            1
+        };
+        if remaining < rows {
+            let (skip, limit) = if wrap {
+                let skip = (remaining as f32 * per_line) as usize;
+                (skip, chars.min(skip + per_line as usize))
+            } else {
+                (0, chars)
+            };
+            return start + col_in_line(seg, x, skip, limit, font_size);
+        }
+        remaining -= rows;
+    }
+    text.len()
+}
+
+/// 把选区底色叠到已有高亮上。
+///
+/// 输出必须**有序且互不重叠**（`StyledText::with_highlights` 的契约）：
+/// 破坏它会让 GPUI 在 `compute_runs` 里算出负数长度的 run，release 下
+/// `text.get()` 取不到内容直接 panic，而绘制期 panic 会 abort 整个进程。
+///
+/// 做法是按「已铺到哪」（`filled`）单向推进：选区里没有高亮的空隙先补齐，
+/// 再放这一段高亮；选区之后的高亮进来之前，先把选区剩余部分铺完。
+fn overlay_selection(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    selected: Range<usize>,
+    color: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if selected.is_empty() {
+        return highlights;
+    }
+    let plain = HighlightStyle {
+        background_color: Some(color),
+        ..Default::default()
+    };
+    let mut out = Vec::with_capacity(highlights.len() + 4);
+    let mut filled = selected.start;
+    for (range, style) in highlights {
+        if range.end <= selected.start {
+            out.push((range, style));
+            continue;
+        }
+        if range.start >= selected.end {
+            // 选区还没铺完就遇到选区外的段：先把尾巴补齐，保证顺序
+            if filled < selected.end {
+                out.push((filled..selected.end, plain));
+                filled = selected.end;
+            }
+            out.push((range, style));
+            continue;
+        }
+        let lo = range.start.max(selected.start);
+        let hi = range.end.min(selected.end);
+        if lo > filled {
+            out.push((filled..lo, plain));
+        }
+        if range.start < lo {
+            out.push((range.start..lo, style));
+        }
+        out.push((
+            lo..hi,
+            HighlightStyle {
+                background_color: Some(color),
+                ..style
+            },
+        ));
+        if range.end > hi {
+            out.push((hi..range.end, style));
+        }
+        filled = hi.max(filled);
+    }
+    if filled < selected.end {
+        out.push((filled..selected.end, plain));
+    }
+    out
+}
+
 /// 把一行正文转成「显示文本 + 高亮区间」。
 ///
 /// 正文与结尾符共用一条路径：
@@ -353,7 +524,7 @@ struct BodyRender {
 /// - 结尾符**始终**展开成标签（直接渲染控制字符会让行高错乱）。
 ///
 /// 搜索命中只在普通文本段里计算，标签不参与；区间落在显示文本的字节下标上，
-/// 顺序递增且互不重叠，可以直接喂给 [`SelectableText::highlights`]。
+/// 顺序递增且互不重叠，可以直接叠上选区后喂给 `StyledText::with_highlights`。
 ///
 /// 时间戳与方向标签不在正文里，因此复制时天然被排除。
 fn body_render(
@@ -503,11 +674,16 @@ pub struct LogPanel {
     h_scroll: ScrollHandle,
     /// 上一帧的纵向滚动偏移：用来判断滚动是否已经停下来（停下来才做取整）
     last_scroll_y: Option<f32>,
-    /// 每个显示行自己的选区参与者。
-    ///
-    /// 由面板持有句柄，行滚出可视区（虚拟列表不再渲染）时实体仍然存活，
-    /// 拖选跨越滚动时锚点不会被 `prune_dead_participants` 清掉。
-    row_sel: std::collections::HashMap<usize, TextSelectionHandle>,
+    /// 终端式选区：坐标存在缓冲里（行号 + 行内字节列），滚动 / 头部裁剪都不会失效
+    selection: Option<LogSelection>,
+    /// 左键是否按下（拖动中）
+    dragging: bool,
+    /// 拖动时最后一次指针位置：边缘自动滚动要按它重算焦点
+    drag_pos: Option<Point<Pixels>>,
+    /// 拖动期间的自动滚动心跳；松开鼠标时丢弃即取消
+    drag_tick: Option<Task<()>>,
+    /// 日志视口自身的焦点：`Ctrl+C` 复制选区
+    focus: FocusHandle,
     // ── 搜索 / 过滤 ────────────────────────────────────────────────────
     /// 搜索框状态；首帧在 `render` 里创建（`InputState::new` 需要 `Window`）
     search_input: Option<Entity<InputState>>,
@@ -563,7 +739,11 @@ impl LogPanel {
             max_row_w: 0.0,
             h_scroll: ScrollHandle::new(),
             last_scroll_y: None,
-            row_sel: std::collections::HashMap::new(),
+            selection: None,
+            dragging: false,
+            drag_pos: None,
+            drag_tick: None,
+            focus: cx.focus_handle(),
             search_input: None,
             query_raw: String::new(),
             search_opts: SearchOptions::default(),
@@ -630,6 +810,8 @@ impl LogPanel {
         let start = self.buffer.len();
         let outcome = self.buffer.extend(lines);
         self.apply_batch_to_filter(start, &outcome);
+        // 头部被裁掉时选区跟着上移；整段都在被裁掉的头部就作废
+        self.evict_selection(outcome.evicted);
         let dropped_px = self.sync_sizes();
         // 换行模式下续写行会改变折行行数，按覆盖下标就地修正尺寸表
         if self.recv.wrap {
@@ -637,7 +819,9 @@ impl LogPanel {
                 self.refresh_row_size(ix as usize);
             }
         }
-        if at_bottom {
+        // 拖选期间不强制贴底：定时发送时每批都把偏移写到底，拖选会跟着整屏抖；
+        // 裁头补偿仍然要做，否则可视内容会整块上跳。
+        if at_bottom && !self.dragging {
             self.follow_bottom();
         } else if dropped_px > 0.0 {
             self.compensate_scroll(dropped_px);
@@ -721,6 +905,8 @@ impl LogPanel {
 
     /// 应用新的全局设置（字号、配色、密度、行数上限、invis 开关…）。
     pub fn set_settings(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        // 不可见字符开关会改写显示文本，行内字节列不再对应同一段文字
+        let text_changed = self.invis != settings.invis;
         self.settings = settings.clone();
         self.invis = settings.invis;
         self.style = RowStyle::new(settings);
@@ -728,6 +914,11 @@ impl LogPanel {
         let evicted = self.buffer.set_max_lines(settings.log_max_lines);
         if evicted > 0 && self.filtering() {
             self.pending_head_drop += self.filter_index.on_evict(evicted);
+        }
+        if text_changed {
+            self.selection = None;
+        } else {
+            self.evict_selection(evicted);
         }
         let _ = self.sync_sizes();
         cx.notify();
@@ -745,6 +936,10 @@ impl LogPanel {
         self.paused = recv.paused;
         if hex_changed {
             self.rebuild_filter();
+        }
+        // HEX / 换行都会改变「行内字节列 → 字符」的对应关系，选区作废
+        if hex_changed || wrap_changed {
+            self.selection = None;
         }
         if wrap_changed && self.recv.wrap {
             // 回到换行模式：横向偏移没有意义，归零后内容宽回落到视口宽
@@ -776,6 +971,7 @@ impl LogPanel {
         self.pending_head_drop = 0;
         self.sizes_key = None;
         self.max_row_w = 0.0;
+        self.selection = None;
         self.h_scroll.set_offset(point(px(0.), px(0.)));
         let _ = self.sync_sizes();
         cx.notify();
@@ -877,6 +1073,7 @@ impl LogPanel {
     fn apply_search(&mut self, cx: &mut Context<Self>) {
         self.search = SearchQuery::new(&self.query_raw, self.search_opts);
         self.rebuild_filter();
+        self.selection = None;
         self.reset_scroll_top();
         self.sizes_dirty = true;
         let _ = self.sync_sizes();
@@ -893,6 +1090,7 @@ impl LogPanel {
     fn toggle_filter(&mut self, cx: &mut Context<Self>) {
         self.filter_on = !self.filter_on;
         self.rebuild_filter();
+        self.selection = None;
         self.reset_scroll_top();
         self.sizes_dirty = true;
         let _ = self.sync_sizes();
@@ -971,6 +1169,233 @@ impl LogPanel {
             return;
         }
         self.scroll.set_offset(point(px(0.), px(cur.trunc())));
+    }
+
+    // ── 选区 ────────────────────────────────────────────────────────────
+
+    /// 头部丢弃 `evicted` 行后修正选区。
+    ///
+    /// 过滤模式下显示行与缓冲行不是一回事（丢掉的行可能根本没显示），
+    /// 直接作废选区；用户下一次拖选会重新建立。
+    fn evict_selection(&mut self, evicted: usize) {
+        if evicted == 0 {
+            return;
+        }
+        if self.filtering() {
+            self.selection = None;
+            return;
+        }
+        if let Some(selection) = self.selection.as_mut() {
+            if !selection.on_evict(evicted) {
+                self.selection = None;
+            }
+        }
+    }
+
+    /// 一行的显示文本（正文 + 结尾符标签），与 [`body_render`] 渲染出来的完全一致。
+    ///
+    /// 选区的列号就落在这一段文本的字节下标上，所以命中和复制都用它。
+    fn display_text(&self, line: &LogLine) -> String {
+        let mut out = String::new();
+        let body = self.body_text(line);
+        if self.invis {
+            for (_, seg) in invis_parts(body) {
+                out.push_str(&seg);
+            }
+        } else {
+            out.push_str(body);
+        }
+        for (_, seg) in invis_parts(line.eol.as_deref().unwrap_or("")) {
+            out.push_str(&seg);
+        }
+        out
+    }
+
+    /// 时间戳栏的宽度（关闭时间戳时为 0），不含它与方向标签之间的间距。
+    fn ts_width(&self) -> f32 {
+        if self.recv.ts {
+            TS_CHARS * self.style.font_size * CHAR_WIDTH_RATIO
+        } else {
+            0.0
+        }
+    }
+
+    /// 正文起点相对行左边缘的偏移：左内边距 + 时间戳 + 方向标签 + 各自的间距。
+    fn text_left(&self) -> f32 {
+        ROW_PAD_X
+            + if self.recv.ts {
+                self.ts_width() + ROW_GAP
+            } else {
+                0.0
+            }
+            + self.style.tag_w
+            + ROW_GAP
+    }
+
+    /// 换行模式下一条视觉行能容纳的字符数（按字符宽估算）。
+    fn chars_per_line(&self) -> f32 {
+        let char_w = self.style.font_size * CHAR_WIDTH_RATIO;
+        let avail = (self.viewport_width() - self.text_left() - ROW_PAD_X).max(char_w);
+        (avail / char_w).floor().max(1.0)
+    }
+
+    /// 指针位置 → 缓冲坐标（显示行号, 显示文本的字节列）。
+    ///
+    /// 只求「够用」：字符宽度按 [`char_em`] 估算（与行高估算同源），指针跑到
+    /// 内容两端之外时向首 / 末行吸附，因此拖到视口外选区仍然继续延伸。
+    fn pos_at(&self, position: Point<Pixels>) -> Option<Pos> {
+        if self.size_vec.is_empty() {
+            return None;
+        }
+        let viewport = self.scroll.bounds();
+        if viewport.size.height <= px(0.) {
+            return None;
+        }
+        let content_y = (position.y - viewport.top() - self.scroll.offset().y).as_f32();
+        let (row, row_top) = row_at_content_y(&self.size_vec, content_y)?;
+        let Some(line) = self.line_at(row) else {
+            return Some(Pos::new(row, 0));
+        };
+        let text = self.display_text(line);
+        let x = (position.x - self.viewport_bounds().left() - self.h_scroll.offset().x).as_f32()
+            - self.text_left();
+        let col = pos_in_text(
+            &text,
+            content_y - row_top - self.style.pad_y,
+            x,
+            self.style.line_h,
+            self.chars_per_line(),
+            self.recv.wrap,
+            self.style.font_size,
+        );
+        Some(Pos::new(row, col))
+    }
+
+    /// 选区文本（按显示文本复制）；没有选区时为 `None`。
+    fn selection_text(&self) -> Option<String> {
+        let selection = self.selection.as_ref()?;
+        if selection.is_empty() {
+            return None;
+        }
+        let text = selection.copy_text(|row| self.line_at(row).map(|line| self.display_text(line)));
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// `Ctrl+C` 与右键菜单共用：把选区写进剪贴板。
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// 左键按下：在按下处重建选区，并开始拖选。
+    fn select_start(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        let Some(pos) = self.pos_at(position) else {
+            return;
+        };
+        self.selection = Some(LogSelection::collapsed(pos));
+        self.dragging = true;
+        self.drag_pos = Some(position);
+        self.start_drag_ticker(cx);
+        cx.notify();
+    }
+
+    /// 拖动：焦点跟着指针走（指针离开视口时由 [`Self::autoscroll_step`] 接手）。
+    fn select_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        self.drag_pos = Some(position);
+        self.update_drag_focus(position, cx);
+    }
+
+    /// 松开左键：结束拖选，顺手把心跳停掉。
+    fn select_end(&mut self, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        self.dragging = false;
+        self.drag_pos = None;
+        self.drag_tick = None;
+        cx.notify();
+    }
+
+    fn update_drag_focus(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pos) = self.pos_at(position) else {
+            return;
+        };
+        let Some(selection) = self.selection.as_mut() else {
+            return;
+        };
+        if selection.focus() != pos {
+            selection.set_focus(pos);
+            cx.notify();
+        }
+    }
+
+    /// 拖动期间的心跳：指针贴在视口上下边缘时持续滚动。
+    ///
+    /// 只在拖动时存在；松开鼠标（[`Self::select_end`]）丢弃 `Task` 即取消。
+    fn start_drag_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.drag_tick.is_some() {
+            return;
+        }
+        self.drag_tick = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let alive = this
+                .update(cx, |panel, cx| {
+                    if !panel.dragging {
+                        return false;
+                    }
+                    panel.autoscroll_step(cx);
+                    true
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        }));
+    }
+
+    /// 贴着视口上下边缘时滚动一档，并让焦点跟着滚出来的行走。
+    fn autoscroll_step(&mut self, cx: &mut Context<Self>) {
+        let Some(position) = self.drag_pos else {
+            return;
+        };
+        let viewport = self.scroll.bounds();
+        if viewport.size.height <= px(0.) {
+            return;
+        }
+        let top = viewport.top().as_f32();
+        let bottom = viewport.bottom().as_f32();
+        let y = position.y.as_f32();
+        // 偏移越负越靠后：靠近上沿加、靠近下沿减
+        let step = if y < top + EDGE_SCROLL_PX {
+            EDGE_SCROLL_STEP_PX
+        } else if y > bottom - EDGE_SCROLL_PX {
+            -EDGE_SCROLL_STEP_PX
+        } else {
+            return;
+        };
+        let cur = self.scroll.offset().y.as_f32();
+        // `max_offset` 在布局尚未稳定时会给出正数（内容高已量到、视口高还是 0），
+        // 直接 `clamp(max, 0.0)` 会因 min > max 触发 f32 的 clamp panic（绘制/事件期 panic = abort）。
+        let lower = self.scroll.max_offset().y.as_f32().min(0.0);
+        let next = (cur + step).clamp(lower, 0.0);
+        if (next - cur).abs() < 0.5 {
+            return;
+        }
+        self.scroll.set_offset(point(px(0.), px(next)));
+        self.update_drag_focus(position, cx);
+        cx.notify();
     }
 
     // ── 行尺寸表 ────────────────────────────────────────────────────────
@@ -1133,25 +1558,16 @@ impl LogPanel {
         let metrics = self.text_metrics(line);
         let text_w = metrics.iter().fold(0.0f32, |max, m| max.max(m.width));
         let hard_rows = metrics.len() as f32;
-        let char_w = self.style.font_size * CHAR_WIDTH_RATIO;
-        let mut reserved = 2.0 * ROW_PAD_X + 2.0 * ROW_GAP + self.style.tag_w;
-        if self.recv.ts {
-            reserved += TS_CHARS * char_w;
-        }
+        let reserved = self.text_left() + ROW_PAD_X;
         let content_w = reserved + text_w;
         // 文本里的硬换行（关闭断帧时一条接收记录会累积多行）必须计入行高，
         // 否则声明高度小于实际内容，`overflow_hidden` 会把后几行裁掉。
         let extra = (hard_rows - 1.0).max(0.0) * self.style.line_h;
-        if !self.recv.wrap {
+        if !self.recv.wrap || self.viewport_width() <= 0.0 {
             return (content_w, (base + extra).round());
         }
-        let width = self.viewport_width();
-        if width <= 0.0 {
-            return (content_w, (base + extra).round());
-        }
-        let avail = (width - reserved).max(char_w);
-        let per_line = (avail / char_w).floor().max(1.0);
         // 每个硬换行段各自折行，行高是各段折行数之和
+        let per_line = self.chars_per_line();
         let rows = metrics
             .iter()
             .map(|m| (m.chars / per_line).ceil().max(1.0))
@@ -1165,19 +1581,7 @@ impl LogPanel {
     /// 关闭断帧时接收内容会累积成一条记录，`\r\n` 由渲染层当真正的换行处理，
     /// 因此这里按 `\n` 分段统计，供 [`Self::estimate_row`] 累加行高。
     fn text_metrics(&self, line: &LogLine) -> Vec<TextLineMetric> {
-        let mut display = String::new();
-        let body = self.body_text(line);
-        if self.invis {
-            for (_, seg) in invis_parts(body) {
-                display.push_str(&seg);
-            }
-        } else {
-            display.push_str(body);
-        }
-        for (_, seg) in invis_parts(line.eol.as_deref().unwrap_or("")) {
-            display.push_str(&seg);
-        }
-        hard_line_metrics(&display, self.style.font_size)
+        hard_line_metrics(&self.display_text(line), self.style.font_size)
     }
 
     // ── 行渲染 ──────────────────────────────────────────────────────────
@@ -1187,7 +1591,7 @@ impl LogPanel {
         body_of(line, self.recv.hex)
     }
 
-    fn render_row(&self, line: &LogLine, ix: usize, height: f32, sel: TextSelectionHandle) -> Div {
+    fn render_row(&self, line: &LogLine, ix: usize, height: f32) -> Div {
         let st = &self.style;
         let tint_ix = dir_ix(line.dir);
         let wrap = self.recv.wrap;
@@ -1252,10 +1656,9 @@ impl LogPanel {
             div()
                 .flex_1()
                 .min_w(px(0.))
-                // 只有正文区是可选文本：I 形光标也限制在这里，
-                // 时间戳/方向标签像编辑器的行号栏一样保持箭头，拖选请从正文开始。
+                // 正文区给 I 形光标；拖选由面板自己处理（终端式选区，不接窗口选区）
                 .cursor(CursorStyle::IBeam)
-                .child(self.render_body(line, ix, sel)),
+                .child(self.render_body(line, ix)),
         )
     }
 
@@ -1281,28 +1684,13 @@ impl LogPanel {
         tag
     }
 
-    /// 取该显示行的选区参与者，没有就创建一个。
+    /// 正文：一段带高亮的文本。
     ///
-    /// 句柄由面板持有（而不是交给 `SelectableText::new` 的元素状态）：
-    /// 行滚出可视区后实体仍然存活，拖选跨滚动时锚点不会被当成“已死”清掉。
-    fn selection_handle(&mut self, ix: usize, cx: &mut App) -> TextSelectionHandle {
-        if let Some(handle) = self.row_sel.get(&ix) {
-            return handle.clone();
-        }
-        let handle = TextSelectionHandle::new(String::new(), cx);
-        self.row_sel.insert(ix, handle.clone());
-        handle
-    }
-
-    /// 正文：一个可选中文本 run。
-    ///
-    /// 每行**独立**一个选区参与者（`SelectableText::new` 会按元素 id 保留句柄）。
-    /// 早前所有行共用一个 `TextSelectionHandle`：`SelectableText::paint` 每次只上报
-    /// 自己那一个 run，共享句柄的投影文本会随绘制顺序反复翻转，触发 `window.refresh()`
-    /// 循环（拖动时非常卡），复制也只能拿到最后绘制的那一行。
-    /// 独立句柄由窗口级选区按 `document_order` 聚合，跨行拖选与复制仍然成立；
-    /// 时间戳与方向标签不在 run 内，不会被复制。右键菜单见 [`LogPanel::render`]。
-    fn render_body(&self, line: &LogLine, ix: usize, sel: TextSelectionHandle) -> SelectableText {
+    /// 不用 `SelectableText`（窗口级选区）：日志是追加流，行元素每帧都可能被
+    /// 虚拟列表重建，窗口选区的锚点会随绘制顺序漂移。选区改由 [`LogSelection`]
+    /// 存在缓冲坐标里，这里只负责把选中区间画上去（`StyledText` 的背景色），
+    /// 因此滚动、续写、头部裁剪都不会让选区错位。
+    fn render_body(&self, line: &LogLine, ix: usize) -> AnyElement {
         let eol = line.eol.as_deref().unwrap_or("");
         let body = body_render(
             self.body_text(line),
@@ -1311,9 +1699,17 @@ impl LogPanel {
             &self.search,
             &self.style,
         );
-        SelectableText::with_handle(("log-line", ix), sel, body.text)
-            .document_order(ix as u64)
-            .highlights(body.highlights)
+        let highlights = match self
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.range_in_row(ix, body.text.len()))
+        {
+            Some(range) => overlay_selection(body.highlights, range, self.style.sel),
+            None => body.highlights,
+        };
+        StyledText::new(body.text)
+            .with_highlights(highlights)
+            .into_any()
     }
 
     /// 暂停提示：`已暂停 · N 条待显示`。
@@ -1679,7 +2075,7 @@ impl LogPanel {
 
 /// 全字匹配图标：`ab` 下加一条短横线（VSCode 的 whole-word 图标），
 /// 与 `Aa` / `.*` 一起读作「区分大小写 / 全字 / 正则」。
-fn whole_word_glyph(color: Hsla) -> AnyElement {
+pub(crate) fn whole_word_glyph(color: Hsla) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -1691,7 +2087,7 @@ fn whole_word_glyph(color: Hsla) -> AnyElement {
 }
 
 /// 判断一次滚轮是否应调整日志字号；返回 `true` 表示增大。
-fn ctrl_wheel_direction(
+pub(crate) fn ctrl_wheel_direction(
     control: bool,
     position: Point<Pixels>,
     bounds: Bounds<Pixels>,
@@ -1708,7 +2104,7 @@ fn ctrl_wheel_direction(
 }
 
 /// Ctrl+滚轮的字号规则：固定 0.5px 步进，夹紧到设置页使用的 10–20px。
-fn adjust_log_font_size(current: f32, increase: bool) -> f32 {
+pub(crate) fn adjust_log_font_size(current: f32, increase: bool) -> f32 {
     let delta = if increase { 0.5 } else { -0.5 };
     (current + delta).clamp(10.0, 20.0)
 }
@@ -1725,11 +2121,9 @@ impl Render for LogPanel {
             "serialtools-log-list",
             sizes,
             // 只渲染可见区间：按区间直接下标取行，不克隆整段缓冲
-            |this, range, _window, cx| {
-                let keep: std::collections::HashSet<usize> = range.clone().collect();
+            |this, range, _window, _cx| {
                 let mut rows = Vec::with_capacity(range.len());
                 for ix in range {
-                    let sel = this.selection_handle(ix, cx);
                     let Some(line) = this.line_at(ix) else {
                         continue;
                     };
@@ -1738,11 +2132,7 @@ impl Render for LogPanel {
                         .get(ix)
                         .map(|s| s.height.as_f32())
                         .unwrap_or_else(|| this.style.base_row_h());
-                    rows.push(this.render_row(line, ix, h, sel));
-                }
-                // 句柄数量设上限：跳转很远时只保留当前可见行的参与者
-                if this.row_sel.len() > 8192 {
-                    this.row_sel.retain(|ix, _| keep.contains(ix));
+                    rows.push(this.render_row(line, ix, h));
                 }
                 rows
             },
@@ -1784,6 +2174,12 @@ impl Render for LogPanel {
             );
         }
 
+        // 右键菜单只判断「有没有选区」。复制文本**不能**在这里拼：选区可以覆盖几十万行，
+        // 每帧拼一遍会直接把内存和帧时间打爆（定时发送时表现为滚动/选择卡死）。
+        let has_selection = self
+            .selection
+            .is_some_and(|selection| !selection.is_empty());
+        let entity = cx.entity();
         // 视口：关闭自动换行时内容宽于视口，横向滚动交给这层容器
         let viewport = div()
             .id("log-viewport")
@@ -1791,6 +2187,27 @@ impl Render for LogPanel {
             .flex_1()
             .min_h(px(0.))
             .min_w(px(0.))
+            // 视口自己拿焦点：`Ctrl+C` 复制选区（选区不接窗口选区，没人替我们处理）
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.select_start(ev.position, window, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                this.select_drag(ev.position, cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _window, cx| this.select_end(cx)),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                if ev.keystroke.modifiers.control && ev.keystroke.key == "c" {
+                    this.copy_selection(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .id("log-horizontal")
@@ -1818,17 +2235,16 @@ impl Render for LogPanel {
                     .viewport_from_layout(),
             )
             // 右键：有选区才给「复制」；点击别处由菜单自己关掉（与 Tauri2 的 `.ctx-menu` 一致）
-            .context_menu(|menu, window, cx| {
-                if TextSelection::has_selection(window, cx) {
-                    menu.item(PopupMenuItem::new("复制").on_click(|_, window, cx| {
-                        let text = TextSelection::selected_text(window, cx).trim().to_string();
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }
-                    }))
-                } else {
-                    menu
+            .context_menu(move |menu, _window, _cx| {
+                if !has_selection {
+                    return menu;
                 }
+                let entity = entity.clone();
+                menu.item(PopupMenuItem::new("复制").on_click(move |_, _window, cx| {
+                    if let Some(text) = entity.read(cx).selection_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }))
             });
 
         // 日志本体是一张卡片（`.logs`：面板底色 + 描边 + 圆角 + 阴影，内边距由行内边距承担）
@@ -1857,10 +2273,11 @@ mod tests {
     // 刻意不用 `use super::*`：父模块的 `use gpui_kit::*` 会把 GPUI 的 `test`
     // 属性宏带进来，遮蔽内置的 `#[test]`（宏展开时递归爆栈）。
     use super::{
-        adjust_log_font_size, body_render, char_em, ctrl_wheel_direction, fmt_ts,
-        hard_line_metrics, invis_parts, RowStyle, CHAR_WIDTH_RATIO,
+        adjust_log_font_size, body_render, char_em, col_in_line, ctrl_wheel_direction, fmt_ts,
+        hard_line_metrics, hard_lines, invis_parts, overlay_selection, pos_in_text,
+        row_at_content_y, RowStyle, CHAR_WIDTH_RATIO,
     };
-    use gpui_kit::{point, px, Bounds, ScrollDelta};
+    use gpui_kit::{point, px, size, Bounds, HighlightStyle, Hsla, ScrollDelta};
     use serialtools_core::search::{SearchOptions, SearchQuery};
     use serialtools_core::types::Settings;
 
@@ -1938,7 +2355,7 @@ mod tests {
         assert_eq!(out.text, "aCRLFbCRLF");
         let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
         assert_eq!(ranges, [1..3, 3..5, 6..8, 8..10]);
-        // 高亮区间必须有序且不重叠（`SelectableText::highlights` 的契约）
+        // 高亮区间必须有序且不重叠（`StyledText::with_highlights` 的契约）
         assert!(out
             .highlights
             .windows(2)
@@ -1961,6 +2378,224 @@ mod tests {
         assert_eq!(out.text, "CR");
         let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
         assert_eq!(ranges, [0..2]);
+    }
+
+    #[test]
+    fn row_at_content_y_accumulates_row_heights_and_clamps_at_both_ends() {
+        let sizes = vec![
+            size(px(10.), px(20.)),
+            size(px(10.), px(30.)),
+            size(px(10.), px(40.)),
+        ];
+        assert_eq!(row_at_content_y(&sizes, 0.0), Some((0, 0.0)));
+        assert_eq!(row_at_content_y(&sizes, 19.9), Some((0, 0.0)));
+        assert_eq!(row_at_content_y(&sizes, 20.0), Some((1, 20.0)));
+        assert_eq!(row_at_content_y(&sizes, 49.9), Some((1, 20.0)));
+        assert_eq!(row_at_content_y(&sizes, 50.0), Some((2, 50.0)));
+        // 越界吸附到首 / 末行
+        assert_eq!(row_at_content_y(&sizes, -30.0), Some((0, 0.0)));
+        assert_eq!(row_at_content_y(&sizes, 9_999.0), Some((2, 50.0)));
+        assert_eq!(row_at_content_y(&[], 0.0), None);
+    }
+
+    #[test]
+    fn pos_in_text_walks_hard_lines_by_row_height() {
+        // 两段：`abc` 与 `def`，行高 19
+        let text = "abc\ndef";
+        assert_eq!(
+            pos_in_text(text, 0.0, 0.0, 19.0, f32::INFINITY, false, 10.0),
+            0
+        );
+        assert_eq!(
+            pos_in_text(text, 30.0, 0.0, 19.0, f32::INFINITY, false, 10.0),
+            4
+        );
+        // 第二段的第一个字符之后
+        assert_eq!(
+            pos_in_text(text, 30.0, 4.0, 19.0, f32::INFINITY, false, 10.0),
+            5
+        );
+        // 只有结尾换行、没有第二段文本时落到末尾
+        assert_eq!(
+            pos_in_text("abc\n", 40.0, 0.0, 19.0, f32::INFINITY, false, 10.0),
+            4
+        );
+    }
+
+    #[test]
+    fn pos_in_text_maps_wrapped_visual_rows_back_to_characters() {
+        // 8 个字符，每行 4 个 → 两条视觉行
+        let text = "abcdefgh";
+        assert_eq!(pos_in_text(text, 0.0, 0.0, 19.0, 4.0, true, 10.0), 0);
+        assert_eq!(pos_in_text(text, 19.0, 0.0, 19.0, 4.0, true, 10.0), 4);
+        assert_eq!(pos_in_text(text, 19.0, 4.0, 19.0, 4.0, true, 10.0), 5);
+        // 折叠后仍按硬换行分段的起始偏移累计
+        assert_eq!(pos_in_text("abcd\nef", 25.0, 0.0, 19.0, 4.0, true, 10.0), 5);
+    }
+
+    #[test]
+    fn hard_lines_splits_without_keeping_the_trailing_empty_segment() {
+        let text = "a\nbc\n";
+        let parts = hard_lines(text);
+        assert_eq!(parts, [(0, "a"), (2, "bc")]);
+        // 段起始字节必须能安全切片回原文
+        for (start, seg) in parts {
+            assert_eq!(&text[start..start + seg.len()], seg);
+        }
+        // 真正的空行保留
+        assert_eq!(hard_lines("a\n\nb"), [(0, "a"), (2, ""), (3, "b")]);
+        assert!(hard_lines("").is_empty());
+    }
+
+    #[test]
+    fn col_in_line_snaps_to_the_nearest_character_boundary() {
+        // 字号 10、ASCII 宽 0.6em = 6px：边界在 0 / 3 / 9 / 15 / 21
+        assert_eq!(col_in_line("abcd", 0.0, 0, 4, 10.0), 0);
+        assert_eq!(col_in_line("abcd", 2.9, 0, 4, 10.0), 0);
+        assert_eq!(col_in_line("abcd", 3.0, 0, 4, 10.0), 1);
+        assert_eq!(col_in_line("abcd", 100.0, 0, 4, 10.0), 4);
+        assert_eq!(col_in_line("abcd", -50.0, 0, 4, 10.0), 0);
+        // 负坐标落在折行的下一条视觉行上时，落到段内对应的字符
+        assert_eq!(col_in_line("abcd", -50.0, 2, 4, 10.0), 2);
+        // limit 截断折行能画到的字符
+        assert_eq!(col_in_line("abcd", 100.0, 0, 2, 10.0), 2);
+    }
+
+    #[test]
+    fn col_in_line_counts_wide_characters_as_two_cells() {
+        // 「中」宽 1.0em = 10px，'a' 宽 6px → 边界在 0 / 5 / 13
+        assert_eq!(col_in_line("中a", 4.9, 0, 2, 10.0), 0);
+        assert_eq!(col_in_line("中a", 5.1, 0, 2, 10.0), 3);
+        assert_eq!(col_in_line("中a", 12.9, 0, 2, 10.0), 3);
+        assert_eq!(col_in_line("中a", 13.1, 0, 2, 10.0), 4);
+    }
+
+    #[test]
+    fn overlay_selection_stays_ordered_when_a_highlight_sits_after_it() {
+        // 选区落在两段高亮之间（典型：正文只有行尾 CRLF 标签高亮）——
+        // 补齐的选区段必须插在高亮**之前**，否则区间乱序会让 GPUI panic 并 abort。
+        let sel = Hsla {
+            h: 0.,
+            s: 0.,
+            l: 0.,
+            a: 0.5,
+        };
+        let tag = HighlightStyle {
+            background_color: Some(Hsla {
+                h: 0.,
+                s: 0.,
+                l: 0.,
+                a: 1.,
+            }),
+            ..Default::default()
+        };
+        let out = overlay_selection(vec![(5..7, tag), (20..24, tag)], 8..12, sel);
+        let ranges: Vec<_> = out.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [5..7, 8..12, 20..24]);
+        assert!(out.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        assert_eq!(out[1].1.background_color, Some(sel));
+
+        // 选区在所有高亮之后
+        let out = overlay_selection(vec![(0..4, tag)], 6..9, sel);
+        let ranges: Vec<_> = out.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [0..4, 6..9]);
+
+        // 选区在所有高亮之前
+        let out = overlay_selection(vec![(8..10, tag)], 1..4, sel);
+        let ranges: Vec<_> = out.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [1..4, 8..10]);
+    }
+
+    #[test]
+    fn overlay_selection_always_returns_sorted_non_overlapping_runs() {
+        // 穷举小范围的区间 / 选区组合，任何一组都不能乱序或重叠
+        let sel_color = Hsla {
+            h: 0.,
+            s: 0.,
+            l: 0.,
+            a: 0.5,
+        };
+        let style = HighlightStyle {
+            background_color: Some(Hsla {
+                h: 0.,
+                s: 0.,
+                l: 1.,
+                a: 1.,
+            }),
+            ..Default::default()
+        };
+        for a in 0..4usize {
+            for b in a..5usize {
+                for c in b..5usize {
+                    for d in c..6usize {
+                        for s in 0..5usize {
+                            for e in s..6usize {
+                                let out = overlay_selection(
+                                    vec![(a..b, style), (c..d, style)],
+                                    s..e,
+                                    sel_color,
+                                );
+                                assert!(
+                                    out.windows(2).all(|w| w[0].0.end <= w[1].0.start),
+                                    "乱序：选区 {s}..{e}，高亮 {a}..{b} / {c}..{d}，输出 {:?}",
+                                    out.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_selection_covers_the_whole_range_and_stays_ordered() {
+        let tag = Hsla {
+            h: 0.,
+            s: 0.,
+            l: 0.,
+            a: 1.,
+        };
+        let sel = Hsla {
+            h: 0.,
+            s: 0.,
+            l: 0.,
+            a: 0.5,
+        };
+        let highlight = HighlightStyle {
+            color: Some(tag),
+            background_color: Some(tag),
+            ..Default::default()
+        };
+        let out = overlay_selection(vec![(0..2, highlight), (4..6, highlight)], 1..5, sel);
+        // 有序、不重叠
+        assert!(out.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        // 选区里没有任何空隙：底色一路铺到 ends
+        let covered: Vec<_> = out
+            .iter()
+            .filter(|(_, style)| style.background_color == Some(sel))
+            .map(|(range, _)| range.clone())
+            .collect();
+        assert_eq!(covered, [1..2, 2..4, 4..5]);
+        // 选区之外的原有高亮保持不变
+        assert_eq!(out[0].0, 0..1);
+        assert_eq!(out[out.len() - 1].0, 5..6);
+    }
+
+    #[test]
+    fn overlay_selection_without_highlights_paints_one_run() {
+        let sel = Hsla {
+            h: 0.,
+            s: 0.,
+            l: 0.,
+            a: 0.5,
+        };
+        let out = overlay_selection(Vec::new(), 2..5, sel);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, 2..5);
+        assert_eq!(out[0].1.background_color, Some(sel));
+        // 空选区不产生任何区间
+        assert!(overlay_selection(Vec::new(), 3..3, sel).is_empty());
     }
 
     #[test]

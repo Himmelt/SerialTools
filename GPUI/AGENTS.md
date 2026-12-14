@@ -64,7 +64,7 @@ cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" |
 cd D:\Projects\SerialTools\GPUI
 cargo build                       # debug（产物进 target，不自动进 dist）
 cargo build --release             # 发布
-cargo test                        # core 65 项 + app-gpui 40 项
+cargo test                        # core 85 项 + app-gpui 96 项
 ```
 
 本机实测过两套组合：VS 18 + MSVC 14.52 + SDK 10.0.22621、VS 2022 BuildTools + MSVC 14.44 +
@@ -89,6 +89,12 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 - **日志行按首行对齐**：时间戳 / 方向标签的高与正文首行一致、垂直居中（`items_start`），
   不要用 `items_baseline`——`LogLine::text` 里可能带 `\r\n`（关闭断帧时一条记录累积多行），
   基线对齐会把时间戳推到整段文本的末行甚至行外。行高估算同理要按 `\n` 分段（`hard_line_metrics`）。
+- **日志选区用缓冲坐标，不是屏幕坐标**：`views/log_selection.rs` 的两个端点存
+  「显示行号 + 行内显示文本的字节列」，滚动 / 头部裁剪 / 续写都不会让它失效
+  （裁头时 `on_evict` 上移行号，整段被裁掉才作废）。命中测试与行高估算同源
+  （`char_em` 估算字符宽，`pos_at` / `pos_in_text` 纯函数可单测），
+  行内上色叠到搜索高亮上时必须**有序且不重叠**（`overlay_selection`）。
+  时间戳与方向标签不属于选区，复制天然被排除。
 - **字体走主题**：日志等宽字体用 `theme::mono_family(cx)`，不硬编码字体名。
   Windows 的 DirectWrite 回退只查系统字体集合，内嵌字体作 fallback 命不中。
 - **图标用 `icons` 模块**：`svg().data(...)` 只在**自身** `text_color` 有值时绘制，
@@ -128,7 +134,17 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 | 关闭断帧时接收记录累积成多行文本，时间戳/RX 标签整体消失 | 日志行不能用 `items_baseline`：正文变成多行后，时间戳/标签被对齐到整段文本的末行基线（常常在行外被裁掉）。改用 `items_start` + 首行等高盒垂直居中；同时行高估算要按 `\n` 分段累加（`hard_line_metrics`），否则声明高度小于实际内容，多出来的行被 `overflow_hidden` 裁掉 |
 | 日志内容溢出却没有纵向滚动条 | `Scrollbar` 默认 `ScrollbarMode::Scrolling`（只在滚动时淡入、随后消失），看起来就像没有滚动条；日志区要用 `ScrollbarMode::Always` |
 | 相邻 RX/TX 行的同色底连成一大片，看不出行边界 | 行底色不能直接铺满整行高度；用绝对定位的底色层上下各收 1 px（行本身保持 `py(pad_y)`），这样相邻行之间会留一条细缝 |
-| 日志拖选很卡、偶尔选不中 | 多行共用一个 `TextSelectionHandle` 时，`SelectableText::paint` 每次只上报自己那一个 run，共享句柄的投影文本会随绘制顺序反复翻转，触发 `window.refresh()` 循环（拖动卡顿），复制也只能拿到最后绘制的行。每行改用**独立句柄**（`SelectableText::new`），窗口级选区按 `document_order` 聚合 |
+| 日志拖选很卡、偶尔选不中 | **不要**把窗口级选区（`SelectableText` / `TextSelection`）接到日志行上：日志是追加流，行元素每帧都可能被虚拟列表重建，共享句柄的投影文本会随绘制顺序反复翻转（拖动卡顿、复制只拿到最后一行），每行一个独立句柄又会随滚动/裁头让锚点漂移。日志选区改为自绘的终端式选区（见 `views/log_selection.rs`），行内用 `StyledText` 的 `background_color` 上色，详见 `docs/log-editor-handoff.md` |
+| 定时发送时拖到日志底部边缘，进程直接消失（事件日志 `0xc0000409` / BEX64） | 边缘自动滚动里写了 `(cur + step).clamp(max_offset, 0.0)`。`ScrollHandle::max_offset()` 在布局未稳定时会给出**正数**（内容高已量到、视口高还是 0），`f32::clamp` 于是因 `min > max` panic；release 下绘制/事件期 panic 是 fail-fast abort，连 panic 信息都留不下（要开 `SERIALTOOLS_DEBUG_LOG=1` 才抓得到）。夹紧前先把下界压到 0：`let lower = max.min(0.0)` |
+| 拖选某些位置时日志行渲染 panic：`invalid text run` | `StyledText::with_highlights` 要求区间**有序且不重叠**。把选区底色叠到搜索命中/不可见字符标签上时，若把「选区剩余的尾巴」追加到末尾，会得到乱序区间；`compute_runs` 里 `range.start - ix` 下溢 → release 回绕成一个超大 run → `text.get()` 取不到 → panic（同样是 abort）。`overlay_selection` 必须按「已铺到哪」单向推进，并有穷举单测覆盖 |
+| 定时发送时滚动 / 拖选卡顿 | 不要在 `render` 里预先拼选区文本：选区可能覆盖几十万行，每帧拼一遍会打爆内存与帧时间。右键菜单只在渲染时判断「有没有选区」，文本在点击回调里用 `Entity` 现取 |
+| 日志字号设置与 Ctrl+滚轮不生效 | 改用 Editor 渲染后，字号来自组件的 `mono_font_size`（编辑器按主题取字号）；`theme::install` 里必须把它绑到 `settings.log_font_size`，否则设置只改到 `AppTheme`、渲染端读不到 |
+| 日志方向列错位、着色列算错 | RX / TX 只有 2 个字符，必须补齐到 3 列（`{:<3}` + 两空格），否则按固定偏移算出的 `body_off` / `eol_off` 会偏 1 字节 |
+| 裁头 / 追加后行与行之间多出空行 | `LineSpan.end` 必须**包含行尾换行符**（在 `push('\n')` 之后再取长度），漏掉它会让相邻行的替换区间与追加起点重叠 |
+| 重建大文档时内存峰值翻倍 | 30 万行一次性 `set_value` 峰值 731 MB（渐进 insert 只有 166 MB）；重建按 2000 行一批 `insert` |
+| 从一个会话 tab 切到另一个会话 tab 时卡死、随后闪退 | 隐藏 tab 的日志面板不会被渲染，但合并窗口仍在按 16 ms 攒差量。逐条排队会在切回来那一帧把上万个 `Append` 全部重放（同一条尾巴被反复追加 → 文本暴涨 → 分配失败 abort，事件日志是 ucrtbase `0xC0000409`）。差量必须**就地合并**成 `{rebuild, head_drop, replace[], append_from, wrap}`，覆盖项过多时直接退化成整篇重建 |
+| panic：`byte index is not on a char boundary`（高亮阶段） | 行结构里的正文 / 结尾符偏移曾经用 `u16` 存，而 HEX 正文很容易到几十 KB（关断帧时一条记录能累积到 MB 级），回绕后高亮会去切 UTF-8 字符中间。行内偏移一律用 **u32**；`styles()` 里切片前还要查 `is_char_boundary`，不合法就跳过该段上色（paint 里 panic 会直接 abort） |
+| 需要看崩溃前发生了什么 | `SERIALTOOLS_DEBUG_LOG=1`（或给一个文件路径）启动，`flush` / `apply` / 裁头 / 追加 / 重建 / 每秒渲染快照 / panic 位置与回溯都会写进 `%TEMP%\serialtools-gpui.log`；abort 型崩溃看不到回溯，但日志最后几行就是现场 |
 
 ## 当前进度
 
@@ -148,15 +164,25 @@ exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
 预设/历史双击填充与独立的新增预设表单 HEX 状态、
 细线焦点框、按钮悬浮提示、搜索「全字匹配」下划线图标、侧栏底部左对齐与分隔线、
 重命名输入框只占图标之后、侧栏 / 右栏收起展开动画、
-日志正文可选中（`SelectableText` + 共享选区句柄，`Ctrl+C` 与右键「复制」）、
+日志正文用**终端式选区**（`views/log_selection.rs`：端点存「行号 + 行内显示字节列」，
+不是 GPUI 的窗口选区；命中测试 `pos_at` / `pos_in_text`、上色用 `StyledText` 的背景色、
+`Ctrl+C` 与右键「复制」走 `copy_text`，边缘拖动有 16 ms 心跳自动滚动）、
 关闭自动换行后的横向滚动（横向视口 + `ScrollableMask` + 横向滚动条）、
 断帧规则统一为三条（空闲 20 ms 默认开 / 间隔 50 ms 默认关 / 自定义起止标记默认关，
 旧 `gap`/`delimiter` 配置自动迁移）、日志行按首行对齐 + 硬换行计入行高（修复接收数据时间戳丢失）。
 
-验证状态：`cargo test --workspace` 全绿（core 85 + app-gpui 68），`cargo fmt --all` 通过；
-Tauri2 `npm test`（framing 11 + persist 12 + virtual 8）与 `npm run typecheck` 通过。
-视觉改动尚未截图核对（验证时 Windows 会话锁屏），需解锁后人工确认。
+**日志渲染路线结论**：只读 `Editor` 单文档（`views/log_editor.rs`）已实测并否决——
+`Editor` 是光标驱动视口，与 append-only 日志流天生冲突（跟随、裁头、拖选都要和内部回路抢控制权）。
+日志面板保留「虚拟列表 + 每行自绘」，选区改由网格模型维护；`views/log_editor.rs`
+保留编译但**不接线**（`#![allow(dead_code)]`），仅作参考，不要再往里打补丁。
 
-待补：Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
+验证状态：`cargo test --workspace` 全绿（core 85 + app-gpui 98），`cargo fmt --all` 通过；
+日志选区已做端到端走查（发送造行 → 跨行拖选 → `Ctrl+C` → 剪贴板为三行文本）与压力走查
+（TCP 连通后 10 ms 定时发送、日志滚 20+ 页、连续拖到视口底部边缘触发自动滚动，debug 版
+与发布版均未再崩溃；右键菜单「复制」可用）；
+Tauri2 `npm test`（framing 11 + persist 12 + virtual 8）与 `npm run typecheck` 通过。
+
+待补：日志选区在满速追加 / 30 万行裁头下的手感复核与「只显示命中行」筛选、
+行淡色底；Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
 与 Tauri2 的逐栏视觉比对、release 体积与冷启动测量、打包（manifest / 安装器）、
 日志搜索在 30 万行下的输入延迟复核。

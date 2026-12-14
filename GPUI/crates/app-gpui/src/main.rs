@@ -13,6 +13,7 @@ use gpui_kit::*;
 use serialtools_core::Registry;
 
 mod components;
+mod debug_log;
 mod icons;
 mod layout;
 mod model;
@@ -26,6 +27,8 @@ use views::inputs::Inputs;
 use window::AppShell;
 
 fn main() {
+    debug_log::init();
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
@@ -34,6 +37,12 @@ fn main() {
             let registry = Arc::new(Registry::new());
             let config = registry.load_config();
             let settings = config.settings.clone();
+            dlog!(
+                "配置载入：会话 {} 个，log_max_lines={}，日志字号={}",
+                settings.sessions.len(),
+                settings.log_max_lines,
+                settings.log_font_size
+            );
 
             // 主题必须在 gpui_kit::init 之后应用：init 之前调用 cx.design() 会 panic。
             theme::apply_theme(cx, &settings);
