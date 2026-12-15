@@ -854,6 +854,9 @@ impl AppModel {
         } else {
             None
         };
+        // 必须关闭并移除核心会话：否则 TCP 监听套接字 / 数据通道不会释放，
+        // 旧会话会变成幽灵服务继续占用端口与连接。
+        self.registry.drop_session(id);
         let now = util::now_ms();
         match self.registry.raw_drop_session(id, now) {
             Ok(Some(rec)) => self.materialize_recording(rec, cx),
@@ -1107,7 +1110,7 @@ impl AppModel {
                 let still_wanted = model.connecting.remove(&sid);
                 if !still_wanted || model.session(&sid).is_none() {
                     // 连接过程中会话已被关闭/断开：收掉可能刚建立的核心会话与空日志库。
-                    model.registry.close(&sid);
+                    model.registry.drop_session(&sid);
                     model.registry.raw_discard_auto(&sid, util::now_ms());
                     cx.notify();
                     return;
@@ -1183,6 +1186,17 @@ impl AppModel {
     }
 
     fn apply_core_event(&mut self, ev: CoreEvent, cx: &mut Context<Self>) {
+        // 会话已被关闭后仍可能有迟到的 Opened/Waiting/Closed 事件：
+        // 直接忽略，否则 push_sys/panel_for 会为已删除的会话重建面板和核心状态。
+        let stale = match &ev {
+            CoreEvent::Opened { session, .. }
+            | CoreEvent::Waiting { session, .. }
+            | CoreEvent::Closed { session, .. } => self.session(session).is_none(),
+            CoreEvent::Rx(_) => false,
+        };
+        if stale {
+            return;
+        }
         match ev {
             CoreEvent::Rx(_) => {}
             CoreEvent::Opened { session, info } => {
