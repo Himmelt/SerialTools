@@ -728,6 +728,19 @@ impl RawLogStore {
     }
 
     /// 连接结束：收口正在录制的区间并关闭自动日志库；路径仍保留供导出/打开。
+    /// 丢弃某会话的自动日志库（连接失败/连接被取消时使用）：关闭连接句柄并删除
+    /// 数据库文件及 `-wal`/`-shm`。若该会话仍有录制引用，退化为普通关闭，不删除文件。
+    pub fn discard_auto(&mut self, sid: &str, ts_ms: u64) -> Option<String> {
+        if self.recordings.contains_key(sid) {
+            self.close_auto(sid, ts_ms);
+            return None;
+        }
+        self.auto.remove(sid);
+        let path = self.auto_paths.remove(sid)?;
+        delete_db_files(Path::new(&path));
+        Some(path)
+    }
+
     pub fn close_auto(&mut self, sid: &str, ts_ms: u64) {
         let wm = self.auto.get(sid).map(AutoLogDb::watermark);
         if let (Some(wm), Some(rec)) = (wm, self.recordings.get_mut(sid)) {
@@ -836,6 +849,14 @@ impl RawLogStore {
             }
         }
         out
+    }
+}
+
+fn delete_db_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_os_string();
+        p.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(p));
     }
 }
 
@@ -1356,6 +1377,32 @@ mod tests {
         let frames = rec.read_range(SeqRange { first: 1, last: 2 }).unwrap();
         let payloads: Vec<&[u8]> = frames.iter().map(|(_, r)| r.data.as_slice()).collect();
         assert_eq!(payloads, vec![&b"in1"[..], &b"in2"[..]]);
+    }
+
+    #[test]
+    fn store_discard_auto_removes_files_unless_recording() {
+        let tmp = TempDir::new("store-discard");
+        let auto = tmp.path().join("auto.db");
+        let mut store = RawLogStore::new();
+        store.open_auto("s1", "接口 1", &auto, 1_000).unwrap();
+        assert!(auto.exists());
+        assert_eq!(
+            store.discard_auto("s1", 1_100).as_deref(),
+            Some(auto.to_str().unwrap())
+        );
+        assert!(!auto.exists());
+        assert!(store.auto_path("s1").is_none());
+
+        // 有录制引用时只关闭不删除，避免破坏录制源库
+        let auto2 = tmp.path().join("auto2.db");
+        store.open_auto("s2", "接口 2", &auto2, 2_000).unwrap();
+        let rec_path = tmp.path().join("rec.db");
+        store
+            .record_start("s2", "接口 2", &rec_path, 2_100)
+            .unwrap();
+        assert!(store.discard_auto("s2", 2_200).is_none());
+        assert!(auto2.exists());
+        assert!(store.auto_path("s2").is_some());
     }
 
     #[test]

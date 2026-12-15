@@ -726,12 +726,21 @@ impl AppModel {
             drop(task);
         }
         self.recording_paused.remove(id);
-        self.connecting.remove(id);
+        let was_connecting = self.connecting.remove(id);
+        let auto_path = if was_connecting {
+            self.registry.log_path(id)
+        } else {
+            None
+        };
         let now = util::now_ms();
         match self.registry.raw_drop_session(id, now) {
             Ok(Some(rec)) => self.materialize_recording(rec, cx),
             Ok(None) => {}
             Err(e) => self.toast(&format!("停止录制失败：{e}"), cx),
+        }
+        if let Some(path) = auto_path {
+            // 连接尚未建立就被关闭：自动日志库只是空壳，一并删掉
+            self.registry.raw_remove_file(&path);
         }
         self.panels.remove(id);
         self.sessions.retain(|s| s.id != id);
@@ -946,8 +955,9 @@ impl AppModel {
             this.update(cx, |model, cx| {
                 let still_wanted = model.connecting.remove(&sid);
                 if !still_wanted || model.session(&sid).is_none() {
-                    // 连接过程中会话已被关闭/断开：收掉可能刚建立的核心会话。
+                    // 连接过程中会话已被关闭/断开：收掉可能刚建立的核心会话与空日志库。
                     model.registry.close(&sid);
+                    model.registry.raw_discard_auto(&sid, util::now_ms());
                     cx.notify();
                     return;
                 }
@@ -969,6 +979,8 @@ impl AppModel {
                         model.push_sys(&sid, format!("已打开：{}{local}", info.label), cx);
                     }
                     Err(e) => {
+                        // 打开失败不应在历史页留下空的自动日志库
+                        model.registry.raw_discard_auto(&sid, util::now_ms());
                         model.push_sys(&sid, format!("打开失败：{e}"), cx);
                         model.toast(&e, cx);
                     }

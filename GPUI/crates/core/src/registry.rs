@@ -273,6 +273,27 @@ impl Registry {
         self.raw.lock_ok().append(id, records)
     }
 
+    /// 丢弃连接失败/被取消时创建的自动日志库（关闭并删除文件）。
+    pub fn raw_discard_auto(&self, id: &str, ts_ms: u64) -> Option<String> {
+        self.raw.lock_ok().discard_auto(id, ts_ms)
+    }
+
+    /// 删除一个已被会话移除的自动日志库文件（含 `-wal`/`-shm`），仅限历史目录内。
+    pub fn raw_remove_file(&self, path: &str) {
+        let dirs = [
+            self.log_dir().unwrap_or_default(),
+            self.record_dir().unwrap_or_default(),
+        ];
+        let Ok(target) = logfile::ensure_history_file(path, &dirs) else {
+            return;
+        };
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = target.as_os_str().to_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+    }
+
     /// 连接结束：收口录制区间并关闭自动日志库（路径保留供导出/打开）。
     pub fn raw_close_auto(&self, id: &str, ts_ms: u64) {
         self.raw.lock_ok().close_auto(id, ts_ms);
