@@ -19,6 +19,7 @@ use crate::frame::{
     feed_frame, force_flush, frame_config_signature, rules_usable, FrameSource, FrameWait,
     FramerState,
 };
+use crate::rawlog::{RawRecord, RecordKind};
 use crate::types::{LineDir, LogLine, RecvOptions};
 
 static NEXT_LINE_ID: AtomicU64 = AtomicU64::new(1);
@@ -222,12 +223,24 @@ impl RxPipeline {
     }
 
     /// 喂入一批原始字节，返回这批的字节数（供 `RxBatch.bytes` 计数）。
+    #[cfg(test)]
     pub(crate) fn feed(
         &mut self,
         bytes: &[u8],
         ts: u64,
         opts: &RecvOptions,
         out: &mut Vec<LogLine>,
+    ) -> usize {
+        self.feed_raw(bytes, ts, opts, out, &mut Vec::new())
+    }
+
+    pub(crate) fn feed_raw(
+        &mut self,
+        bytes: &[u8],
+        ts: u64,
+        opts: &RecvOptions,
+        out: &mut Vec<LogLine>,
+        raw: &mut Vec<RawRecord>,
     ) -> usize {
         let (idle_on, interval_on, custom_on) = rules_usable(&opts.frame_rules);
         let framing = idle_on || interval_on || custom_on;
@@ -240,6 +253,8 @@ impl RxPipeline {
         if framing {
             let (frames, wait) = feed_frame(&mut self.framer, bytes, ts, &opts.frame_rules);
             for f in frames {
+                // 原始日志不随显示暂停/续写覆盖：每个成帧都原样记一条
+                raw.push(RawRecord::new(f.ts, RecordKind::Rx, f.bytes.clone()));
                 produced.push(StagedLine {
                     id: next_line_id(),
                     ts: f.ts,
@@ -253,6 +268,10 @@ impl RxPipeline {
             self.arm_timers(wait, ts);
         } else {
             self.clear_deadlines();
+            // 无断帧：本次收到的原始字节整块入原始日志（界面续写行会覆盖，但原始数据不能丢）
+            if !bytes.is_empty() {
+                raw.push(RawRecord::new(ts, RecordKind::Rx, bytes.to_vec()));
+            }
             match self.last_raw.take() {
                 Some(mut raw) => {
                     raw.bytes.extend_from_slice(bytes);
@@ -299,7 +318,18 @@ impl RxPipeline {
     }
 
     /// 读线程两次读之间的空档调用：任一计时到点就把残余字节收成一帧。
+    #[cfg(test)]
     pub(crate) fn tick(&mut self, now: u64, opts: &RecvOptions, out: &mut Vec<LogLine>) -> usize {
+        self.tick_raw(now, opts, out, &mut Vec::new())
+    }
+
+    pub(crate) fn tick_raw(
+        &mut self,
+        now: u64,
+        opts: &RecvOptions,
+        out: &mut Vec<LogLine>,
+        raw: &mut Vec<RawRecord>,
+    ) -> usize {
         let idle_due = self.idle_deadline.is_some_and(|d| now >= d);
         let interval_due = self.interval_deadline.is_some_and(|d| now >= d);
         if !idle_due && !interval_due {
@@ -310,20 +340,22 @@ impl RxPipeline {
         } else {
             FrameSource::Interval
         };
-        self.flush_residue(opts, source, out)
+        self.flush_residue_raw(opts, source, out, raw)
     }
 
     /// 把缓冲里的残余字节收成一帧（定时器 / 关闭 / 规则变更）。
-    pub(crate) fn flush_residue(
+    pub(crate) fn flush_residue_raw(
         &mut self,
         opts: &RecvOptions,
         source: FrameSource,
         out: &mut Vec<LogLine>,
+        raw: &mut Vec<RawRecord>,
     ) -> usize {
         self.clear_deadlines();
         let Some(f) = force_flush(&mut self.framer, source) else {
             return 0;
         };
+        raw.push(RawRecord::new(f.ts, RecordKind::Rx, f.bytes.clone()));
         let line = StagedLine {
             id: next_line_id(),
             ts: f.ts,
@@ -338,7 +370,17 @@ impl RxPipeline {
 
     /// 应用新的接收选项。断帧规则变化时先把残余字节按旧规则收成一帧，
     /// 避免旧规则下的数据被新规则吞掉。返回本次补发的行数。
+    #[cfg(test)]
     pub(crate) fn apply_options(&mut self, opts: &RecvOptions, out: &mut Vec<LogLine>) -> usize {
+        self.apply_options_raw(opts, out, &mut Vec::new())
+    }
+
+    pub(crate) fn apply_options_raw(
+        &mut self,
+        opts: &RecvOptions,
+        out: &mut Vec<LogLine>,
+        raw: &mut Vec<RawRecord>,
+    ) -> usize {
         let sig = frame_config_signature(&opts.frame_rules);
         let changed = self
             .frame_sig
@@ -347,7 +389,7 @@ impl RxPipeline {
             .unwrap_or(false);
         self.frame_sig = Some(sig);
         if changed {
-            return self.flush_residue(opts, FrameSource::Config, out);
+            return self.flush_residue_raw(opts, FrameSource::Config, out, raw);
         }
         0
     }

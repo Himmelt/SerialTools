@@ -8,7 +8,7 @@
 //! ```text
 //! registry（对外 API 面）
 //!    ↓
-//! serial / net / io / frame / logfile / config / codec（领域）
+//! serial / net / io / frame / logfile / rawlog / config / codec（领域）
 //!    ↓
 //! event / types（内核）
 //! ```
@@ -17,6 +17,7 @@
 
 pub mod event;
 pub mod hex;
+pub mod rawlog;
 pub mod registry;
 pub mod search;
 pub mod types;
@@ -35,6 +36,10 @@ mod state;
 mod tests;
 
 pub use event::{ConnInfo, CoreEvent, ExitHook, Notifier, RxBatch};
+pub use rawlog::{
+    export_raw_db, export_raw_db_range, read_meta, AutoLogDb, ExportFormat, ExportOptions,
+    ExportStats, Interval, RawLogMeta, RawRecord, RecordKind, RecordingDb, SeqRange,
+};
 pub use registry::{Dirs, HistoryFile, PortItem, Registry};
 pub use types::{
     AppConfig, ConnStatus, CustomFrameRule, Density, FrameConfig, FrameInclude, HistoryItem,

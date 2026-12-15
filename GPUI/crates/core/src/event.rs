@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::rawlog::RawRecord;
 use crate::types::LogLine;
 
 /// 连接信息：打开成功后回显给界面。
@@ -36,6 +37,9 @@ pub struct RxBatch {
     pub lines: Vec<LogLine>,
     /// 这一批的原始字节数，用于界面上的收发计数
     pub bytes: usize,
+    /// 这一批产生的原始记录（RX，含暂停期间的数据），供原始日志库落盘；
+    /// 与 `lines` 分离，因为续写行会覆盖显示但原始字节必须完整保留。
+    pub raw: Vec<RawRecord>,
 }
 
 #[derive(Clone, Debug)]

@@ -24,17 +24,19 @@ fn feed(session: &SharedSession, notifier: &Notifier, bytes: &[u8]) {
     let rx_order = session.lock_ok().rx_order.clone();
     let _rx_guard = rx_order.lock_ok();
     let ts = now_ms();
-    let (id, lines, n) = {
+    let (id, lines, n, raw) = {
         let mut guard = session.lock_ok();
         let s = &mut *guard;
         let mut lines = Vec::new();
-        let n = s.rx.feed(bytes, ts, &s.recv, &mut lines);
-        (s.id.clone(), lines, n)
+        let mut raw = Vec::new();
+        let n = s.rx.feed_raw(bytes, ts, &s.recv, &mut lines, &mut raw);
+        (s.id.clone(), lines, n, raw)
     };
     notifier(CoreEvent::Rx(RxBatch {
         session: id,
         lines,
         bytes: n,
+        raw,
     }));
 }
 
@@ -43,19 +45,21 @@ fn tick(session: &SharedSession, notifier: &Notifier) {
     let rx_order = session.lock_ok().rx_order.clone();
     let _rx_guard = rx_order.lock_ok();
     let now = now_ms();
-    let (id, lines) = {
+    let (id, lines, raw) = {
         let mut guard = session.lock_ok();
         let s = &mut *guard;
         let mut lines = Vec::new();
-        s.rx.tick(now, &s.recv, &mut lines);
-        (s.id.clone(), lines)
+        let mut raw = Vec::new();
+        s.rx.tick_raw(now, &s.recv, &mut lines, &mut raw);
+        (s.id.clone(), lines, raw)
     };
-    if !lines.is_empty() {
+    if !lines.is_empty() || !raw.is_empty() {
         notifier(CoreEvent::Rx(RxBatch {
             session: id,
             lines,
             // 残余字节在读入时已计过数，这里不重复计
             bytes: 0,
+            raw,
         }));
     }
 }
@@ -70,7 +74,7 @@ fn finish(
 ) {
     let rx_order = session.lock_ok().rx_order.clone();
     let _rx_guard = rx_order.lock_ok();
-    let (id, residue) = {
+    let (id, residue, raw) = {
         let mut guard = session.lock_ok();
         let s = &mut *guard;
         let id = s.id.clone();
@@ -80,19 +84,21 @@ fn finish(
             .map(|x| Arc::ptr_eq(x, own_stop))
             .unwrap_or(false);
         if !is_current {
-            (id, Vec::new())
+            (id, Vec::new(), Vec::new())
         } else {
             let mut lines: Vec<LogLine> = Vec::new();
-            s.rx.flush_residue(&s.recv, FrameSource::Close, &mut lines);
+            let mut raw = Vec::new();
+            s.rx.flush_residue_raw(&s.recv, FrameSource::Close, &mut lines, &mut raw);
             s.rx.reset();
-            (id, lines)
+            (id, lines, raw)
         }
     };
-    if !residue.is_empty() {
+    if !residue.is_empty() || !raw.is_empty() {
         notifier(CoreEvent::Rx(RxBatch {
             session: id.clone(),
             lines: residue,
             bytes: 0,
+            raw,
         }));
     }
     match on_exit {

@@ -12,3 +12,5 @@ serialport.workspace = true
 encoding_rs.workspace = true
 socket2.workspace = true
 regex.workspace = true
+# 原始日志存储层：bundled 静态链接 SQLite（无需系统 DLL），仅用 SQL/事务与 BLOB
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }

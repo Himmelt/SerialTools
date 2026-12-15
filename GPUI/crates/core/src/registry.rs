@@ -23,6 +23,7 @@ use crate::frame::FrameSource;
 use crate::io::send_core;
 use crate::logfile::{self, SessionLog};
 use crate::net::open_net_core;
+use crate::rawlog::{read_meta, RawLogStore, RawRecord, RecordingDb};
 use crate::serial::{list_ports as enumerate_ports, open_serial_core};
 use crate::state::{close_session, LockExt, SessionState, SharedSession};
 use crate::types::{AppConfig, NetParams, RecvOptions, SerialParams};
@@ -71,6 +72,8 @@ pub struct Registry {
     logs: Mutex<HashMap<String, Arc<Mutex<SessionLog>>>>,
     /// 最近一次读到的配置（`None` 表示还没读过盘）
     config: Mutex<Option<AppConfig>>,
+    /// 原始日志仓库（SQLite：自动日志/录制/区间水位线，全部在此串行化）
+    raw: Mutex<RawLogStore>,
 }
 
 impl Registry {
@@ -124,20 +127,22 @@ impl Registry {
         let rx_order = session.lock_ok().rx_order.clone();
         let _rx_guard = rx_order.lock_ok();
         // 先把未成帧的残余字节收成一帧并投出去，避免主动关闭时丢数据
-        let (sid, lines, notifier) = {
+        let (sid, lines, raw, notifier) = {
             let mut guard = session.lock_ok();
             let s = &mut *guard;
             let mut lines = Vec::new();
-            s.rx.flush_residue(&s.recv, FrameSource::Close, &mut lines);
+            let mut raw = Vec::new();
+            s.rx.flush_residue_raw(&s.recv, FrameSource::Close, &mut lines, &mut raw);
             s.rx.reset();
-            (s.id.clone(), lines, s.notifier.clone())
+            (s.id.clone(), lines, raw, s.notifier.clone())
         };
-        if !lines.is_empty() {
+        if !lines.is_empty() || !raw.is_empty() {
             if let Some(n) = notifier {
                 n(CoreEvent::Rx(RxBatch {
                     session: sid,
                     lines,
                     bytes: 0,
+                    raw,
                 }));
             }
         }
@@ -186,27 +191,29 @@ impl Registry {
         let session = self.session_of(id);
         let rx_order = session.lock_ok().rx_order.clone();
         let _rx_guard = rx_order.lock_ok();
-        let (sid, lines, notifier) = {
+        let (sid, lines, raw, notifier) = {
             let mut guard = session.lock_ok();
             let s = &mut *guard;
             let was_paused = s.recv.paused;
             let resuming = was_paused && !opts.paused;
             s.recv = opts;
             let mut lines = Vec::new();
+            let mut raw = Vec::new();
             // 先补发更早的暂停队列，再处理本次规则变更冲出的残帧，保持接收顺序。
             if resuming {
                 lines.extend(s.rx.take_pending(&s.recv));
             }
             // 规则变更：先按旧规则把残余字节收成一帧，再切到新规则
-            s.rx.apply_options(&s.recv, &mut lines);
-            (s.id.clone(), lines, s.notifier.clone())
+            s.rx.apply_options_raw(&s.recv, &mut lines, &mut raw);
+            (s.id.clone(), lines, raw, s.notifier.clone())
         };
-        if !lines.is_empty() {
+        if !lines.is_empty() || !raw.is_empty() {
             if let Some(n) = notifier {
                 n(CoreEvent::Rx(RxBatch {
                     session: sid,
                     lines,
                     bytes: 0,
+                    raw,
                 }));
             }
         }
@@ -260,7 +267,95 @@ impl Registry {
         then()
     }
 
-    // ── 日志落盘与录制 ──────────────────────────────────────────────────
+    // ── 原始日志（SQLite） ──────────────────────────────────────────────
+
+    /// 为某会话开启新的自动原始日志库（每次连接调用）：`logs/auto-{stamp}-{id}.db`。
+    pub fn raw_open_auto(
+        &self,
+        id: &str,
+        session_name: &str,
+        stamp: &str,
+        ts_ms: u64,
+    ) -> Result<String, String> {
+        let dir = self.log_dir()?;
+        let path = dir.join(format!("auto-{}-{}.db", logfile::safe_stamp(stamp), id));
+        let path_text = self
+            .raw
+            .lock_ok()
+            .open_auto(id, session_name, &path, ts_ms)?;
+        Ok(path_text)
+    }
+
+    /// 把原始记录追加到该会话当前的自动日志库（连接未打开时忽略）。
+    pub fn raw_append(&self, id: &str, records: &[RawRecord]) -> Result<(), String> {
+        self.raw.lock_ok().append(id, records)
+    }
+
+    /// 连接结束：收口录制区间并关闭自动日志库（路径保留供导出/打开）。
+    pub fn raw_close_auto(&self, id: &str, ts_ms: u64) {
+        self.raw.lock_ok().close_auto(id, ts_ms);
+    }
+
+    /// 本地行（TX/SYS）落到原始日志：与 RX 走同一把 RX 顺序锁，保证落盘顺序与显示一致。
+    pub fn log_local_raw(&self, id: &str, records: &[RawRecord]) -> Result<(), String> {
+        let session = self.session_of(id);
+        let rx_order = session.lock_ok().rx_order.clone();
+        let _rx_guard = rx_order.lock_ok();
+        {
+            let mut guard = session.lock_ok();
+            let paused = guard.recv.paused;
+            guard.rx.note_local_line(paused);
+        }
+        self.raw.lock_ok().append(id, records)
+    }
+
+    /// 开始录制：`path` 为空时写到默认录制目录 `records/record-{stamp}-{id}.db`。
+    pub fn raw_record_start(
+        &self,
+        id: &str,
+        session_name: &str,
+        stamp: &str,
+        path: Option<&str>,
+        ts_ms: u64,
+    ) -> Result<String, String> {
+        let path = match path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => PathBuf::from(p),
+            None => {
+                let dir = self.record_dir()?;
+                dir.join(format!("record-{}-{}.db", logfile::safe_stamp(stamp), id))
+            }
+        };
+        self.raw
+            .lock_ok()
+            .record_start(id, session_name, &path, ts_ms)
+    }
+
+    /// 暂停录制（收口当前区间，不再双写数据）。
+    pub fn raw_record_pause(&self, id: &str, ts_ms: u64) -> Result<bool, String> {
+        self.raw.lock_ok().record_pause(id, ts_ms)
+    }
+
+    /// 继续录制（在当前自动库上开新区间）。
+    pub fn raw_record_resume(&self, id: &str, ts_ms: u64) -> Result<bool, String> {
+        self.raw.lock_ok().record_resume(id, ts_ms)
+    }
+
+    /// 停止录制：返回尚未物化的录制库句柄，由调用方后台 `materialize()`。
+    pub fn raw_record_stop(&self, id: &str, ts_ms: u64) -> Result<Option<RecordingDb>, String> {
+        self.raw.lock_ok().record_stop(id, ts_ms)
+    }
+
+    /// 会话关闭：关闭自动库并停止/返回录制库句柄（若有）。
+    pub fn raw_drop_session(&self, id: &str, ts_ms: u64) -> Result<Option<RecordingDb>, String> {
+        self.raw.lock_ok().drop_session(id, ts_ms)
+    }
+
+    /// 当前自动原始日志库路径；还没连接过时返回 `None`。
+    pub fn log_path(&self, id: &str) -> Option<String> {
+        self.raw.lock_ok().auto_path(id)
+    }
+
+    // ── 旧文本落盘 API（保留给历史测试/兼容，不再被外壳使用） ────────────
 
     /// 按时间戳重建该会话的自动记录文件，返回路径。
     pub fn log_reset(&self, id: &str, stamp: &str) -> Result<String, String> {
@@ -329,17 +424,7 @@ impl Registry {
         std::fs::copy(&src, dest).map_err(|e| format!("复制失败：{e}"))
     }
 
-    /// 当前自动记录文件路径；还没连接过（或没写过）时返回 `None`。
-    pub fn log_path(&self, id: &str) -> Option<String> {
-        self.existing_log(id).and_then(|log| {
-            log.lock_ok()
-                .auto_path
-                .clone()
-                .map(|path| path.to_string_lossy().into_owned())
-        })
-    }
-
-    /// 把自动记录文件复制到 `dest`，返回字节数（界面「导出日志」）。
+    /// 把自动记录文件复制到 `dest`，返回字节数（旧文本格式，保留兼容）。
     pub fn log_export(&self, id: &str, dest: &str) -> Result<u64, String> {
         let src = self
             .existing_log(id)
@@ -368,31 +453,49 @@ impl Registry {
             .into_owned()
     }
 
-    // ── 历史文件 ────────────────────────────────────────────────────────
+    // ── 历史文件（只识别新的原始日志库 .db） ────────────────────────────
 
-    /// 列出日志目录与录制目录下的文件。
+    /// 列出日志目录与录制目录下的原始日志库；旧 `.log/.txt` 不再识别。
     pub fn history_list(&self) -> Result<Vec<HistoryFile>, String> {
         let logs = self.log_dir()?;
         let records = self.record_dir()?;
-        let mut items = logfile::list_dir(&logs, "log");
-        items.extend(logfile::list_dir(&records, "record"));
+        let mut items = scan_raw_dir(&logs);
+        items.extend(scan_raw_dir(&records));
         items.sort_by(|a, b| b.modified.cmp(&a.modified));
         Ok(items)
     }
 
-    /// 删除单个历史文件。路径必须在日志 / 录制目录内，否则拒绝。
+    /// 删除单个历史原始日志库（连同 `-wal`/`-shm`）。
+    /// 路径必须在日志 / 录制目录内；正在录制引用的源库拒绝删除。
     pub fn history_delete(&self, path: &str) -> Result<(), String> {
         let dirs = [self.log_dir()?, self.record_dir()?];
         let target = logfile::ensure_history_file(path, &dirs)?;
-        std::fs::remove_file(target).map_err(|e| e.to_string())
+        let key = fs_canonical(&target);
+        if self.raw.lock_ok().referenced_sources().contains(&key) {
+            return Err("该日志正被录制引用，停止录制后再删除".into());
+        }
+        std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+        remove_sidecars(&target);
+        Ok(())
     }
 
-    /// 清空全部历史文件，返回删除数量。
+    /// 清空全部历史原始日志库，返回删除数量；旧格式文件与活动录制引用的库不动。
     pub fn history_clear(&self) -> Result<usize, String> {
         let dirs = [self.log_dir()?, self.record_dir()?];
+        let referenced = self.raw.lock_ok().referenced_sources();
         let mut removed = 0usize;
         for dir in dirs {
-            removed += logfile::clear_dir(&dir);
+            for item in scan_raw_dir(&dir) {
+                let path = PathBuf::from(&item.path);
+                let key = fs_canonical(&path);
+                if referenced.contains(&key) {
+                    continue;
+                }
+                if std::fs::remove_file(&path).is_ok() {
+                    remove_sidecars(&path);
+                    removed += 1;
+                }
+            }
         }
         Ok(removed)
     }
@@ -503,4 +606,67 @@ impl Registry {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Ok(dir)
     }
+}
+
+fn fs_canonical(path: &std::path::Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn remove_sidecars(path: &std::path::Path) {
+    for suffix in ["-wal", "-shm"] {
+        let mut p = path.as_os_str().to_os_string();
+        p.push(suffix);
+        let _ = std::fs::remove_file(std::path::PathBuf::from(p));
+    }
+}
+
+/// 只收新的原始日志库：`.db` 且 `meta` 可读（自动/录制）。
+fn scan_raw_dir(dir: &std::path::Path) -> Vec<HistoryFile> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext != "db" {
+            continue;
+        }
+        let Ok(meta) = read_meta(&path) else {
+            continue;
+        };
+        if meta.kind != "auto" && meta.kind != "record" {
+            continue;
+        }
+        let file_meta = entry.metadata().ok();
+        out.push(HistoryFile {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_string_lossy().into_owned(),
+            size: file_meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            modified: file_meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(meta.started_ms),
+            kind: if meta.kind == "record" {
+                "record".into()
+            } else {
+                "log".into()
+            },
+        });
+    }
+    out
 }

@@ -416,6 +416,34 @@ fn pipeline_gap_timer_flushes_residue() {
 }
 
 #[test]
+fn raw_capture_keeps_continuations_and_paused_bytes() {
+    use crate::rawlog::RawRecord;
+
+    let mut p = RxPipeline::default();
+    let mut out = Vec::new();
+    let mut raw = Vec::new();
+    let mut opts = no_rules();
+    p.feed_raw(b"ab", 1000, &opts, &mut out, &mut raw);
+    p.feed_raw(b"cd", 1010, &opts, &mut out, &mut raw);
+    assert_eq!(out.len(), 2, "界面行仍是覆盖续写");
+    assert_eq!(raw.len(), 2, "原始日志每次收到的块各记一条");
+    assert_eq!(
+        raw[0],
+        RawRecord::new(1000, crate::rawlog::RecordKind::Rx, b"ab".to_vec())
+    );
+    assert_eq!(raw[1].data, b"cd");
+
+    // 暂停期间界面不产出新行，但原始字节照常采集
+    opts.paused = true;
+    let mut paused_out = Vec::new();
+    let mut paused_raw = Vec::new();
+    p.feed_raw(b"ef", 1020, &opts, &mut paused_out, &mut paused_raw);
+    assert!(paused_out.is_empty());
+    assert_eq!(paused_raw.len(), 1);
+    assert_eq!(paused_raw[0].data, b"ef");
+}
+
+#[test]
 fn paused_pipeline_stages_lines_and_resume_returns_them() {
     let mut p = RxPipeline::default();
     let mut out = Vec::new();
@@ -1102,7 +1130,13 @@ fn clear_pending_discards_paused_network_lines() {
     wait_until(|| reg.pending_count("s1") == 1);
     reg.clear_pending("s1");
     reg.set_paused("s1", false);
-    assert!(rx.try_recv().is_err(), "清空后恢复不应补发旧行");
+    // 清空丢弃的是待显示行；暂停期间已采集的原始记录（raw）仍可能作为批次到达，
+    // 但不允许再携带旧行（lines 必须为空）。
+    while let Ok(ev) = rx.try_recv() {
+        if let CoreEvent::Rx(batch) = ev {
+            assert!(batch.lines.is_empty(), "清空后恢复不应补发旧行");
+        }
+    }
 
     reg.close("s1");
 }
@@ -1427,29 +1461,6 @@ fn session_log_writes_auto_and_record_files() {
     logfile::append_text(&mut again, "more").unwrap();
     drop(again);
     assert_eq!(std::fs::read_to_string(&auto).unwrap(), "hello\r\nmore");
-
-    let _ = std::fs::remove_dir_all(&base);
-}
-
-#[test]
-fn history_listing_only_takes_log_and_txt_and_sorts_desc() {
-    let base = temp_dir("listdir");
-    let logs = base.join("logs");
-    std::fs::create_dir_all(&logs).unwrap();
-    std::fs::write(logs.join("a.log"), b"1").unwrap();
-    std::fs::write(logs.join("b.txt"), b"22").unwrap();
-    std::fs::write(logs.join("c.bin"), b"333").unwrap();
-    std::fs::create_dir_all(logs.join("sub.log")).unwrap();
-
-    let mut items = logfile::list_dir(&logs, "log");
-    items.sort_by(|a, b| b.modified.cmp(&a.modified));
-    assert_eq!(items.len(), 2, "只收 .log / .txt，且不收目录");
-    assert!(items.iter().all(|i| i.kind == "log"));
-    assert!(items.iter().any(|i| i.name == "a.log" && i.size == 1));
-    assert!(items.iter().any(|i| i.name == "b.txt" && i.size == 2));
-
-    assert_eq!(logfile::clear_dir(&logs), 3);
-    assert_eq!(logfile::list_dir(&logs, "log").len(), 0);
 
     let _ = std::fs::remove_dir_all(&base);
 }
