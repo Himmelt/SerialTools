@@ -49,6 +49,7 @@ pub fn switch_row_disabled(
         .items_center()
         .justify_between()
         .gap(px(8.))
+        .when(!disabled, |this| this.cursor(CursorStyle::PointingHand))
         .when(disabled, |this| this.opacity(0.55))
         .child(
             div()

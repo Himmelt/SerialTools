@@ -250,6 +250,7 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
         .rounded(theme.metrics.radius_sm)
         .bg(theme.colors.ctl)
         .when(looping, |this| this.bg(theme.tint_tx))
+        .cursor(CursorStyle::PointingHand)
         .hover(|s| s.bg(theme.colors.ctl_hover))
         .on_click({
             let m_fill = m_fill.clone();
@@ -486,6 +487,7 @@ fn history_row(model: &Entity<AppModel>, sid: &str, h: &HistoryItem, cx: &App) -
         .rounded(theme.metrics.radius_sm)
         .bg(theme.colors.ctl)
         .when(looping, |this| this.bg(theme.tint_tx))
+        .cursor(CursorStyle::PointingHand)
         .hover(|s| s.bg(theme.colors.ctl_hover))
         .on_click({
             let m_fill = m_fill.clone();

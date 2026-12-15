@@ -157,7 +157,7 @@ impl RenderOnce for StButton {
             button = button.tooltip(hint);
         }
 
-        button
+        button.cursor(CursorStyle::PointingHand)
     }
 }
 

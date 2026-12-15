@@ -333,6 +333,7 @@ fn session_row(
                 .rounded(px(3.))
                 .text_size(px(13.))
                 .text_color(theme.colors.dim_2)
+                .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
                 // 点关闭按钮不启动选项卡拖动
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
