@@ -888,6 +888,8 @@ impl AppShell {
             .map(|p| (p.name.clone(), p.desc.clone()))
             .collect();
         let ports_changed = self.ports_sig.as_ref() != Some(&ports_sig);
+        // 主题色可被色块/取色器/预设直接修改，必须独立于会话切换条件同步
+        set_input(&self.inputs.accent, &f.accent, window, cx);
         if self.sync_key.as_ref() == Some(&key) && !ports_changed {
             return;
         }
@@ -901,7 +903,6 @@ impl AppShell {
         set_input(&self.inputs.loop_ms, &f.loop_ms, window, cx);
         set_input(&self.inputs.custom_start, &f.custom_start, window, cx);
         set_input(&self.inputs.custom_end, &f.custom_end, window, cx);
-        set_input(&self.inputs.accent, &f.accent, window, cx);
 
         set_select(&self.inputs.baud, &f.baud, window, cx);
         set_select(&self.inputs.data_bits, &f.data_bits, window, cx);
