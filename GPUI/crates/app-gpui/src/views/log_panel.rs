@@ -48,6 +48,8 @@ pub const LINE_HEIGHT_RATIO: f32 = 1.55;
 pub const CHAR_WIDTH_RATIO: f32 = 0.6;
 /// 行内左右内边距（与 Tauri2 的 `--ln-pad: {logPadY}px 8px` 一致）。
 const ROW_PAD_X: f32 = 8.0;
+/// 为滚动条预留的宽度（gpui-base Scrollbar 默认占用宽度为 16px）。
+const SCROLLBAR_GUTTER: f32 = 16.0;
 /// 时间戳与方向标签、标签与正文之间的间距（`.ln { gap: 8px }`）。
 const ROW_GAP: f32 = 8.0;
 /// 时间戳固定 12 个字符宽（`HH:MM:SS.mmm`）。
@@ -2088,12 +2090,20 @@ impl Render for LogPanel {
                 }
             }))
             .child(
+                // 右侧/底部留出滚动条槽位：滚动条浮层落在空槽里，不会叠在文本上
                 div()
-                    .id("log-horizontal")
+                    .id("log-scroll-gutter")
                     .size_full()
-                    .overflow_hidden()
-                    .track_scroll(&self.h_scroll)
-                    .child(list),
+                    .pr(px(SCROLLBAR_GUTTER))
+                    .when(!self.recv.wrap, |this| this.pb(px(SCROLLBAR_GUTTER)))
+                    .child(
+                        div()
+                            .id("log-horizontal")
+                            .size_full()
+                            .overflow_hidden()
+                            .track_scroll(&self.h_scroll)
+                            .child(list),
+                    ),
             )
             .when(!self.recv.wrap, |this| {
                 // 横向区只吃横向滚轮：竖向滚轮继续交给虚拟列表，不被映射成横向滚动

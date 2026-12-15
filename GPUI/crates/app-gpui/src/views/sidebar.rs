@@ -53,6 +53,7 @@ pub fn render_sidebar(
         })
         .collect();
     let renaming = app.renaming.clone();
+    let dragging_id = app.dragging_session().map(str::to_string);
     let on_settings = app.page() == Page::Config;
     let on_history = app.page() == Page::History;
 
@@ -73,7 +74,10 @@ pub fn render_sidebar(
             list = list.child(rename_row(inputs, tab, cx));
             continue;
         }
-        list = list.child(session_row(model, &id, &name, tab, status, active, cx));
+        let dragging = dragging_id.as_deref() == Some(id.as_str());
+        list = list.child(session_row(
+            model, &id, &name, tab, status, active, dragging, cx,
+        ));
     }
 
     if !collapsed {
@@ -83,14 +87,22 @@ pub fn render_sidebar(
                 .id("sess-add")
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .justify_center()
+                .gap(px(7.))
                 .h(px(30.))
                 .px(px(8.))
                 .rounded(theme.metrics.radius_sm)
+                .border_1()
+                .border_dashed()
+                .border_color(theme.colors.hairline)
                 .text_size(px(12.5))
                 .text_color(theme.colors.dim)
                 .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                .hover(|s| {
+                    s.bg(theme.colors.hover)
+                        .text_color(theme.colors.text)
+                        .border_color(theme.accent)
+                })
                 .on_click(move |_, _, cx| {
                     m.update(cx, |m, cx| m.add_session(cx));
                 })
@@ -216,6 +228,7 @@ pub fn render_sidebar(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn session_row(
     model: &Entity<AppModel>,
     id: &str,
@@ -223,10 +236,13 @@ fn session_row(
     tab: Tab,
     status: ConnStatus,
     active: bool,
+    dragging: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.design();
     let m = model.clone();
+    let m_down = model.clone();
+    let down_id = id.to_string();
     let mid = id.to_string();
     let close_id = id.to_string();
     let status_color = match status {
@@ -252,7 +268,15 @@ fn session_row(
             this.text_color(theme.colors.dim)
                 .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
         })
+        .when(dragging, |this| this.opacity(0.55))
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+            let y = ev.position.y.as_f32();
+            m_down.update(cx, |m, cx| m.begin_session_drag(&down_id, y, cx));
+        })
         .on_click(move |event: &ClickEvent, _, cx| {
+            if m.update(cx, |m, _| m.consume_session_click_suppress()) {
+                return;
+            }
             // 与 Tauri2 一致：单击切换会话，双击标题进入重命名
             if event.click_count() >= 2 {
                 m.update(cx, |m, cx| m.enable_renaming(&mid, cx));

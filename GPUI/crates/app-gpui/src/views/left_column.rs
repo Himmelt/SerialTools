@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
 
-use crate::components::{select, switch_row, Card, StButton};
+use crate::components::{select, switch_row, switch_row_disabled, Card, StButton};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -69,6 +69,8 @@ fn conn_card(
     let net = session.params.net.clone();
     let is_udp = tab == Tab::Net && net.mode == NetMode::Udp;
     let connected = status != ConnStatus::Idle;
+    // 已连接 / 监听中 / 正在连接时禁止切换接口类型和编辑连接参数
+    let locked = connected || connecting;
 
     let status_text = if connecting {
         "连接中…"
@@ -90,10 +92,11 @@ fn conn_card(
     };
 
     let m_tab = model.clone();
-    let seg = widgets::segmented(
+    let seg = widgets::segmented_disabled(
         "conn-tab",
         &[("serial", "串口"), ("net", "网络")],
         if tab == Tab::Serial { "serial" } else { "net" },
+        locked,
         cx,
         move |value, _, cx| {
             let tab = if value == "net" {
@@ -117,17 +120,27 @@ fn conn_card(
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(div().flex_1().min_w(px(0.)).child(select(&inputs.port, cx)))
-                    .child(widgets::text_button(
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(select(&inputs.port, cx).disabled(locked)),
+                    )
+                    .child(widgets::text_button_with(
                         "conn-refresh",
                         "刷新",
+                        locked,
                         cx,
                         move |_, _, cx| {
                             m_refresh.update(cx, |m, cx| m.refresh_ports(cx));
                         },
                     )),
             ))
-            .child(field_row("波特率", cx, select(&inputs.baud, cx)))
+            .child(field_row(
+                "波特率",
+                cx,
+                select(&inputs.baud, cx).disabled(locked),
+            ))
             .child(
                 div()
                     .flex()
@@ -135,12 +148,12 @@ fn conn_card(
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "数据位",
                         cx,
-                        select(&inputs.data_bits, cx),
+                        select(&inputs.data_bits, cx).disabled(locked),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "校验",
                         cx,
-                        select(&inputs.parity, cx),
+                        select(&inputs.parity, cx).disabled(locked),
                     ))),
             )
             .child(
@@ -150,18 +163,22 @@ fn conn_card(
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "停止位",
                         cx,
-                        select(&inputs.stop_bits, cx),
+                        select(&inputs.stop_bits, cx).disabled(locked),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "流控",
                         cx,
-                        select(&inputs.flow, cx),
+                        select(&inputs.flow, cx).disabled(locked),
                     ))),
             );
     } else {
         let _m_mode = model.clone();
         body = body
-            .child(field_row("模式", cx, select(&inputs.net_mode, cx)))
+            .child(field_row(
+                "模式",
+                cx,
+                select(&inputs.net_mode, cx).disabled(locked),
+            ))
             .child(field_row(
                 if net.mode == NetMode::TcpServer {
                     "监听地址"
@@ -169,30 +186,32 @@ fn conn_card(
                     "远端 IP"
                 },
                 cx,
-                crate::components::text_input(&inputs.net_host, cx),
+                crate::components::text_input(&inputs.net_host, cx).disabled(locked),
             ))
-            .child(input_field("端口", &inputs.net_port, None, cx));
+            .child(input_field("端口", &inputs.net_port, None, locked, cx));
 
         if net.mode != NetMode::TcpServer {
             body = body
                 .child(field_row(
                     "本地 IP",
                     cx,
-                    crate::components::text_input(&inputs.local_host, cx),
+                    crate::components::text_input(&inputs.local_host, cx).disabled(locked),
                 ))
                 .child(input_field(
                     "本地端口",
                     &inputs.local_port,
                     Some("0 = 自动"),
+                    locked,
                     cx,
                 ));
         }
         if is_udp {
             let m_reply = model.clone();
-            body = body.child(switch_row(
+            body = body.child(switch_row_disabled(
                 "conn-reply-source",
                 "回复最近来源",
                 net.reply_to_source,
+                locked,
                 cx,
                 move |v, _, cx| {
                     m_reply.update(cx, |m, cx| m.patch_net(cx, |p| p.reply_to_source = v));

@@ -191,6 +191,20 @@ impl PresetFormState {
     }
 }
 
+/// 侧栏会话行拖动排序的现场状态。
+#[derive(Clone, Debug)]
+struct SessionDrag {
+    id: String,
+    start_index: usize,
+    start_y: f32,
+    moved: bool,
+}
+
+/// 侧栏会话行高度 + 行间距（拖拽换位步长）。
+const SESSION_ROW_STEP: f32 = 32.0;
+/// 超过该位移才算拖动，避免普通点击误触排序。
+const SESSION_DRAG_THRESHOLD: f32 = 4.0;
+
 /// 应用模型。
 pub struct AppModel {
     registry: Arc<Registry>,
@@ -234,6 +248,10 @@ pub struct AppModel {
     pub export_dialog: Option<ExportDialogState>,
     /// 处于「暂停录制」状态的会话 id 集合
     recording_paused: HashSet<String>,
+    /// 正在拖动排序的侧栏会话
+    session_drag: Option<SessionDrag>,
+    /// 拖动结束后抑制紧随其后的 click（避免松手时误切换会话）
+    suppress_session_click: bool,
 }
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -423,6 +441,8 @@ impl AppModel {
             history_files: Vec::new(),
             export_dialog: None,
             recording_paused: HashSet::new(),
+            session_drag: None,
+            suppress_session_click: false,
         }
     }
 
@@ -701,6 +721,75 @@ impl AppModel {
         cx.notify();
     }
 
+    /// 正在被拖动的侧栏会话 id。
+    pub fn dragging_session(&self) -> Option<&str> {
+        self.session_drag.as_ref().map(|drag| drag.id.as_str())
+    }
+
+    pub fn session_dragging(&self) -> bool {
+        self.session_drag.is_some()
+    }
+
+    /// 在会话行上按下左键：记录拖动起点。若未移动就松开，仍然走普通点击逻辑。
+    pub fn begin_session_drag(&mut self, id: &str, y: f32, cx: &mut Context<Self>) {
+        self.suppress_session_click = false;
+        let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
+            return;
+        };
+        if self.sessions.len() <= 1 {
+            return;
+        }
+        self.session_drag = Some(SessionDrag {
+            id: id.to_string(),
+            start_index: idx,
+            start_y: y,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    /// 鼠标移动：超过阈值后按行高换算目标位置并实时换位。返回是否处于拖动中。
+    pub fn drag_session_to(&mut self, y: f32, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.session_drag.as_mut() else {
+            return false;
+        };
+        let dy = y - drag.start_y;
+        if !drag.moved && dy.abs() <= SESSION_DRAG_THRESHOLD {
+            return false;
+        }
+        drag.moved = true;
+        let start_index = drag.start_index as isize;
+        let id = drag.id.clone();
+        let offset = (dy / SESSION_ROW_STEP).round() as isize;
+        let target = (start_index + offset).clamp(0, self.sessions.len() as isize - 1) as usize;
+        if let Some(current) = self.sessions.iter().position(|s| s.id == id) {
+            if current != target {
+                let session = self.sessions.remove(current);
+                self.sessions.insert(target, session);
+                self.schedule_persist(cx);
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    /// 松开左键：结束拖动；若真的换过顺序则立即写盘。
+    pub fn end_session_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.session_drag.take() else {
+            return;
+        };
+        if drag.moved {
+            self.suppress_session_click = true;
+            self.save_config_now();
+        }
+        cx.notify();
+    }
+
+    /// 取走并清除「拖动后抑制点击」标记。
+    pub fn consume_session_click_suppress(&mut self) -> bool {
+        std::mem::take(&mut self.suppress_session_click)
+    }
+
     /// 请求关闭会话：仍在连接时先弹确认框，否则直接关闭。
     pub fn request_close_session(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.sessions.len() <= 1 {
@@ -794,7 +883,20 @@ impl AppModel {
         self.schedule_persist(cx);
     }
 
+    /// 当前会话是否正在进行连接 / 已连接 / 监听中（此时连接参数不可修改）。
+    fn conn_params_locked(&self, id: &str) -> bool {
+        self.connecting.contains(id)
+            || self
+                .session(id)
+                .map(|s| s.status != ConnStatus::Idle)
+                .unwrap_or(false)
+    }
+
     pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        if self.conn_params_locked(&id) {
+            return;
+        }
         self.patch_active(cx, |s| s.tab = tab);
     }
 
@@ -802,6 +904,10 @@ impl AppModel {
     where
         F: FnOnce(&mut SerialParams),
     {
+        let id = self.active_id.clone();
+        if self.conn_params_locked(&id) {
+            return;
+        }
         self.patch_active(cx, |s| f(&mut s.params.serial));
     }
 
@@ -809,6 +915,10 @@ impl AppModel {
     where
         F: FnOnce(&mut NetParams),
     {
+        let id = self.active_id.clone();
+        if self.conn_params_locked(&id) {
+            return;
+        }
         self.patch_active(cx, |s| f(&mut s.params.net));
     }
 

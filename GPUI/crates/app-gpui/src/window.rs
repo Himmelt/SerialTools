@@ -241,7 +241,6 @@ pub struct AppShell {
     /// 缓存的页面 / 标题栏信息：`LayoutHost` / `TitleBarHost` 的只读方法不带上下文，
     /// 每帧渲染前刷新这几个字段
     page: Page,
-    session_label: Option<SharedString>,
     dark: bool,
     /// 设置页的取色器 / 滑块状态（首次打开设置页时创建）
     controls: SettingsControls,
@@ -264,7 +263,6 @@ impl AppShell {
             sync_key: None,
             ports_sig: None,
             page: Page::Session,
-            session_label: None,
             dark: false,
             controls: SettingsControls::new(),
             shortcuts_open: false,
@@ -275,9 +273,6 @@ impl AppShell {
     fn refresh_cache(&mut self, cx: &App) {
         let app = self.model.read(cx);
         self.page = app.page();
-        self.session_label = app
-            .active()
-            .map(|s| SharedString::from(AppModel::display_name(s)));
         self.dark = app.settings().theme == ThemeMode::Dark;
     }
 
@@ -420,6 +415,57 @@ impl AppShell {
         .absolute()
         .size_0()
         .into_any_element()
+    }
+
+    /// 侧栏会话拖动排序使用窗口级事件：指针离开侧栏后仍能收到移动 / 松手。
+    fn session_drag_events_canvas(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.model.read(cx).session_dragging() {
+            return None;
+        }
+        let this = cx.entity();
+        let move_entity = this.clone();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _cx| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            move_entity.update(cx, |this, cx| {
+                                this.model.update(cx, |m, cx| m.end_session_drag(cx));
+                            });
+                            return;
+                        }
+                        let y = event.position.y.as_f32();
+                        let active = move_entity.update(cx, |this, cx| {
+                            this.model.update(cx, |m, cx| m.drag_session_to(y, cx))
+                        });
+                        if active {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                            return;
+                        }
+                        if !this.read(cx).model.read(cx).session_dragging() {
+                            return;
+                        }
+                        this.update(cx, |this, cx| {
+                            this.model.update(cx, |m, cx| m.end_session_drag(cx));
+                        });
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
     }
 
     /// 分隔条拖动使用窗口级事件：指针离开窄分隔条或遮罩后仍能收到移动 / 松手。
@@ -1462,10 +1508,6 @@ impl LayoutHost for AppShell {
 }
 
 impl TitleBarHost for AppShell {
-    fn session_label(&self) -> Option<SharedString> {
-        self.session_label.clone()
-    }
-
     fn side_collapsed(&self) -> bool {
         self.layout.side_collapsed
     }
@@ -1546,6 +1588,7 @@ impl Render for AppShell {
             .then(|| settings_page::shortcut_rows(self.model.read(cx).settings()));
         let ctrl_scroll = self.ctrl_scroll_canvas();
         let resize_events = self.resize_events_canvas(cx);
+        let session_drag_events = self.session_drag_events_canvas(cx);
         let close_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.shortcuts_open = false;
             cx.notify();
@@ -1563,6 +1606,7 @@ impl Render for AppShell {
             .child(render_layout(self, cx))
             .child(ctrl_scroll)
             .children(resize_events)
+            .when_some(session_drag_events, |this, el| this.child(el))
             .when(resizing.is_some(), |this| {
                 this.child(
                     div()

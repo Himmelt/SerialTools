@@ -49,7 +49,6 @@ pub fn history(size: f32) -> Svg {
 // ── 标题栏（20×20）──────────────────────────────────────────────────────
 
 const LOGO: &[u8] = include_bytes!("../assets/fluent/logo.svg");
-const PANEL_LEFT: &[u8] = include_bytes!("../assets/fluent/panel-left.svg");
 const MINIMIZE: &[u8] = include_bytes!("../assets/fluent/minimize.svg");
 const MAXIMIZE: &[u8] = include_bytes!("../assets/fluent/maximize.svg");
 const RESTORE: &[u8] = include_bytes!("../assets/fluent/restore.svg");
@@ -107,19 +106,8 @@ pub fn invis(size: f32) -> Svg {
 pub fn clock(size: f32) -> Svg {
     glyph(CLOCK, size)
 }
-const PANEL_RIGHT: &[u8] = include_bytes!("../assets/fluent/panel-right.svg");
 const SUN: &[u8] = include_bytes!("../assets/fluent/sun.svg");
 const MOON: &[u8] = include_bytes!("../assets/fluent/moon.svg");
-
-/// 展开 / 收起左栏。
-pub fn panel_left(size: f32) -> Svg {
-    glyph(PANEL_LEFT, size)
-}
-
-/// 展开 / 收起右栏。
-pub fn panel_right(size: f32) -> Svg {
-    glyph(PANEL_RIGHT, size)
-}
 
 /// 亮色主题。
 pub fn sun(size: f32) -> Svg {

@@ -28,9 +28,6 @@ const TOOL_BUTTON_WIDTH: Pixels = px(30.);
 
 /// 标题栏宿主：外壳实现它，标题栏通过它取会话标签、切换折叠与请求关闭。
 pub trait TitleBarHost: Sized + 'static {
-    /// 当前会话标签；没有会话时返回 `None`。
-    fn session_label(&self) -> Option<SharedString>;
-
     /// 侧栏是否已收起。
     fn side_collapsed(&self) -> bool;
 
@@ -101,7 +98,6 @@ pub fn render_title_bar<H: TitleBarHost>(
     let bar_bg = theme.title_bar;
     let bar_border = theme.title_bar_border;
 
-    let session_label = host.session_label();
     let side_collapsed = host.side_collapsed();
     let right_collapsed = host.right_collapsed();
     let maximized = window.is_maximized();
@@ -147,15 +143,7 @@ pub fn render_title_bar<H: TitleBarHost>(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.foreground)
                         .child(APP_NAME),
-                )
-                .when_some(session_label, |this, label| {
-                    this.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.muted)
-                            .child(label),
-                    )
-                }),
+                ),
         )
         // 侧栏折叠：Tauri2 把它放在标题左侧、拖拽区之外
         .child(tool_button(
@@ -163,7 +151,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             !side_collapsed,
             "折叠 / 展开侧栏",
             colors,
-            panel_icon(true, colors.foreground),
+            panel_toggle_icon(true, !side_collapsed, colors),
             on_toggle_side,
         ))
         // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
@@ -190,7 +178,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             !right_collapsed,
             "折叠 / 展开右栏",
             colors,
-            panel_icon(false, colors.foreground),
+            panel_toggle_icon(false, !right_collapsed, colors),
             on_toggle_right,
         ))
         .when(show_theme, |this| {
@@ -280,14 +268,42 @@ fn logo(colors: BarColors) -> AnyElement {
         .into_any_element()
 }
 
-/// 侧栏 / 右栏折叠图标：与 Tauri2 的 `PanelLeftIcon` / `PanelRightIcon` 同一份 SVG。
-fn panel_icon(left: bool, color: Hsla) -> AnyElement {
-    let icon = if left {
-        icons::panel_left(18.)
+/// 侧栏 / 右栏折叠图标：展开状态下用主题色描边并填充较窄的一侧。
+fn panel_toggle_icon(left: bool, on: bool, colors: BarColors) -> AnyElement {
+    let line = if on { colors.accent } else { colors.muted };
+    let mut frame = div()
+        .relative()
+        .w(px(18.))
+        .h(px(14.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(line);
+    if on {
+        let fill = div()
+            .absolute()
+            .top(px(1.))
+            .bottom(px(1.))
+            .w(px(5.))
+            .rounded(px(1.))
+            .bg(colors.accent);
+        frame = frame.child(if left {
+            fill.left(px(1.))
+        } else {
+            fill.right(px(1.))
+        });
+    }
+    let divider = div()
+        .absolute()
+        .top(px(1.))
+        .bottom(px(1.))
+        .w(px(1.))
+        .bg(line);
+    frame = frame.child(if left {
+        divider.left(px(6.))
     } else {
-        icons::panel_right(18.)
-    };
-    icon.text_color(color).into_any_element()
+        divider.right(px(6.))
+    });
+    frame.into_any_element()
 }
 
 /// 明暗主题图标（Tauri2 的 `SunIcon` / `MoonIcon`）。

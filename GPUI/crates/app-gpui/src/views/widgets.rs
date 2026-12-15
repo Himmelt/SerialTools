@@ -59,6 +59,21 @@ pub fn segmented<F>(
 where
     F: Fn(&str, &mut Window, &mut App) + 'static,
 {
+    segmented_disabled(id, options, current, false, cx, on_pick)
+}
+
+/// 分段控件（可禁用）：已连接时禁止切换接口类型。
+pub fn segmented_disabled<F>(
+    id: &'static str,
+    options: &[(&str, &str)],
+    current: &str,
+    disabled: bool,
+    cx: &App,
+    on_pick: F,
+) -> impl IntoElement
+where
+    F: Fn(&str, &mut Window, &mut App) + 'static,
+{
     let theme = cx.design();
     let on_pick = Rc::new(on_pick);
     let mut row = div()
@@ -68,7 +83,8 @@ where
         .gap(px(2.))
         .p(px(2.))
         .rounded(theme.metrics.radius_ctl)
-        .bg(theme.colors.ctl);
+        .bg(theme.colors.ctl)
+        .when(disabled, |this| this.opacity(0.55));
 
     for (value, label) in options {
         let value = value.to_string();
@@ -91,9 +107,11 @@ where
                 })
                 .when(!on, |this| this.text_color(theme.colors.dim))
                 .text_size(px(12.))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.text_color(theme.colors.text))
-                .on_click(move |_, window, cx| call(&value, window, cx))
+                .when(!disabled, |this| {
+                    this.cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.text_color(theme.colors.text))
+                        .on_click(move |_, window, cx| call(&value, window, cx))
+                })
                 .child(label.to_string()),
         );
     }
@@ -141,6 +159,17 @@ pub fn text_button(
     cx: &App,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    text_button_with(id, label, false, cx, handler)
+}
+
+/// 小号文字按钮（可禁用）。
+pub fn text_button_with(
+    id: impl Into<ElementId>,
+    label: &str,
+    disabled: bool,
+    cx: &App,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let theme = cx.design();
     div()
         .id(id)
@@ -153,9 +182,12 @@ pub fn text_button(
         .rounded(theme.metrics.radius_ctl)
         .text_size(px(12.))
         .text_color(theme.colors.dim)
-        .cursor(CursorStyle::PointingHand)
-        .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
-        .on_click(handler)
+        .when(!disabled, |this| {
+            this.cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                .on_click(handler)
+        })
+        .when(disabled, |this| this.opacity(0.55))
         .child(label.to_string())
 }
 
@@ -201,6 +233,7 @@ pub fn input_field(
     label: &str,
     state: &Entity<gpui_kit::component::input::InputState>,
     unit: Option<&str>,
+    disabled: bool,
     cx: &App,
 ) -> Div {
     let theme = cx.design();
@@ -213,7 +246,7 @@ pub fn input_field(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(crate::components::text_input(state, cx)),
+                .child(crate::components::text_input(state, cx).disabled(disabled)),
         )
         .when_some(unit.map(|u| u.to_string()), |this, unit| {
             this.child(

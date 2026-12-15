@@ -7,6 +7,8 @@
 use std::sync::Arc;
 
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::DesignTheme as _;
@@ -18,6 +20,18 @@ pub fn switch_row(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     checked: bool,
+    cx: &App,
+    on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    switch_row_disabled(id, label, checked, false, cx, on_change)
+}
+
+/// 「标签 + 开关」一行（可禁用）。
+pub fn switch_row_disabled(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
     cx: &App,
     on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
@@ -35,18 +49,22 @@ pub fn switch_row(
         .items_center()
         .justify_between()
         .gap(px(8.))
+        .when(disabled, |this| this.opacity(0.55))
         .child(
             div()
                 .id(label_id)
                 .text_size(px(12.5))
                 .text_color(theme.colors.text)
-                .cursor(CursorStyle::PointingHand)
-                .on_click(move |_, window, cx| on_label(!checked, window, cx))
+                .when(!disabled, |this| {
+                    this.cursor(CursorStyle::PointingHand)
+                        .on_click(move |_, window, cx| on_label(!checked, window, cx))
+                })
                 .child(label),
         )
         .child(
             Switch::new(id)
                 .checked(checked)
+                .disabled(disabled)
                 .color(theme.accent)
                 .accessibility_label(accessible)
                 .on_change(move |value, window, cx| on_change(*value, window, cx)),
