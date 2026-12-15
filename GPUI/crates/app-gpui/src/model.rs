@@ -81,6 +81,8 @@ pub enum ConfirmRequest {
         id: String,
         name: String,
         waiting: bool,
+        /// 是否仍在连接 / 监听中（false 表示普通未连接选项卡）
+        open: bool,
     },
     /// 删除预设
     DeletePreset { id: String, name: String },
@@ -100,7 +102,8 @@ impl ConfirmRequest {
                     format!("有 {open_count} 个接口仍在连接/监听中")
                 }
             }
-            Self::CloseSession { .. } => "强制关闭选项卡？".into(),
+            Self::CloseSession { open: true, .. } => "强制关闭选项卡？".into(),
+            Self::CloseSession { open: false, .. } => "关闭选项卡？".into(),
             Self::DeletePreset { .. } => "删除预设？".into(),
             Self::DeleteHistoryFile { .. } => "删除这个历史文件？".into(),
             Self::ClearHistoryFiles { count } => {
@@ -116,10 +119,20 @@ impl ConfirmRequest {
     pub fn description(&self) -> String {
         match self {
             Self::ExitApp { .. } => "退出会断开所有连接；正在录制的会话会停止，已写入的部分不会丢失。\n\n确定关闭并退出吗？".into(),
-            Self::CloseSession { name, waiting, .. } => format!(
+            Self::CloseSession {
+                name,
+                waiting,
+                open: true,
+                ..
+            } => format!(
                 "「{name}」仍处于{}状态。关闭选项卡会先断开连接。",
                 if *waiting { "监听中" } else { "连接" }
             ),
+            Self::CloseSession {
+                name,
+                open: false,
+                ..
+            } => format!("确定关闭「{name}」选项卡吗？该会话的配置与发送预设会被移除。"),
             Self::DeletePreset { name, .. } => format!("确定删除预设「{name}」吗？"),
             Self::DeleteHistoryFile { name, .. } => {
                 format!("「{name}」将被删除，无法恢复。")
@@ -133,7 +146,8 @@ impl ConfirmRequest {
     pub fn confirm_text(&self) -> &'static str {
         match self {
             Self::ExitApp { .. } => "关闭并退出",
-            Self::CloseSession { .. } => "断开并关闭",
+            Self::CloseSession { open: true, .. } => "断开并关闭",
+            Self::CloseSession { open: false, .. } => "关闭",
             Self::DeletePreset { .. } => "删除",
             Self::DeleteHistoryFile { .. } | Self::ClearHistoryFiles { .. } => "删除",
         }
@@ -790,23 +804,22 @@ impl AppModel {
         std::mem::take(&mut self.suppress_session_click)
     }
 
-    /// 请求关闭会话：仍在连接时先弹确认框，否则直接关闭。
+    /// 请求关闭会话：无论是否已连接，都先弹确认框。
     pub fn request_close_session(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.sessions.len() <= 1 {
             self.toast("至少保留一个选项卡", cx);
             return;
         }
         let Some(s) = self.session(id) else { return };
-        if s.status != ConnStatus::Idle {
-            self.confirm = Some(ConfirmRequest::CloseSession {
-                id: id.to_string(),
-                name: Self::display_name(s),
-                waiting: s.status == ConnStatus::Waiting,
-            });
-            cx.notify();
-            return;
-        }
-        self.close_session(id, cx);
+        let waiting = s.status == ConnStatus::Waiting;
+        let open = s.status != ConnStatus::Idle || self.connecting.contains(id);
+        self.confirm = Some(ConfirmRequest::CloseSession {
+            id: id.to_string(),
+            name: Self::display_name(s),
+            waiting,
+            open,
+        });
+        cx.notify();
     }
 
     pub fn close_session(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2293,7 +2306,18 @@ mod tests {
             id: "s".into(),
             name: "COM3".into(),
             waiting: false,
+            open: true,
         };
         assert!(c.description().contains("COM3"));
+        assert_eq!(c.title(), "强制关闭选项卡？");
+        let c = ConfirmRequest::CloseSession {
+            id: "s".into(),
+            name: "接口 2".into(),
+            waiting: false,
+            open: false,
+        };
+        assert_eq!(c.title(), "关闭选项卡？");
+        assert_eq!(c.confirm_text(), "关闭");
+        assert!(c.description().contains("接口 2"));
     }
 }
