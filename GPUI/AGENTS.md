@@ -132,7 +132,7 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 | 窗口变矮时卡片被压扁，按钮压到下一张卡上 | 非 `grow` 的 `Card` 要 `flex_none()`：按内容撑高、由列滚动，而不是被 flex 压缩 |
 | 点击面板按钮 panic：`cannot update LogPanel while it is already being updated` | 面板内事件的回调里不能直接 `model.update`（模型会再回头更新面板）；用 `App::defer` 排到本轮更新之后 |
 | 关闭断帧时接收记录累积成多行文本，时间戳/RX 标签整体消失 | 日志行不能用 `items_baseline`：正文变成多行后，时间戳/标签被对齐到整段文本的末行基线（常常在行外被裁掉）。改用 `items_start` + 首行等高盒垂直居中；同时行高估算要按 `\n` 分段累加（`hard_line_metrics`），否则声明高度小于实际内容，多出来的行被 `overflow_hidden` 裁掉 |
-| 日志内容溢出却没有纵向滚动条 | `Scrollbar` 默认 `ScrollbarMode::Scrolling`（只在滚动时淡入、随后消失），看起来就像没有滚动条；日志区要用 `ScrollbarMode::Always` |
+| 日志内容溢出却没有纵向滚动条 | 旧实现（`v_virtual_list` + 手接 `Scrollbar`）的滚动条数据源是元素回写的 `ScrollHandle`：布局未稳定时 `max_offset` 会给出异常值，偏移写越界后滑块被顶出视口，只剩一条淡色轨道。**现在改用 GPUI 原生 `list()` + `ListState`**（`Scrollbar::vertical(&list_state)`），内容高与偏移都是实时查询，且滑块设了 40px 最小长度（关闭断帧时内容高可达视口百倍，按比例的滑块只有几像素） |
 | 相邻 RX/TX 行的同色底连成一大片，看不出行边界 | 行底色不能直接铺满整行高度；用绝对定位的底色层上下各收 1 px（行本身保持 `py(pad_y)`），这样相邻行之间会留一条细缝 |
 | 日志拖选很卡、偶尔选不中 | **不要**把窗口级选区（`SelectableText` / `TextSelection`）接到日志行上：日志是追加流，行元素每帧都可能被虚拟列表重建，共享句柄的投影文本会随绘制顺序反复翻转（拖动卡顿、复制只拿到最后一行），每行一个独立句柄又会随滚动/裁头让锚点漂移。日志选区改为自绘的终端式选区（见 `views/log_selection.rs`），行内用 `StyledText` 的 `background_color` 上色，详见 `docs/log-editor-handoff.md` |
 | 定时发送时拖到日志底部边缘，进程直接消失（事件日志 `0xc0000409` / BEX64） | 边缘自动滚动里写了 `(cur + step).clamp(max_offset, 0.0)`。`ScrollHandle::max_offset()` 在布局未稳定时会给出**正数**（内容高已量到、视口高还是 0），`f32::clamp` 于是因 `min > max` panic；release 下绘制/事件期 panic 是 fail-fast abort，连 panic 信息都留不下（要开 `SERIALTOOLS_DEBUG_LOG=1` 才抓得到）。夹紧前先把下界压到 0：`let lower = max.min(0.0)` |
@@ -165,8 +165,12 @@ exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
 细线焦点框、按钮悬浮提示、搜索「全字匹配」下划线图标、侧栏底部左对齐与分隔线、
 重命名输入框只占图标之后、侧栏 / 右栏收起展开动画、
 日志正文用**终端式选区**（`views/log_selection.rs`：端点存「行号 + 行内显示字节列」，
-不是 GPUI 的窗口选区；命中测试 `pos_at` / `pos_in_text`、上色用 `StyledText` 的背景色、
-`Ctrl+C` 与右键「复制」走 `copy_text`，边缘拖动有 16 ms 心跳自动滚动）、
+不是 GPUI 的窗口选区；命中测试走 `ListState::bounds_for_item` + `pos_in_text`、
+上色用 `StyledText` 的背景色、`Ctrl+C` 与右键「复制」走 `copy_text`，
+边缘拖动有 16 ms 心跳自动滚动）、
+**日志列表用 GPUI 原生 `list()` + `ListState`**（行高由列表自己测量，
+`FollowMode::Tail` 负责贴底跟随，滚动条用 `Scrollbar::vertical(&list_state)`
+——`ListState` 实现了 `ScrollbarHandle`，内容高是实时算的，不会再出现「偏移越界把滑块顶出视口」），
 关闭自动换行后的横向滚动（横向视口 + `ScrollableMask` + 横向滚动条）、
 断帧规则统一为三条（空闲 20 ms 默认开 / 间隔 50 ms 默认关 / 自定义起止标记默认关，
 旧 `gap`/`delimiter` 配置自动迁移）、日志行按首行对齐 + 硬换行计入行高（修复接收数据时间戳丢失）。

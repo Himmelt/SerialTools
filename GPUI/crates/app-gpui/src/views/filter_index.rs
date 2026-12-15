@@ -34,6 +34,7 @@ impl FilterIndex {
     }
 
     /// 结构版本号：每次重建 / 插入 / 移除都自增。
+    #[allow(dead_code)]
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
@@ -44,6 +45,7 @@ impl FilterIndex {
     }
 
     /// 缓冲行号 → 显示行号。
+    #[allow(dead_code)]
     pub fn position(&self, buffer_ix: usize) -> Option<usize> {
         self.visible.binary_search(&(buffer_ix as u32)).ok()
     }

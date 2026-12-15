@@ -46,7 +46,7 @@ pub enum SearchFlag {
 }
 
 /// 编译好的查询。
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SearchQuery {
     /// `None` 表示不搜索（空查询或非法正则）
     matcher: Option<Regex>,

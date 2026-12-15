@@ -328,9 +328,29 @@ Zed 自己的终端面板也是 **GPUI + 自绘网格**，没有用 Editor。日
 顺带修掉一个性能问题：右键菜单的复制文本原先在 `render` 里每帧预拼（大选区每帧几十 MB，
 表现为定时发送时滚动卡顿）；现在渲染时只判断「有没有选区」，文本在点击回调里用 `Entity` 现取。
 
-### 9.7 现状与遗留
+### 9.7 换方向：改用 GPUI 原生列表（当前实现）
+
+`v_virtual_list` + 手接 `Scrollbar` 的组合踩了两个系统性坑：滚动条数据源是元素回写的
+`ScrollHandle`（布局未稳定时 `max_offset` 异常 → 偏移越界 → 滑块被顶出视口），贴底跟随要自己
+实现（`is_at_bottom` 判错 → 滚动被拽回）。现在换成 GPUI 原生 `list()` + `ListState`：
+
+- 行高由列表测量（`list()` 的 `render_item` 直接返回行元素，不再自己维护 `size_vec`）；
+- 贴底跟随由 `FollowMode::Tail` 负责，滚轮上滚自动暂停、滚回末尾自动恢复；
+- 滚动条用 `Scrollbar::vertical(&list_state)`（`ListState` 实现了 `ScrollbarHandle`，
+  内容高实时计算），滑块最小 40px；
+- 追加用 `list.splice(item_count..item_count, n)`、裁头 `splice(0..evicted, 0)`、
+  续写行 `remeasure_items(ix..ix+1)`；**过滤模式下每批直接 `reset(row_count())`**
+  （显示行与缓冲行不是一回事，逐行推算不划算）；
+- 命中测试用 `ListState::bounds_for_item(ix)` 问「这一行在窗口里的矩形」，列仍由
+  `pos_in_text` 估算；行渲染闭包拿不到 `&self`，所以行数据与样式打包成 `RowCtx`
+  （`buffer` / `filter_index` 用 `Rc<RefCell<_>>` 共享）。
+
+实测（50ms/行持续灌数据）：跟随紧贴 RX/38、右侧滑块可见、跨行拖选高亮正常、进程稳定。
+
+### 9.8 现状与遗留
 
 - `views/log_editor.rs` 保留编译但**不接线**（`#![allow(dead_code)]`），仅作参考，
   不要再往里打补丁；
 - 未覆盖：30 万行裁头区间的手感复核；关闭自动换行 + 超长行的命中精度
-  （列宽是估算值，误差在一个字符内）。
+  （列宽是估算值，误差在一个字符内）；关闭断帧导致单条记录累积成 MB 级文本时，
+  整行渲染与排版本身仍会变慢（既有问题，与列表实现无关）。

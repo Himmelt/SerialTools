@@ -13,15 +13,14 @@
 //!
 //! `item_sizes` 的维护策略见 [`LogPanel::sync_sizes`]。
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::async_util::Receiver;
-use gpui_kit::base::{
-    v_virtual_list, ScrollableMask, Scrollbar, ScrollbarMode, VirtualListScrollHandle,
-};
+use gpui_kit::base::{ScrollableMask, Scrollbar, ScrollbarMode};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -43,8 +42,6 @@ use super::log_selection::{LogSelection, Pos};
 
 /// 合并窗口：约 60 fps。窗口内到达的所有批次合成一次刷新。
 pub const FLUSH_WINDOW: Duration = Duration::from_millis(16);
-/// 距底部多少像素以内算「贴底」（与 Tauri2 的 `< 60` 一致）。
-pub const STICK_THRESHOLD_PX: f32 = 60.0;
 /// 行高 = 字号 × 该系数，取整（与 Tauri2 的 `--ln-lh` 同源）。
 pub const LINE_HEIGHT_RATIO: f32 = 1.55;
 /// 等宽字体字符宽度占字号的估算比例（仅用于换行模式估算行高）。
@@ -202,11 +199,6 @@ impl RowStyle {
                 ..parse_color(&settings.accent, "#5b4be0")
             },
         }
-    }
-
-    /// 单行（不折行）时的行盒高度。
-    fn base_row_h(&self) -> f32 {
-        self.line_h + 2.0 * self.pad_y
     }
 
     /// 不可见字符标签的前景 / 背景色（`LF` / `CR` 单独配色，其余共用一套）。
@@ -394,24 +386,6 @@ fn col_in_line(seg: &str, x: f32, skip: usize, limit: usize, font_size: f32) -> 
         bytes += ch.len_utf8();
     }
     bytes
-}
-
-/// 内容坐标 y → （显示行号, 该行顶端的内容 y）。
-///
-/// 行高逐行不等，只能累加；越界时向首 / 末行吸附（拖到视口外选区仍继续延伸）。
-fn row_at_content_y(sizes: &[Size<Pixels>], content_y: f32) -> Option<(usize, f32)> {
-    if sizes.is_empty() {
-        return None;
-    }
-    let mut top = 0.0f32;
-    for (ix, size) in sizes.iter().enumerate() {
-        if content_y < top + size.height.as_f32() {
-            return Some((ix, top));
-        }
-        top += size.height.as_f32();
-    }
-    let last = sizes.len() - 1;
-    Some((last, top - sizes[last].height.as_f32()))
 }
 
 /// 行内命中：显示文本 + 行内相对 y（正文顶端为 0）+ 相对正文起点的 x → 字节列。
@@ -621,22 +595,11 @@ pub fn fmt_ts(ms: u64, tz_offset_min: i32) -> String {
 
 // ── 面板 ────────────────────────────────────────────────────────────────
 
-/// 行尺寸表的度量指纹：任一项变化都要整表重算。
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct MetricsKey {
-    line_h: f32,
-    pad_y: f32,
-    wrap: bool,
-    invis: bool,
-    hex: bool,
-    ts: bool,
-    /// 视口宽度（换行估算用）
-    width: f32,
-}
-
 /// 日志面板。
 pub struct LogPanel {
-    buffer: LogBuffer,
+    /// 行数据用 `Rc<RefCell<_>>` 持有：虚拟列表的行渲染闭包在 `Render::render(&mut self)`
+    /// 期间被调用，拿不到 `&self`（面板正在被借用），只能通过共享句柄读行。
+    buffer: Rc<RefCell<LogBuffer>>,
     inbox: Arc<LogInbox>,
     /// 合并任务；必须持有，否则任务随 `Task` 一起被取消
     _pump: Task<()>,
@@ -656,27 +619,12 @@ pub struct LogPanel {
     tz_offset_min: i32,
     /// 累计收到的原始字节数
     total_bytes: u64,
-    scroll: VirtualListScrollHandle,
-    /// 自有的行尺寸表：与 `buffer` 下标一一对应，增量维护
-    size_vec: Vec<Size<Pixels>>,
-    /// 交给 `VirtualList` 的快照；行数与度量都不变时**保持同一个 `Rc`**，
-    /// 元素状态命中 `Rc::ptr_eq`，不触发 `VirtualList` 的 O(n) 前缀和重建
-    sizes: Rc<Vec<Size<Pixels>>>,
-    /// `sizes` 对应的 (显示行数, 度量, 过滤结构版本)
-    sizes_key: Option<(usize, MetricsKey, u64)>,
-    /// `size_vec` 对应的度量
-    size_vec_key: Option<MetricsKey>,
-    /// `size_vec` 里最宽的一行的内容宽度（关闭自动换行时决定内容区宽度）
+    /// 虚拟列表状态：行高由 GPUI 自己测量，滚动条 / 贴底跟随 / 头部裁剪都由它维护
+    list: ListState,
+    /// 当前缓冲里最宽的一行的内容宽度（关闭自动换行时决定内容区宽度）
     max_row_w: f32,
     /// 横向滚动：关闭自动换行时内容区可能宽于视口
     h_scroll: ScrollHandle,
-    /// 上一帧的纵向滚动偏移：用来判断滚动是否已经停下来（停下来才做取整）
-    last_scroll_y: Option<f32>,
-    /// 用户是否主动滚动过日志区。
-    ///
-    /// 不能只看「是否贴底」：空面板刚接入数据时偏移还停在 0、`max_offset` 却已经变大，
-    /// 会被误判成「用户上滚了」而停止跟随。滚轮一旦动过就置位，滚回底部再清掉。
-    user_scrolled: bool,
     /// 终端式选区：坐标存在缓冲里（行号 + 行内字节列），滚动 / 头部裁剪都不会失效
     selection: Option<LogSelection>,
     /// 左键是否按下（拖动中）
@@ -697,11 +645,9 @@ pub struct LogPanel {
     /// 是否只显示命中行
     filter_on: bool,
     /// 过滤后的显示行表（仅 `filter_on && search.is_active()` 时生效）
-    filter_index: FilterIndex,
-    /// 缓冲头部被裁剪、但尺寸表还没扣减的显示行数
-    pending_head_drop: usize,
-    /// 下一次尺寸同步强制整表重算（查询 / 过滤变化后显示行整体换了一批）
-    sizes_dirty: bool,
+    ///
+    /// 与 `buffer` 一样用 `Rc<RefCell<_>>`：行渲染闭包要按显示行号查缓冲行号。
+    filter_index: Rc<RefCell<FilterIndex>>,
     // ── 工具栏动作 ──────────────────────────────────────────────────────
     /// 所在会话的模型（工具栏按钮经由它调动作）
     model: Option<Entity<AppModel>>,
@@ -717,7 +663,7 @@ impl LogPanel {
         let (inbox, rx) = LogInbox::new();
         let style = RowStyle::new(&settings);
         let palette = LogPalette::for_theme(settings.theme);
-        let buffer = LogBuffer::new(settings.log_max_lines);
+        let buffer = Rc::new(RefCell::new(LogBuffer::new(settings.log_max_lines)));
         let pump = Self::start_pump(rx, cx);
         Self {
             buffer,
@@ -733,15 +679,14 @@ impl LogPanel {
             pending_count: 0,
             tz_offset_min: 0,
             total_bytes: 0,
-            scroll: VirtualListScrollHandle::new(),
-            size_vec: Vec::new(),
-            sizes: Rc::new(Vec::new()),
-            sizes_key: None,
-            size_vec_key: None,
+            list: {
+                let list = ListState::new(0, ListAlignment::Top, px(400.));
+                // 贴底跟随：追加新行时若正在看末尾就自动跟到最新
+                list.set_follow_mode(FollowMode::Tail);
+                list
+            },
             max_row_w: 0.0,
             h_scroll: ScrollHandle::new(),
-            last_scroll_y: None,
-            user_scrolled: false,
             selection: None,
             dragging: false,
             drag_pos: None,
@@ -752,9 +697,7 @@ impl LogPanel {
             search_opts: SearchOptions::default(),
             search: SearchQuery::default(),
             filter_on: false,
-            filter_index: FilterIndex::new(),
-            pending_head_drop: 0,
-            sizes_dirty: false,
+            filter_index: Rc::new(RefCell::new(FilterIndex::new())),
             model: None,
             _model_sub: None,
             sid: None,
@@ -801,37 +744,90 @@ impl LogPanel {
         self.model = Some(model);
     }
 
-    /// 合并窗口到期：取走收件箱 → 一次写入缓冲 → 一次 `notify`。
+    /// 合并窗口到期：取走收件箱 → 一次写入缓冲 → 把增删告诉虚拟列表 → 一次 `notify`。
     fn flush_inbox(&mut self, cx: &mut Context<Self>) {
         let (lines, bytes) = self.inbox.take();
         self.total_bytes += bytes as u64;
         if lines.is_empty() {
             return;
         }
-        // 先按「当前实际位置」判定是否贴底：用户上滚后这里会变成 false；
-        // 用户还没主动滚过时无条件跟随（空面板接入数据的那一帧偏移仍在 0）。
-        let at_bottom = !self.user_scrolled || self.is_at_bottom();
-        let start = self.buffer.len();
-        let outcome = self.buffer.extend(lines);
+        let start = self.buffer.borrow().len();
+        let outcome = self.buffer.borrow_mut().extend(lines);
         self.apply_batch_to_filter(start, &outcome);
         // 头部被裁掉时选区跟着上移；整段都在被裁掉的头部就作废
         self.evict_selection(outcome.evicted);
-        let dropped_px = self.sync_sizes();
-        // 续写行会改变折行行数。只处理换行模式：关闭换行时行高按硬换行段数算，
-        // 而断帧关闭时一条记录会不断变长，每批重算整行会把帧时间打满（O(n²)）。
-        if self.recv.wrap {
-            for &ix in &outcome.changed {
-                self.refresh_row_size(ix as usize);
+        // 同步虚拟列表：先裁头、再追加、最后把被覆盖的行标记为待重新测量。
+        // 追加位置一律按列表自己的行数算，不拿缓冲行数推算：过滤生效时两者不是一回事。
+        // 贴底跟随由 `FollowMode::Tail` 自己处理，不需要手工写偏移。
+        if outcome.evicted > 0 {
+            self.list.splice(0..outcome.evicted, 0);
+        }
+        if self.filtering() {
+            // 过滤模式下命中行数变化是「可能命中 / 可能不命中」，逐行推算不划算，整表重置
+            let rows = self.row_count();
+            self.list.reset(rows);
+        } else if outcome.appended > 0 {
+            let at = self.list.item_count();
+            self.list.splice(at..at, outcome.appended);
+        }
+        if !outcome.changed.is_empty() && !self.filtering() {
+            let mut rows: Vec<usize> = outcome.changed.iter().map(|ix| *ix as usize).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            for ix in rows {
+                self.list.remeasure_items(ix..ix + 1);
             }
         }
-        // 拖选期间不强制贴底：定时发送时每批都把偏移写到底，拖选会跟着整屏抖；
-        // 裁头补偿仍然要做，否则可视内容会整块上跳。
-        if at_bottom && !self.dragging {
-            self.follow_bottom();
-        } else if dropped_px > 0.0 {
-            self.compensate_scroll(dropped_px);
-        }
+        self.refresh_max_row_w(&outcome);
         cx.notify();
+    }
+
+    /// 维护「内容区宽度」（关闭自动换行时的横向滚动范围）。
+    ///
+    /// 追加 / 覆盖行时增量更新；裁头可能把最宽的行丢掉，此时整表重扫一次（只在裁头批次发生）。
+    fn refresh_max_row_w(&mut self, outcome: &AppendOutcome) {
+        if self.recv.wrap {
+            self.max_row_w = 0.0;
+            return;
+        }
+        let buffer = self.buffer.borrow();
+        let mut max = self.max_row_w;
+        if outcome.evicted > 0 {
+            max = 0.0;
+            for ix in 0..buffer.len() {
+                if let Some(line) = buffer.get(ix) {
+                    max = max.max(row_width(
+                        self.invis,
+                        self.recv.hex,
+                        self.style.font_size,
+                        line,
+                    ));
+                }
+            }
+        } else {
+            let from = buffer.len().saturating_sub(outcome.appended);
+            for ix in from..buffer.len() {
+                if let Some(line) = buffer.get(ix) {
+                    max = max.max(row_width(
+                        self.invis,
+                        self.recv.hex,
+                        self.style.font_size,
+                        line,
+                    ));
+                }
+            }
+            for &ix in &outcome.changed {
+                if let Some(line) = buffer.get(ix as usize) {
+                    max = max.max(row_width(
+                        self.invis,
+                        self.recv.hex,
+                        self.style.font_size,
+                        line,
+                    ));
+                }
+            }
+        }
+        self.max_row_w = max;
     }
 
     // ── 过滤表维护 ──────────────────────────────────────────────────────
@@ -844,33 +840,36 @@ impl LogPanel {
     /// 显示行数：过滤生效时是命中行数，否则是缓冲行数。
     fn row_count(&self) -> usize {
         if self.filtering() {
-            self.filter_index.len()
+            self.filter_index.borrow().len()
         } else {
-            self.buffer.len()
+            self.buffer.borrow().len()
         }
     }
 
-    /// 显示行 → 日志行。
-    fn line_at(&self, ix: usize) -> Option<&LogLine> {
+    /// 显示行 → 日志行（克隆一份；可见行只有几十条，开销可忽略）。
+    fn line_at(&self, ix: usize) -> Option<LogLine> {
+        let buffer = self.buffer.borrow();
         if self.filtering() {
             self.filter_index
+                .borrow()
                 .get(ix)
-                .and_then(|buffer_ix| self.buffer.get(buffer_ix))
+                .and_then(|buffer_ix| buffer.get(buffer_ix))
+                .cloned()
         } else {
-            self.buffer.get(ix)
+            buffer.get(ix).cloned()
         }
     }
 
     /// 按当前查询整表重建过滤结果。
     fn rebuild_filter(&mut self) {
         if !self.filtering() {
-            self.filter_index.clear();
+            self.filter_index.borrow_mut().clear();
             return;
         }
-        let buffer = &self.buffer;
-        let search = &self.search;
+        let buffer = self.buffer.borrow();
+        let search = self.search.clone();
         let hex = self.recv.hex;
-        self.filter_index.rebuild(buffer.len(), |ix| {
+        self.filter_index.borrow_mut().rebuild(buffer.len(), |ix| {
             buffer
                 .get(ix)
                 .is_some_and(|line| search.is_match(body_of(line, hex)))
@@ -883,12 +882,13 @@ impl LogPanel {
             return;
         }
         let evicted = outcome.evicted;
+        let mut filter = self.filter_index.borrow_mut();
         if evicted > 0 {
-            self.pending_head_drop += self.filter_index.on_evict(evicted);
+            filter.on_evict(evicted);
         }
 
-        let buffer = &self.buffer;
-        let search = &self.search;
+        let buffer = self.buffer.borrow();
+        let search = self.search.clone();
         let hex = self.recv.hex;
         let hit = |ix: usize| {
             buffer
@@ -898,12 +898,12 @@ impl LogPanel {
 
         // 续写行可能翻转命中状态：就地插入 / 移除，避免整表重建
         for &ix in &outcome.changed {
-            self.filter_index.update(ix as usize, hit(ix as usize));
+            filter.update(ix as usize, hit(ix as usize));
         }
 
         // 新增行紧跟在缓冲末尾（头部裁剪已由 on_evict 处理）
         let from = start.saturating_sub(evicted);
-        self.filter_index.on_append(from, self.buffer.len(), hit);
+        filter.on_append(from, buffer.len(), hit);
     }
 
     // ── 状态入口 ────────────────────────────────────────────────────────
@@ -916,16 +916,24 @@ impl LogPanel {
         self.invis = settings.invis;
         self.style = RowStyle::new(settings);
         self.palette = LogPalette::for_theme(settings.theme);
-        let evicted = self.buffer.set_max_lines(settings.log_max_lines);
-        if evicted > 0 && self.filtering() {
-            self.pending_head_drop += self.filter_index.on_evict(evicted);
+        let evicted = self
+            .buffer
+            .borrow_mut()
+            .set_max_lines(settings.log_max_lines);
+        if evicted > 0 {
+            if self.filtering() {
+                self.filter_index.borrow_mut().on_evict(evicted);
+            }
+            self.list.splice(0..evicted, 0);
         }
         if text_changed {
             self.selection = None;
         } else {
             self.evict_selection(evicted);
         }
-        let _ = self.sync_sizes();
+        // 字号 / 行内边距变化会改变每个行的高度，交给列表全部重测
+        self.list.remeasure();
+        self.max_row_w = self.recompute_max_row_w();
         cx.notify();
     }
 
@@ -950,7 +958,9 @@ impl LogPanel {
             // 回到换行模式：横向偏移没有意义，归零后内容宽回落到视口宽
             self.h_scroll.set_offset(point(px(0.), px(0.)));
         }
-        let _ = self.sync_sizes();
+        self.list.remeasure();
+        self.max_row_w = self.recompute_max_row_w();
+        self.list.reset(self.row_count());
         cx.notify();
     }
 
@@ -971,36 +981,18 @@ impl LogPanel {
         // 收件箱里可能还有本帧尚未合并的行；一起丢弃，避免清屏后旧行复活。
         self.inbox.clear();
         self.total_bytes = 0;
-        self.buffer.clear();
-        self.filter_index.clear();
-        self.pending_head_drop = 0;
-        self.sizes_key = None;
+        self.buffer.borrow_mut().clear();
+        self.filter_index.borrow_mut().clear();
         self.max_row_w = 0.0;
         self.selection = None;
         self.h_scroll.set_offset(point(px(0.), px(0.)));
-        let _ = self.sync_sizes();
+        self.list.reset(0);
         cx.notify();
     }
 
     /// 累计收到的原始字节数。
     pub fn total_bytes(&self) -> u64 {
         self.total_bytes
-    }
-
-    /// 当前是否贴底。
-    ///
-    /// `ScrollHandle::max_offset` 是**可滚动总量**（正值，= 内容高 - 视口高），
-    /// 偏移则在 `[-max_offset, 0]` 之间取值；贴底时 `offset == -max_offset`，
-    /// 因此「距底部还有多少像素」是 `max + cur`（cur 为负）。
-    /// 内容不超过视口时（`max == 0`）永远算贴底，否则「空面板 → 第一批数据」
-    /// 会因为偏移还停在 0 而被判成「用户上滚了」，从此不再跟随。
-    pub fn is_at_bottom(&self) -> bool {
-        let max = self.scroll.max_offset().y.as_f32();
-        if max <= 0.0 {
-            return true;
-        }
-        let cur = self.scroll.offset().y.as_f32();
-        (max + cur) <= STICK_THRESHOLD_PX
     }
 
     // ── 搜索 / 过滤 ─────────────────────────────────────────────────────
@@ -1088,8 +1080,6 @@ impl LogPanel {
         self.rebuild_filter();
         self.selection = None;
         self.reset_scroll_top();
-        self.sizes_dirty = true;
-        let _ = self.sync_sizes();
         cx.notify();
     }
 
@@ -1105,13 +1095,17 @@ impl LogPanel {
         self.rebuild_filter();
         self.selection = None;
         self.reset_scroll_top();
-        self.sizes_dirty = true;
-        let _ = self.sync_sizes();
         cx.notify();
     }
 
+    /// 显示行整体换了一批（搜索 / 过滤）：列表按新的行数重置并回到顶部。
     fn reset_scroll_top(&mut self) {
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        let rows = self.row_count();
+        self.list.reset(rows);
+        self.list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
         self.h_scroll.set_offset(point(px(0.), px(0.)));
     }
 
@@ -1119,13 +1113,13 @@ impl LogPanel {
 
     /// 日志视口（横向滚动容器）的布局范围。
     ///
-    /// 关闭自动换行时虚拟列表本身比视口宽，不能用它的 `bounds()` 判断「指针是否在日志区」。
+    /// 关闭自动换行时列表本身比视口宽，不能用列表的 bounds 判断「指针是否在日志区」。
     fn viewport_bounds(&self) -> Bounds<Pixels> {
         let bounds = self.h_scroll.bounds();
         if bounds.size.width > px(0.) {
             bounds
         } else {
-            self.scroll.bounds()
+            self.list.viewport_bounds()
         }
     }
 
@@ -1137,52 +1131,6 @@ impl LogPanel {
     /// 内容区宽度：关闭自动换行时取最宽的一行，且不小于视口宽。
     fn content_width(&self) -> f32 {
         self.max_row_w.max(self.viewport_width())
-    }
-
-    /// 贴底：把偏移直接写成「可滚动总量」的负数，并向零取整。
-    ///
-    /// 用 `max_offset`（虚拟列表自己的权威值）而不是自算的 `content_h`：
-    /// 两者可能差一帧（尺寸表刚追加、元素还没按新尺寸重排），自算值一旦偏大
-    /// 就会把偏移写到合法范围之外，滚动条的滑块会被顶出视口，看起来像「没有滚动条」。
-    fn follow_bottom(&mut self) {
-        let max = self.scroll.max_offset().y.as_f32();
-        if max <= 0.0 {
-            // 内容还没超过视口：顶部即底部。**不能**用 `scroll_to_bottom()`——
-            // 它按 `items_count` 定位末项，首帧 items_count 还是 0，会把视图钉在第 0 行。
-            self.scroll.set_offset(point(px(0.), px(0.)));
-            return;
-        }
-        self.scroll.set_offset(point(px(0.), px(-max.trunc())));
-    }
-
-    /// 头部丢弃 `dropped_px` 像素后把滚动位置下移同样的量，保持可视内容不动。
-    fn compensate_scroll(&mut self, dropped_px: f32) {
-        let cur = self.scroll.offset().y.as_f32();
-        let next = (cur + dropped_px).min(0.0);
-        self.scroll.set_offset(point(px(0.), px(next.trunc())));
-    }
-
-    /// 偏移带小数时向零取整。
-    ///
-    /// 只在**滚动停下来之后**取整：滚动过程中每帧取整会与虚拟列表自己的
-    /// 小数 `max_offset` 夹紧互相拉扯（贴底时尤其明显：取整后超出上限、下一帧
-    /// 被拉回小数上限，表现为每几行有一行上下微微抖动）。
-    /// 已经贴底时直接跳过：`max_offset` 本身带小数，任何整数偏移都不在合法范围内。
-    fn snap_scroll_offset(&mut self) {
-        let cur = self.scroll.offset().y.as_f32();
-        let prev = self.last_scroll_y.replace(cur);
-        if prev != Some(cur) {
-            return;
-        }
-        if cur.fract() == 0.0 {
-            return;
-        }
-        // 贴底判断用「距底部还剩多少」：max_offset 是正的可滚动总量，offset 为负
-        let max = self.scroll.max_offset().y.as_f32();
-        if (cur + max).abs() <= 1.0 {
-            return;
-        }
-        self.scroll.set_offset(point(px(0.), px(cur.trunc())));
     }
 
     // ── 选区 ────────────────────────────────────────────────────────────
@@ -1207,75 +1155,62 @@ impl LogPanel {
     }
 
     /// 一行的显示文本（正文 + 结尾符标签），与 [`body_render`] 渲染出来的完全一致。
-    ///
-    /// 选区的列号就落在这一段文本的字节下标上，所以命中和复制都用它。
     fn display_text(&self, line: &LogLine) -> String {
-        let mut out = String::new();
-        let body = self.body_text(line);
-        if self.invis {
-            for (_, seg) in invis_parts(body) {
-                out.push_str(&seg);
-            }
-        } else {
-            out.push_str(body);
-        }
-        for (_, seg) in invis_parts(line.eol.as_deref().unwrap_or("")) {
-            out.push_str(&seg);
-        }
-        out
-    }
-
-    /// 时间戳栏的宽度（关闭时间戳时为 0），不含它与方向标签之间的间距。
-    fn ts_width(&self) -> f32 {
-        if self.recv.ts {
-            TS_CHARS * self.style.font_size * CHAR_WIDTH_RATIO
-        } else {
-            0.0
-        }
+        display_text(line, self.invis, self.recv.hex)
     }
 
     /// 正文起点相对行左边缘的偏移：左内边距 + 时间戳 + 方向标签 + 各自的间距。
     fn text_left(&self) -> f32 {
-        ROW_PAD_X
-            + if self.recv.ts {
-                self.ts_width() + ROW_GAP
-            } else {
-                0.0
-            }
-            + self.style.tag_w
-            + ROW_GAP
+        text_left(self.recv.ts, self.style.font_size, self.style.tag_w)
     }
 
     /// 换行模式下一条视觉行能容纳的字符数（按字符宽估算）。
     fn chars_per_line(&self) -> f32 {
         let char_w = self.style.font_size * CHAR_WIDTH_RATIO;
-        let avail = (self.viewport_width() - self.text_left() - ROW_PAD_X).max(char_w);
+        let reserved = self.text_left() + ROW_PAD_X;
+        let avail = (self.viewport_width() - reserved).max(char_w);
         (avail / char_w).floor().max(1.0)
     }
 
     /// 指针位置 → 缓冲坐标（显示行号, 显示文本的字节列）。
     ///
-    /// 只求「够用」：字符宽度按 [`char_em`] 估算（与行高估算同源），指针跑到
-    /// 内容两端之外时向首 / 末行吸附，因此拖到视口外选区仍然继续延伸。
+    /// 行高由 GPUI 的列表测量，这里直接用 `bounds_for_item` 问「这一行在窗口里的位置」，
+    /// 不再自己维护尺寸表；指针落在视口上下之外时向首 / 末行吸附。
     fn pos_at(&self, position: Point<Pixels>) -> Option<Pos> {
-        if self.size_vec.is_empty() {
+        let viewport = self.list.viewport_bounds();
+        if viewport.size.height <= px(0.) || self.row_count() == 0 {
             return None;
         }
-        let viewport = self.scroll.bounds();
-        if viewport.size.height <= px(0.) {
-            return None;
+        // 从当前顶部行开始逐行问 bounds，直到越过指针（可见行只有几十条）
+        let start = self
+            .list
+            .logical_scroll_top()
+            .item_ix
+            .min(self.row_count() - 1);
+        let mut row = None;
+        for ix in start..self.row_count() {
+            let Some(bounds) = self.list.bounds_for_item(ix) else {
+                break;
+            };
+            if position.y < bounds.top() {
+                row = Some((ix, bounds));
+                break;
+            }
+            if position.y < bounds.bottom() {
+                row = Some((ix, bounds));
+                break;
+            }
+            row = Some((ix, bounds));
         }
-        let content_y = (position.y - viewport.top() - self.scroll.offset().y).as_f32();
-        let (row, row_top) = row_at_content_y(&self.size_vec, content_y)?;
+        let (row, bounds) = row?;
         let Some(line) = self.line_at(row) else {
             return Some(Pos::new(row, 0));
         };
-        let text = self.display_text(line);
-        let x = (position.x - self.viewport_bounds().left() - self.h_scroll.offset().x).as_f32()
-            - self.text_left();
+        let text = self.display_text(&line);
+        let x = position.x.as_f32() - bounds.left().as_f32() - self.text_left();
         let col = pos_in_text(
             &text,
-            content_y - row_top - self.style.pad_y,
+            position.y.as_f32() - bounds.top().as_f32() - self.style.pad_y,
             x,
             self.style.line_h,
             self.chars_per_line(),
@@ -1291,7 +1226,8 @@ impl LogPanel {
         if selection.is_empty() {
             return None;
         }
-        let text = selection.copy_text(|row| self.line_at(row).map(|line| self.display_text(line)));
+        let text =
+            selection.copy_text(|row| self.line_at(row).map(|line| self.display_text(&line)));
         (!text.is_empty()).then_some(text)
     }
 
@@ -1384,342 +1320,63 @@ impl LogPanel {
         let Some(position) = self.drag_pos else {
             return;
         };
-        let viewport = self.scroll.bounds();
+        let viewport = self.list.viewport_bounds();
         if viewport.size.height <= px(0.) {
             return;
         }
         let top = viewport.top().as_f32();
         let bottom = viewport.bottom().as_f32();
         let y = position.y.as_f32();
-        // 偏移越负越靠后：靠近上沿加、靠近下沿减
+        // 上沿往回滚、下沿继续往后滚
         let step = if y < top + EDGE_SCROLL_PX {
-            EDGE_SCROLL_STEP_PX
-        } else if y > bottom - EDGE_SCROLL_PX {
             -EDGE_SCROLL_STEP_PX
+        } else if y > bottom - EDGE_SCROLL_PX {
+            EDGE_SCROLL_STEP_PX
         } else {
             return;
         };
-        let cur = self.scroll.offset().y.as_f32();
-        // `ScrollHandle::max_offset` 是**正的可滚动总量**，偏移区间是 `[-max, 0]`。
-        // 早期把它当成下限直接 clamp 会因 min > max 触发 f32 的 panic（release 下 abort）。
-        let lower = -self.scroll.max_offset().y.as_f32();
-        let next = (cur + step).clamp(lower, 0.0);
-        if (next - cur).abs() < 0.5 {
-            return;
-        }
-        self.scroll.set_offset(point(px(0.), px(next)));
+        self.list.scroll_by(px(step));
         self.update_drag_focus(position, cx);
         cx.notify();
     }
 
-    // ── 行尺寸表 ────────────────────────────────────────────────────────
-
-    /// 把 `size_vec` 对齐到**显示行**（过滤生效时是命中行，否则是缓冲），
-    /// 并按需生成新的 `Rc` 快照。
-    ///
-    /// 返回本次因为**头部丢弃**而移除的高度（像素），供滚动补偿使用。
-    ///
-    /// 维护策略：
-    /// - 行数与度量都没变 → 直接返回，`sizes` 保持同一个 `Rc`（零成本）；
-    /// - 只是行数变化 → 在自有 `Vec` 上增量 `push` / 头部 `drain`；
-    /// - 度量变化（字号、换行、宽度…）或过滤结果整体换了 → 整表重算。
-    ///
-    /// 无论哪种情况，`Rc` 快照都只在**真正变化**时重建，不随每帧重建。
-    fn sync_sizes(&mut self) -> f32 {
-        let n = self.row_count();
-        let key = self.metrics_key();
-        let epoch = if self.filtering() {
-            self.filter_index.epoch()
-        } else {
-            0
-        };
-        let mut dropped = 0.0;
-
-        // 过滤模式下缓冲头部被裁剪：先按显示行扣掉尺寸表头部，再比对剩余部分
-        if self.pending_head_drop > 0 {
-            let take = self.pending_head_drop.min(self.size_vec.len());
-            if take > 0 {
-                dropped = self.drop_head_rows(take);
-            }
-            self.pending_head_drop = 0;
-            self.sizes_key = None;
-        }
-
-        let wanted = (n, key, epoch);
-        if self.sizes_key == Some(wanted) && !self.sizes_dirty {
-            return dropped;
-        }
-
-        let epoch_changed = matches!(self.sizes_key, Some(prev) if prev.2 != epoch);
-        let rebuild = self.sizes_dirty
-            || self.size_vec_key != Some(key)
-            // 过滤生效时，显示行减少或整体换批都不能沿用旧尺寸
-            || (self.filtering() && (self.size_vec.len() > n || epoch_changed));
-
-        if rebuild {
-            // 整表重算时按新的显示行重新累计，头部扣减的像素不再参与滚动补偿
-            dropped = 0.0;
-            self.size_vec.clear();
-            self.max_row_w = 0.0;
-            self.pending_head_drop = 0;
-        } else if self.size_vec.len() > n {
-            // 非过滤模式：多出来的只可能是被上限裁掉的头部行
-            let over = self.size_vec.len() - n;
-            dropped += self.drop_head_rows(over);
-        }
-
-        self.size_vec_key = Some(key);
-        self.sizes_dirty = false;
-
-        while self.size_vec.len() < n {
-            let ix = self.size_vec.len();
-            let (w, h) = self.estimate_row(ix);
-            self.max_row_w = self.max_row_w.max(w);
-            self.size_vec.push(size(px(w), px(h)));
-        }
-
-        self.sizes = Rc::new(self.size_vec.clone());
-        self.sizes_key = Some(wanted);
-        dropped
-    }
-
-    /// 单行内容被覆盖后修正尺寸（只在换行模式下行高会变）。
-    fn refresh_row_size(&mut self, buffer_ix: usize) {
-        if buffer_ix >= self.buffer.len() {
-            return;
-        }
-        let display_ix = if self.filtering() {
-            match self.filter_index.position(buffer_ix) {
-                Some(pos) => pos,
-                None => return,
-            }
-        } else {
-            buffer_ix
-        };
-        if display_ix >= self.size_vec.len() {
-            return;
-        }
-        let (w, h) = self.estimate_row(display_ix);
-        let old = self.size_vec[display_ix];
-        let (old_w, old_h) = (old.width.as_f32(), old.height.as_f32());
-        if (h - old_h).abs() < 0.5 && w == old_w {
-            return;
-        }
-        self.size_vec[display_ix] = size(px(w), px(h));
-        if w >= self.max_row_w {
-            self.max_row_w = w;
-        } else if old_w >= self.max_row_w {
-            self.recompute_max_row_w();
-        }
-        self.sizes = Rc::new(self.size_vec.clone());
-    }
-
-    /// 丢掉尺寸表最前面的 `take` 行，返回丢掉的高度和。
-    ///
-    /// 顺手维护内容区宽度：被丢掉的正好是最宽的一行时，最大值要重新扫一遍。
-    fn drop_head_rows(&mut self, take: usize) -> f32 {
-        let mut height = 0.0f32;
-        let mut width = 0.0f32;
-        for row in self.size_vec.drain(..take) {
-            height += row.height.as_f32();
-            width = width.max(row.width.as_f32());
-        }
-        if width >= self.max_row_w {
-            self.recompute_max_row_w();
-        }
-        height
-    }
-
-    fn recompute_max_row_w(&mut self) {
-        self.max_row_w = self
-            .size_vec
-            .iter()
-            .fold(0.0, |max, row| max.max(row.width.as_f32()));
-    }
-
-    fn metrics_key(&self) -> MetricsKey {
-        MetricsKey {
-            line_h: self.style.line_h,
-            pad_y: self.style.pad_y,
-            wrap: self.recv.wrap,
-            invis: self.invis,
-            hex: self.recv.hex,
-            ts: self.recv.ts,
-            // 不换行时行高与宽度无关：宽度变化不必整表重算
-            width: if self.recv.wrap {
-                self.viewport_width()
-            } else {
-                0.0
-            },
-        }
-    }
-
-    /// 估算第 `ix` 行的（内容宽, 行盒高），都是取整像素。
-    ///
-    /// 不换行时行高就是精确值；换行时按等宽字体的字符宽度估算折行数，
-    /// 估算偏差由行元素的 `overflow_hidden` 兜住（宁可裁掉，也不与下一行重叠）。
-    ///
-    /// 内容宽只在不换行时有用（横向滚动范围），同样按字符宽度估算。
-    fn estimate_row(&self, ix: usize) -> (f32, f32) {
-        let base = self.style.base_row_h();
-        let Some(line) = self.line_at(ix) else {
-            return (0.0, base);
-        };
-        let metrics = self.text_metrics(line);
-        let text_w = metrics.iter().fold(0.0f32, |max, m| max.max(m.width));
-        let hard_rows = metrics.len() as f32;
-        let reserved = self.text_left() + ROW_PAD_X;
-        let content_w = reserved + text_w;
-        // 文本里的硬换行（关闭断帧时一条接收记录会累积多行）必须计入行高，
-        // 否则声明高度小于实际内容，`overflow_hidden` 会把后几行裁掉。
-        let extra = (hard_rows - 1.0).max(0.0) * self.style.line_h;
-        if !self.recv.wrap || self.viewport_width() <= 0.0 {
-            return (content_w, (base + extra).round());
-        }
-        // 每个硬换行段各自折行，行高是各段折行数之和
-        let per_line = self.chars_per_line();
-        let rows = metrics
-            .iter()
-            .map(|m| (m.chars / per_line).ceil().max(1.0))
-            .sum::<f32>();
-        (content_w, (base + (rows - 1.0) * self.style.line_h).round())
-    }
-
-    /// 一行显示文本按**硬换行**拆开后的（字符数, 像素宽度）列表。
-    ///
-    /// 不可见字符按展开后的标签计（`CR` 算 2 个字符），与渲染出的文本一致；
-    /// 关闭断帧时接收内容会累积成一条记录，`\r\n` 由渲染层当真正的换行处理，
-    /// 因此这里按 `\n` 分段统计，供 [`Self::estimate_row`] 累加行高。
-    fn text_metrics(&self, line: &LogLine) -> Vec<TextLineMetric> {
-        hard_line_metrics(&self.display_text(line), self.style.font_size)
-    }
-
     // ── 行渲染 ──────────────────────────────────────────────────────────
 
-    /// 正文：SYS 行恒用文本，其余按 hex 开关取用 core 算好的结果。
-    fn body_text<'a>(&self, line: &'a LogLine) -> &'a str {
-        body_of(line, self.recv.hex)
-    }
-
-    fn render_row(&self, line: &LogLine, ix: usize, height: f32) -> Div {
-        let st = &self.style;
-        let tint_ix = dir_ix(line.dir);
-        let wrap = self.recv.wrap;
-
-        let mut row = div()
-            .flex()
-            .w_full()
-            .relative()
-            // 不能再用 items_baseline：一条记录里带 \\r\\n 时正文是多行文本，
-            // 基线对齐会把时间戳/标签推到整段文本的基线（常常在视口外），
-            // 表现就是「接收数据前面没有时间戳」。改为顶部对齐 + 首行等高盒居中，
-            // 与 Tauri2 的 flex 布局（基线取首行）视觉一致。
-            .items_start()
-            .gap(px(ROW_GAP))
-            .px(px(ROW_PAD_X))
-            .py(px(st.pad_y))
-            // 显式行高：声明尺寸必须与实际尺寸一致，否则虚拟列表会行重叠
-            .h(px(height))
-            .overflow_hidden()
-            .rounded(px(st.radius))
-            .font_family(self.mono_family.clone())
-            .text_size(px(st.font_size))
-            .line_height(px(st.line_h))
-            .text_color(if line.dir == LineDir::Sys {
-                self.palette.sys
-            } else {
-                self.palette.text
-            });
-
-        if let Some(tint) = st.tint[tint_ix] {
-            // 底色比行高上下各收 1px：相邻同色行之间留一条细缝，
-            // 否则整片 RX/TX 会糊成一块，看不出行边界（Tauri2 靠行内 padding 达到类似效果）。
-            row = row.child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .right(px(0.))
-                    .top(px(1.))
-                    .bottom(px(1.))
-                    .rounded(px(st.radius))
-                    .bg(tint),
-            );
-        }
-        if !wrap {
-            // 关闭自动换行：行不折行，超出视口的部分由外层横向滚动查看
-            row = row.whitespace_nowrap();
-        }
-
-        if self.recv.ts {
-            row = row.child(
-                div()
-                    .flex_none()
-                    // 与正文首行等高并垂直居中，视觉上与首行文字对齐
-                    .h(px(st.line_h))
-                    .flex()
-                    .items_center()
-                    .text_color(self.palette.dim)
-                    .child(fmt_ts(line.ts, self.tz_offset_min)),
-            );
-        }
-        row.child(self.render_tag(line.dir)).child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                // 正文区给 I 形光标；拖选由面板自己处理（终端式选区，不接窗口选区）
-                .cursor(CursorStyle::IBeam)
-                .child(self.render_body(line, ix)),
-        )
-    }
-
-    fn render_tag(&self, dir: LineDir) -> Div {
-        let st = &self.style;
-        let ix = dir_ix(dir);
-        let mut tag = div()
-            .flex_none()
-            .w(px(st.tag_w))
-            .h(px(st.line_h))
-            // 与时间戳同样按首行盒子居中：多行正文时标签仍贴在首行
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(st.tag_font))
-            .rounded(px(4.))
-            .text_color(st.tag_fg[ix])
-            .child(dir_label(dir).to_string());
-        if st.tag_solid {
-            tag = tag.bg(st.tag_bg[ix]);
-        }
-        tag
-    }
-
-    /// 正文：一段带高亮的文本。
+    /// 组装渲染一行所需的只读上下文。
     ///
-    /// 不用 `SelectableText`（窗口级选区）：日志是追加流，行元素每帧都可能被
-    /// 虚拟列表重建，窗口选区的锚点会随绘制顺序漂移。选区改由 [`LogSelection`]
-    /// 存在缓冲坐标里，这里只负责把选中区间画上去（`StyledText` 的背景色），
-    /// 因此滚动、续写、头部裁剪都不会让选区错位。
-    fn render_body(&self, line: &LogLine, ix: usize) -> AnyElement {
-        let eol = line.eol.as_deref().unwrap_or("");
-        let body = body_render(
-            self.body_text(line),
-            eol,
-            self.invis,
-            &self.search,
-            &self.style,
-        );
-        let highlights = match self
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.range_in_row(ix, body.text.len()))
-        {
-            Some(range) => overlay_selection(body.highlights, range, self.style.sel),
-            None => body.highlights,
-        };
-        StyledText::new(body.text)
-            .with_highlights(highlights)
-            .into_any()
+    /// 虚拟列表的行渲染闭包在 `Render::render(&mut self)` 期间被调用，拿不到 `&self`
+    /// （面板正在被借用），所以把只读数据打包成独立结构体交给闭包。
+    fn row_ctx(&self) -> RowCtx {
+        RowCtx {
+            buffer: self.buffer.clone(),
+            filter_index: self.filter_index.clone(),
+            filtering: self.filtering(),
+            style: self.style,
+            palette: self.palette,
+            mono_family: self.mono_family.clone(),
+            recv: self.recv.clone(),
+            invis: self.invis,
+            search: self.search.clone(),
+            selection: self.selection,
+            tz_offset_min: self.tz_offset_min,
+        }
+    }
+
+    /// 重扫一遍内容区宽度（关闭自动换行时的横向滚动范围）。
+    fn recompute_max_row_w(&self) -> f32 {
+        if self.recv.wrap {
+            return 0.0;
+        }
+        let buffer = self.buffer.borrow();
+        (0..buffer.len()).fold(0.0f32, |max, ix| match buffer.get(ix) {
+            Some(line) => max.max(row_width(
+                self.invis,
+                self.recv.hex,
+                self.style.font_size,
+                line,
+            )),
+            None => max,
+        })
     }
 
     /// 暂停提示：`已暂停 · N 条待显示`。
@@ -1878,8 +1535,8 @@ impl LogPanel {
                     .text_color(colors.dim_2)
                     .child(format!(
                         "{} / {} 行",
-                        self.filter_index.len(),
-                        self.buffer.len()
+                        self.filter_index.borrow().len(),
+                        self.buffer.borrow().len()
                     )),
             );
         }
@@ -2083,6 +1740,206 @@ impl LogPanel {
     }
 }
 
+/// 渲染一行所需的只读上下文。
+///
+/// 虚拟列表的行渲染闭包在 `Render::render(&mut self)` 期间被调用，拿不到 `&self`，
+/// 用它把「行数据 + 样式」打包传给闭包。
+struct RowCtx {
+    buffer: Rc<RefCell<LogBuffer>>,
+    filter_index: Rc<RefCell<FilterIndex>>,
+    filtering: bool,
+    style: RowStyle,
+    palette: LogPalette,
+    mono_family: SharedString,
+    recv: RecvOptions,
+    invis: bool,
+    search: SearchQuery,
+    selection: Option<LogSelection>,
+    tz_offset_min: i32,
+}
+
+impl RowCtx {
+    /// 显示行 → 日志行（克隆一份；可见行只有几十条）。
+    fn line(&self, ix: usize) -> Option<LogLine> {
+        let buffer = self.buffer.borrow();
+        if self.filtering {
+            let buffer_ix = self.filter_index.borrow().get(ix)?;
+            buffer.get(buffer_ix).cloned()
+        } else {
+            buffer.get(ix).cloned()
+        }
+    }
+
+    fn row(&self, ix: usize) -> AnyElement {
+        let Some(line) = self.line(ix) else {
+            return div().into_any();
+        };
+        let st = &self.style;
+        let tint_ix = dir_ix(line.dir);
+        let wrap = self.recv.wrap;
+
+        let mut row = div()
+            .flex()
+            .w_full()
+            .relative()
+            // 不能再用 items_baseline：一条记录里带 \\r\\n 时正文是多行文本，
+            // 基线对齐会把时间戳/标签推到整段文本的基线（常常在视口外），
+            // 表现就是「接收数据前面没有时间戳」。改为顶部对齐 + 首行等高盒居中，
+            // 与 Tauri2 的 flex 布局（基线取首行）视觉一致。
+            .items_start()
+            .gap(px(ROW_GAP))
+            .px(px(ROW_PAD_X))
+            .py(px(st.pad_y))
+            // 行高由内容决定，交给列表测量（不再声明固定高度）
+            .overflow_hidden()
+            .rounded(px(st.radius))
+            .font_family(self.mono_family.clone())
+            .text_size(px(st.font_size))
+            .line_height(px(st.line_h))
+            .text_color(if line.dir == LineDir::Sys {
+                self.palette.sys
+            } else {
+                self.palette.text
+            });
+
+        if let Some(tint) = st.tint[tint_ix] {
+            // 底色比行高上下各收 1px：相邻同色行之间留一条细缝，
+            // 否则整片 RX/TX 会糊成一块，看不出行边界（Tauri2 靠行内 padding 达到类似效果）。
+            row = row.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .top(px(1.))
+                    .bottom(px(1.))
+                    .rounded(px(st.radius))
+                    .bg(tint),
+            );
+        }
+        if !wrap {
+            // 关闭自动换行：行不折行，超出视口的部分由外层横向滚动查看
+            row = row.whitespace_nowrap();
+        }
+
+        if self.recv.ts {
+            row = row.child(
+                div()
+                    .flex_none()
+                    // 与正文首行等高并垂直居中，视觉上与首行文字对齐
+                    .h(px(st.line_h))
+                    .flex()
+                    .items_center()
+                    .text_color(self.palette.dim)
+                    .child(fmt_ts(line.ts, self.tz_offset_min)),
+            );
+        }
+        row.child(self.tag(line.dir))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    // 正文区给 I 形光标；拖选由面板自己处理（终端式选区，不接窗口选区）
+                    .cursor(CursorStyle::IBeam)
+                    .child(self.body(&line, ix)),
+            )
+            .into_any()
+    }
+
+    fn tag(&self, dir: LineDir) -> Div {
+        let st = &self.style;
+        let ix = dir_ix(dir);
+        let mut tag = div()
+            .flex_none()
+            .w(px(st.tag_w))
+            .h(px(st.line_h))
+            // 与时间戳同样按首行盒子居中：多行正文时标签仍贴在首行
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(st.tag_font))
+            .rounded(px(4.))
+            .text_color(st.tag_fg[ix])
+            .child(dir_label(dir).to_string());
+        if st.tag_solid {
+            tag = tag.bg(st.tag_bg[ix]);
+        }
+        tag
+    }
+
+    /// 正文：一段带高亮的文本。
+    ///
+    /// 不用 `SelectableText`（窗口级选区）：日志是追加流，行元素每帧都可能被
+    /// 列表重建，窗口选区的锚点会随绘制顺序漂移。选区改由 [`LogSelection`]
+    /// 存在缓冲坐标里，这里只负责把选中区间画上去（`StyledText` 的背景色），
+    /// 因此滚动、续写、头部裁剪都不会让选区错位。
+    fn body(&self, line: &LogLine, ix: usize) -> AnyElement {
+        let eol = line.eol.as_deref().unwrap_or("");
+        let body = body_render(
+            body_of(line, self.recv.hex),
+            eol,
+            self.invis,
+            &self.search,
+            &self.style,
+        );
+        let highlights = match self
+            .selection
+            .and_then(|selection| selection.range_in_row(ix, body.text.len()))
+        {
+            Some(range) => overlay_selection(body.highlights, range, self.style.sel),
+            None => body.highlights,
+        };
+        StyledText::new(body.text)
+            .with_highlights(highlights)
+            .into_any()
+    }
+}
+
+/// 一行的显示文本（正文 + 结尾符标签），与 [`body_render`] 渲染出来的完全一致。
+fn display_text(line: &LogLine, invis: bool, hex: bool) -> String {
+    let mut out = String::new();
+    let body = body_of(line, hex);
+    if invis {
+        for (_, seg) in invis_parts(body) {
+            out.push_str(&seg);
+        }
+    } else {
+        out.push_str(body);
+    }
+    for (_, seg) in invis_parts(line.eol.as_deref().unwrap_or("")) {
+        out.push_str(&seg);
+    }
+    out
+}
+
+/// 时间戳栏的宽度（关闭时间戳时为 0），不含它与方向标签之间的间距。
+fn ts_width(ts: bool, font_size: f32) -> f32 {
+    if ts {
+        TS_CHARS * font_size * CHAR_WIDTH_RATIO
+    } else {
+        0.0
+    }
+}
+
+/// 正文起点相对行左边缘的偏移：左内边距 + 时间戳 + 方向标签 + 各自的间距。
+fn text_left(ts: bool, font_size: f32, tag_w: f32) -> f32 {
+    ROW_PAD_X
+        + if ts {
+            ts_width(ts, font_size) + ROW_GAP
+        } else {
+            0.0
+        }
+        + tag_w
+        + ROW_GAP
+}
+
+/// 一行内容区的宽度（关闭自动换行时决定横向滚动范围）。
+fn row_width(invis: bool, hex: bool, font_size: f32, line: &LogLine) -> f32 {
+    let metrics = hard_line_metrics(&display_text(line, invis, hex), font_size);
+    let text_w = metrics.iter().fold(0.0f32, |max, m| max.max(m.width));
+    text_w
+}
+
 /// 全字匹配图标：`ab` 下加一条短横线（VSCode 的 whole-word 图标），
 /// 与 `Aa` / `.*` 一起读作「区分大小写 / 全字 / 正则」。
 pub(crate) fn whole_word_glyph(color: Hsla) -> AnyElement {
@@ -2122,43 +1979,30 @@ pub(crate) fn adjust_log_font_size(current: f32, increase: bool) -> f32 {
 impl Render for LogPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search_input(window, cx);
-        let _ = self.sync_sizes();
-        // 滚回底部（或内容本来就不够长）时恢复自动跟随
-        if self.user_scrolled && self.is_at_bottom() {
-            self.user_scrolled = false;
+        // 首次渲染 / 切换会话后列表还是空的：按当前行数补一次。
+        // 只在「列表为空」时补，避免每帧 reset 掉滚动位置与跟随状态。
+        let rows = self.row_count();
+        if self.list.item_count() == 0 && rows > 0 {
+            self.list.reset(rows);
         }
-        self.snap_scroll_offset();
+        // 滚动（滚轮 / 滚动条 / 触控板）后重绘，选区与滚动条才能跟上
+        {
+            let weak = cx.entity().downgrade();
+            self.list.set_scroll_handler(move |_, _, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
 
-        let sizes = self.sizes.clone();
-        let mut list = v_virtual_list(
-            cx.entity(),
-            "serialtools-log-list",
-            sizes,
-            // 只渲染可见区间：按区间直接下标取行，不克隆整段缓冲
-            |this, range, _window, _cx| {
-                let mut rows = Vec::with_capacity(range.len());
-                for ix in range {
-                    let Some(line) = this.line_at(ix) else {
-                        continue;
-                    };
-                    let h = this
-                        .size_vec
-                        .get(ix)
-                        .map(|s| s.height.as_f32())
-                        .unwrap_or_else(|| this.style.base_row_h());
-                    rows.push(this.render_row(line, ix, h));
-                }
-                rows
-            },
-        )
-        .track_scroll(&self.scroll);
-
-        // 关闭自动换行时内容区宽于视口，虚拟列表按内容宽布局，横向滚动由外层负责
+        // 关闭自动换行时内容区宽于视口，列表按内容宽布局，横向滚动由外层负责
         let content_w = if self.recv.wrap {
             0.0
         } else {
             self.content_width()
         };
+        let ctx = self.row_ctx();
+        let mut list = gpui_kit::list(self.list.clone(), move |ix, _window, _cx| ctx.row(ix))
+            .size_full()
+            .min_h(px(0.));
         if content_w > 0.0 {
             list = list.w(px(content_w));
         }
@@ -2222,13 +2066,6 @@ impl Render for LogPanel {
                     cx.stop_propagation();
                 }
             }))
-            // 滚轮只做「用户主动滚动过」的标记，事件继续交给列表自己处理
-            .on_scroll_wheel(cx.listener(|this, _ev: &ScrollEvent, _window, cx| {
-                if !this.user_scrolled {
-                    this.user_scrolled = true;
-                    cx.notify();
-                }
-            }))
             .child(
                 div()
                     .id("log-horizontal")
@@ -2248,10 +2085,9 @@ impl Render for LogPanel {
                 this.child(Scrollbar::horizontal(&self.h_scroll))
             })
             // 纵向滚动条：内容超出视口时常显（默认只在滚动时淡入，用户会觉得“没有滚动条”）；
-            // 视口取自身布局边界——虚拟列表在关闭换行时宽度等于内容宽，
+            // 视口取自身布局边界——列表在关闭换行时宽度等于内容宽，
             // 用 handle 的 viewport 会让滚动条跟着文本跑到右边看不见。
-            // 外再包一层绝对定位容器：`Scrollbar` 自身是 absolute + 100% 尺寸，
-            // 直接当 flex 子元素时拿不到确定高度，滑块会退化成一个点。
+            // 数据源是 `ListState`（实时计算内容高），不存在"元素回写滞后"导致的越界。
             // 滑块最小 40px：关闭断帧时一条记录能累积上千行，内容高是视口的百倍，
             // 按比例算出来的滑块只有几个像素，看起来就像「没有滚动条」。
             .child(
@@ -2260,9 +2096,8 @@ impl Render for LogPanel {
                     .top(px(0.))
                     .bottom(px(0.))
                     .right(px(0.))
-                    .w(px(14.))
                     .child(
-                        Scrollbar::vertical(&self.scroll)
+                        Scrollbar::vertical(&self.list)
                             .mode(ScrollbarMode::Always)
                             .viewport_from_layout()
                             .styles(|styles| styles.thumb(|thumb| thumb.min_length(px(40.)))),
@@ -2308,8 +2143,8 @@ mod tests {
     // 属性宏带进来，遮蔽内置的 `#[test]`（宏展开时递归爆栈）。
     use super::{
         adjust_log_font_size, body_render, char_em, col_in_line, ctrl_wheel_direction, fmt_ts,
-        hard_line_metrics, hard_lines, invis_parts, overlay_selection, pos_in_text,
-        row_at_content_y, RowStyle, CHAR_WIDTH_RATIO,
+        hard_line_metrics, hard_lines, invis_parts, overlay_selection, pos_in_text, RowStyle,
+        CHAR_WIDTH_RATIO,
     };
     use gpui_kit::{point, px, size, Bounds, HighlightStyle, Hsla, ScrollDelta};
     use serialtools_core::search::{SearchOptions, SearchQuery};
@@ -2412,24 +2247,6 @@ mod tests {
         assert_eq!(out.text, "CR");
         let ranges: Vec<_> = out.highlights.iter().map(|(r, _)| r.clone()).collect();
         assert_eq!(ranges, [0..2]);
-    }
-
-    #[test]
-    fn row_at_content_y_accumulates_row_heights_and_clamps_at_both_ends() {
-        let sizes = vec![
-            size(px(10.), px(20.)),
-            size(px(10.), px(30.)),
-            size(px(10.), px(40.)),
-        ];
-        assert_eq!(row_at_content_y(&sizes, 0.0), Some((0, 0.0)));
-        assert_eq!(row_at_content_y(&sizes, 19.9), Some((0, 0.0)));
-        assert_eq!(row_at_content_y(&sizes, 20.0), Some((1, 20.0)));
-        assert_eq!(row_at_content_y(&sizes, 49.9), Some((1, 20.0)));
-        assert_eq!(row_at_content_y(&sizes, 50.0), Some((2, 50.0)));
-        // 越界吸附到首 / 末行
-        assert_eq!(row_at_content_y(&sizes, -30.0), Some((0, 0.0)));
-        assert_eq!(row_at_content_y(&sizes, 9_999.0), Some((2, 50.0)));
-        assert_eq!(row_at_content_y(&[], 0.0), None);
     }
 
     #[test]
@@ -2681,7 +2498,6 @@ mod tests {
         s.log_font_size = 12.5;
         let style = RowStyle::new(&s);
         assert_eq!(style.line_h, 19.0);
-        assert_eq!(style.base_row_h(), 21.0);
     }
 
     #[test]
