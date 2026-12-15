@@ -2091,17 +2091,14 @@ impl Render for LogPanel {
             // 滑块最小 40px：关闭断帧时一条记录能累积上千行，内容高是视口的百倍，
             // 按比例算出来的滑块只有几个像素，看起来就像「没有滚动条」。
             .child(
-                div()
-                    .absolute()
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .right(px(0.))
-                    .child(
-                        Scrollbar::vertical(&self.list)
-                            .mode(ScrollbarMode::Always)
-                            .viewport_from_layout()
-                            .styles(|styles| styles.thumb(|thumb| thumb.min_length(px(40.)))),
-                    ),
+                // 容器必须四边贴齐视口（inset_0）：只给 top/bottom/right 时宽度是 auto，
+                // 内部绝对定位的 Scrollbar 撑不开父宽，最终布局宽度为 0，整条滚动条不可见。
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.list)
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout()
+                        .styles(|styles| styles.thumb(|thumb| thumb.min_length(px(40.)))),
+                ),
             )
             // 右键：有选区才给「复制」；点击别处由菜单自己关掉（与 Tauri2 的 `.ctx-menu` 一致）
             .context_menu(move |menu, _window, _cx| {
@@ -2146,7 +2143,7 @@ mod tests {
         hard_line_metrics, hard_lines, invis_parts, overlay_selection, pos_in_text, RowStyle,
         CHAR_WIDTH_RATIO,
     };
-    use gpui_kit::{point, px, size, Bounds, HighlightStyle, Hsla, ScrollDelta};
+    use gpui_kit::{point, px, Bounds, HighlightStyle, Hsla, ScrollDelta};
     use serialtools_core::search::{SearchOptions, SearchQuery};
     use serialtools_core::types::Settings;
 
