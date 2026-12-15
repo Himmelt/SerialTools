@@ -8,7 +8,6 @@ pub mod history_page;
 pub mod inputs;
 pub mod left_column;
 pub mod log_buffer;
-pub mod log_editor;
 pub mod log_inbox;
 pub mod log_panel;
 pub mod log_selection;
