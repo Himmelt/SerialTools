@@ -23,7 +23,7 @@ use crate::views::inputs::Inputs;
 ///
 /// `svg()` 只在自身 `text_color` 有值时才绘制，所以颜色必须显式传进来，
 /// 不能指望从父元素继承。
-fn tab_icon(tab: Tab, size: f32, color: Hsla) -> impl IntoElement {
+pub(crate) fn tab_icon(tab: Tab, size: f32, color: Hsla) -> impl IntoElement {
     match tab {
         Tab::Serial => icons::plug(size).text_color(color),
         Tab::Net => icons::globe(size).text_color(color),
@@ -268,10 +268,11 @@ fn session_row(
             this.text_color(theme.colors.dim)
                 .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
         })
-        .when(dragging, |this| this.opacity(0.55))
+        .when(dragging, |this| this.opacity(0.25))
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+            let x = ev.position.x.as_f32();
             let y = ev.position.y.as_f32();
-            m_down.update(cx, |m, cx| m.begin_session_drag(&down_id, y, cx));
+            m_down.update(cx, |m, cx| m.begin_session_drag(&down_id, x, y, cx));
         })
         .on_click(move |event: &ClickEvent, _, cx| {
             if m.update(cx, |m, _| m.consume_session_click_suppress()) {

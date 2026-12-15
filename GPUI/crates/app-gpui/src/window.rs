@@ -417,6 +417,50 @@ impl AppShell {
         .into_any_element()
     }
 
+    /// 拖动中的会话悬浮卡片：跟随指针的半透明卡片（列表里的原行淡化为占位）。
+    fn render_session_drag_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let app = self.model.read(cx);
+        let (id, _x, y) = app.dragging_card()?;
+        let session = app.session(&id)?;
+        let name = AppModel::display_name(session);
+        let tab = session.tab;
+        let theme = cx.design();
+        let left = px(self.layout.pane_gap + 8.0);
+        let width = px((self.layout.side_width() - 16.0).max(48.0));
+        let top = px(y - 15.0);
+        Some(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .rounded(theme.metrics.radius_sm)
+                .bg(theme.colors.panel)
+                .border_1()
+                .border_color(theme.colors.hairline)
+                .shadow(theme.pop_shadows())
+                .opacity(0.92)
+                .child(sidebar::tab_icon(tab, 17., theme.accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.5))
+                        .text_color(theme.colors.text)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .child(name),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// 侧栏会话拖动排序使用窗口级事件：指针离开侧栏后仍能收到移动 / 松手。
     fn session_drag_events_canvas(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.model.read(cx).session_dragging() {
@@ -438,9 +482,10 @@ impl AppShell {
                             });
                             return;
                         }
+                        let x = event.position.x.as_f32();
                         let y = event.position.y.as_f32();
                         let active = move_entity.update(cx, |this, cx| {
-                            this.model.update(cx, |m, cx| m.drag_session_to(y, cx))
+                            this.model.update(cx, |m, cx| m.drag_session_to(x, y, cx))
                         });
                         if active {
                             window.prevent_default();
@@ -1593,6 +1638,7 @@ impl Render for AppShell {
         let ctrl_scroll = self.ctrl_scroll_canvas();
         let resize_events = self.resize_events_canvas(cx);
         let session_drag_events = self.session_drag_events_canvas(cx);
+        let drag_card = self.render_session_drag_card(cx);
         let close_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.shortcuts_open = false;
             cx.notify();
@@ -1611,6 +1657,7 @@ impl Render for AppShell {
             .child(ctrl_scroll)
             .children(resize_events)
             .when_some(session_drag_events, |this, el| this.child(el))
+            .when_some(drag_card, |this, el| this.child(el))
             .when(resizing.is_some(), |this| {
                 this.child(
                     div()

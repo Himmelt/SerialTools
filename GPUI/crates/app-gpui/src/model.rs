@@ -211,6 +211,8 @@ struct SessionDrag {
     id: String,
     start_index: usize,
     start_y: f32,
+    pointer_x: f32,
+    pointer_y: f32,
     moved: bool,
 }
 
@@ -735,9 +737,20 @@ impl AppModel {
         cx.notify();
     }
 
-    /// 正在被拖动的侧栏会话 id。
+    /// 正在被拖动的侧栏会话 id（只有真正产生位移后才算拖动）。
     pub fn dragging_session(&self) -> Option<&str> {
-        self.session_drag.as_ref().map(|drag| drag.id.as_str())
+        self.session_drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .map(|drag| drag.id.as_str())
+    }
+
+    /// 悬浮拖动卡片信息：`(会话 id, 指针 x, 指针 y)`。
+    pub fn dragging_card(&self) -> Option<(String, f32, f32)> {
+        self.session_drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .map(|drag| (drag.id.clone(), drag.pointer_x, drag.pointer_y))
     }
 
     pub fn session_dragging(&self) -> bool {
@@ -745,7 +758,7 @@ impl AppModel {
     }
 
     /// 在会话行上按下左键：记录拖动起点。若未移动就松开，仍然走普通点击逻辑。
-    pub fn begin_session_drag(&mut self, id: &str, y: f32, cx: &mut Context<Self>) {
+    pub fn begin_session_drag(&mut self, id: &str, x: f32, y: f32, cx: &mut Context<Self>) {
         self.suppress_session_click = false;
         let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
             return;
@@ -757,16 +770,21 @@ impl AppModel {
             id: id.to_string(),
             start_index: idx,
             start_y: y,
+            pointer_x: x,
+            pointer_y: y,
             moved: false,
         });
         cx.notify();
     }
 
-    /// 鼠标移动：超过阈值后按行高换算目标位置并实时换位。返回是否处于拖动中。
-    pub fn drag_session_to(&mut self, y: f32, cx: &mut Context<Self>) -> bool {
+    /// 鼠标移动：超过阈值后按行高换算目标位置并实时换位，同时更新悬浮卡片位置。
+    /// 返回是否处于拖动中。
+    pub fn drag_session_to(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.session_drag.as_mut() else {
             return false;
         };
+        drag.pointer_x = x;
+        drag.pointer_y = y;
         let dy = y - drag.start_y;
         if !drag.moved && dy.abs() <= SESSION_DRAG_THRESHOLD {
             return false;
@@ -781,9 +799,10 @@ impl AppModel {
                 let session = self.sessions.remove(current);
                 self.sessions.insert(target, session);
                 self.schedule_persist(cx);
-                cx.notify();
             }
         }
+        // 每次移动都要重绘，悬浮卡片才能跟随指针
+        cx.notify();
         true
     }
 
