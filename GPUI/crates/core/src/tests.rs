@@ -201,6 +201,41 @@ fn temp_dir(tag: &str) -> PathBuf {
 // ── 断帧规则（翻译自 Tauri2/tests/framing-test.mts）──────────────────────
 
 #[test]
+fn net_params_validate_rejects_malformed_ip_and_accepts_hostnames() {
+    let mut net = NetParams::default();
+    assert!(net.validate().is_ok(), "默认 127.0.0.1 合法");
+
+    net.host = "127.0.0.".into();
+    let err = net.validate().unwrap_err();
+    assert!(err.contains("远端 IP 格式不正确"), "{err}");
+
+    net.host = "256.1.1.1".into();
+    assert!(net.validate().unwrap_err().contains("格式不正确"));
+
+    net.host = "localhost".into();
+    assert!(net.validate().is_ok(), "主机名交给 DNS 解析");
+    net.host = "example.com".into();
+    assert!(net.validate().is_ok());
+
+    net.host = "127.0.0.1".into();
+    net.local_host = "127.0.0.".into();
+    assert!(net.validate().unwrap_err().contains("本地 IP 格式不正确"));
+
+    net.local_host = "::1".into();
+    assert!(net.validate().unwrap_err().contains("地址族不一致"));
+
+    net.local_host = String::new();
+    net.mode = NetMode::TcpClient;
+    net.host = "   ".into();
+    assert!(net.validate().unwrap_err().contains("不能为空"));
+
+    net.mode = NetMode::TcpServer;
+    assert!(net.validate().is_ok(), "TCP 服务端监听地址留空合法");
+    net.host = "127.0.0.".into();
+    assert!(net.validate().unwrap_err().contains("监听地址 格式不正确"));
+}
+
+#[test]
 fn parse_hex_pattern_accepts_many_spellings_and_rejects_odd_length() {
     assert_eq!(
         parse_hex_pattern("AA 55 0D 0A"),

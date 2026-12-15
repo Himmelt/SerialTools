@@ -35,6 +35,52 @@ impl Write for UdpWriter {
     }
 }
 
+impl NetParams {
+    /// 在发起实际连接前校验网络参数（IP 字面量格式、必填地址、地址族一致性）。
+    ///
+    /// 主机名（如 `localhost` / `example.com`）不做 DNS 解析，交给连接阶段；
+    /// 但形似 IP 的输入（纯数字与点、或含冒号）一旦不能解析为合法 IP 会立即报错，
+    /// 避免像 `127.0.0.` 这类输入进入「连接中…」后再长时间等待。
+    pub fn validate(&self) -> Result<(), String> {
+        let host = self.host.trim();
+        let host_required = matches!(self.mode, NetMode::TcpClient | NetMode::Udp);
+        let remote_ip = if host.is_empty() {
+            if host_required {
+                return Err("远端 IP 不能为空".into());
+            }
+            None
+        } else {
+            let ip = host.parse::<IpAddr>().ok();
+            if ip.is_none() {
+                let looks_v4 = host.chars().all(|c| c.is_ascii_digit() || c == '.');
+                let looks_v6 = host.contains(':');
+                if looks_v4 || looks_v6 {
+                    let label = if self.mode == NetMode::TcpServer {
+                        "监听地址"
+                    } else {
+                        "远端 IP"
+                    };
+                    return Err(format!("{label} 格式不正确：{host}"));
+                }
+            }
+            ip
+        };
+
+        let local = self.local_host.trim();
+        if !local.is_empty() {
+            let local_ip = local
+                .parse::<IpAddr>()
+                .map_err(|_| format!("本地 IP 格式不正确：{local}"))?;
+            if let Some(remote_ip) = remote_ip {
+                if remote_ip.is_ipv4() != local_ip.is_ipv4() {
+                    return Err("本地 IP 与远端 IP 地址族不一致".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
     (host, port)
         .to_socket_addrs()
@@ -215,6 +261,7 @@ pub(crate) fn open_net_core(
     notifier: Notifier,
     cfg: &NetParams,
 ) -> Result<ConnInfo, String> {
+    cfg.validate()?;
     close_session(session);
 
     let info = match cfg.mode {

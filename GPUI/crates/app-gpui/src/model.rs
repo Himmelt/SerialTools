@@ -1061,6 +1061,14 @@ impl AppModel {
             self.toast("请先选择串口", cx);
             return;
         }
+        // 网络参数能本地判定的错误（IP 格式、必填地址等）立即提示，不进入「连接中…」
+        if s.tab == Tab::Net {
+            if let Err(e) = s.params.net.validate() {
+                self.push_sys(&id, format!("打开失败：{e}"), cx);
+                self.toast(&e, cx);
+                return;
+            }
+        }
         // 自动原始日志库必须在第一条读取批次之前打开
         let stamp = util::now_stamp();
         let session_name = AppModel::display_name(&s);
