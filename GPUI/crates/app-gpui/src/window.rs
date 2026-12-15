@@ -18,14 +18,16 @@ use gpui_kit::*;
 
 use serialtools_core::types::{NetMode, Tab, ThemeMode};
 
+use crate::components::{switch_row, StButton};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
-use crate::model::{AppModel, ConfirmRequest, Page};
+use crate::model::{AppModel, ConfirmRequest, ExportDialogState, ExportFlag, Page};
+use crate::theme::DesignTheme as _;
 use crate::title_bar::{render_title_bar, TitleBarHost};
 use crate::views::inputs::{port_options, Inputs, SelectOption, StSelectState};
 use crate::views::settings_controls::SettingsControls;
 use crate::views::util;
 use crate::views::{
-    history_page, left_column, modal, right_panel, send_bar, settings_page, sidebar,
+    history_page, left_column, modal, right_panel, send_bar, settings_page, sidebar, widgets,
 };
 
 // ── 窗口尺寸 ────────────────────────────────────────────────────────────
@@ -970,6 +972,14 @@ impl AppShell {
     }
 
     fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).export_dialog.is_some()
+            && ev.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            self.model.update(cx, |m, cx| m.close_export_dialog(cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.model.read(cx).renaming.is_some() && ev.keystroke.key.eq_ignore_ascii_case("escape")
         {
             self.model.update(cx, |m, cx| m.cancel_renaming(cx));
@@ -1051,6 +1061,153 @@ impl AppShell {
         }
         cx.stop_propagation();
         window.prevent_default();
+    }
+
+    /// 导出选项对话框：格式（文本/HEX）、编码与三项开关。
+    fn render_export_dialog(
+        &self,
+        state: &ExportDialogState,
+        cx: &mut Context<AppShell>,
+    ) -> AnyElement {
+        let theme = cx.design();
+        let m_format = self.model.clone();
+        let m_enc = self.model.clone();
+        let m_ts = self.model.clone();
+        let m_kind = self.model.clone();
+        let m_sys = self.model.clone();
+        let m_cancel = self.model.clone();
+        let m_ok = self.model.clone();
+
+        let format = widgets::segmented(
+            "export-format",
+            &[("text", "文本"), ("hex", "HEX")],
+            if state.format_hex { "hex" } else { "text" },
+            cx,
+            move |v, _, cx| {
+                let hex = v == "hex";
+                m_format.update(cx, |m, cx| m.set_export_hex(hex, cx));
+            },
+        );
+        let encoding = widgets::segmented(
+            "export-encoding",
+            &[("utf-8", "UTF-8"), ("gbk", "GBK"), ("ascii", "ASCII")],
+            state.encoding.as_str(),
+            cx,
+            move |v, _, cx| {
+                let enc = v.to_string();
+                m_enc.update(cx, |m, cx| m.set_export_encoding(&enc, cx));
+            },
+        );
+
+        let row = |label: &str, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(72.))
+                        .text_size(px(12.))
+                        .text_color(theme.colors.dim)
+                        .child(label.to_string()),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(control))
+        };
+
+        let mut body = div().flex().flex_col().gap(px(8.));
+        body = body.child(row("格式", format.into_any_element()));
+        if !state.format_hex {
+            body = body.child(row("编码", encoding.into_any_element()));
+        }
+        body = body
+            .child(switch_row(
+                "export-with-ts",
+                "包含时间戳",
+                state.with_ts,
+                cx,
+                move |v, _, cx| {
+                    let _ = v;
+                    m_ts.update(cx, |m, cx| m.toggle_export_flag(ExportFlag::Ts, cx));
+                },
+            ))
+            .child(switch_row(
+                "export-with-kind",
+                "包含方向标签",
+                state.with_kind,
+                cx,
+                move |v, _, cx| {
+                    let _ = v;
+                    m_kind.update(cx, |m, cx| m.toggle_export_flag(ExportFlag::Kind, cx));
+                },
+            ))
+            .child(switch_row(
+                "export-include-sys",
+                "包含系统提示（SYS）",
+                state.include_sys,
+                cx,
+                move |v, _, cx| {
+                    let _ = v;
+                    m_sys.update(cx, |m, cx| m.toggle_export_flag(ExportFlag::Sys, cx));
+                },
+            ));
+
+        div()
+            .id("export-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.colors.overlay)
+            .occlude()
+            .child(
+                div()
+                    .id("export-card")
+                    .occlude()
+                    .w(px(420.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .p(px(16.))
+                    .rounded(theme.metrics.radius)
+                    .bg(theme.colors.panel)
+                    .border_1()
+                    .border_color(theme.colors.hairline)
+                    .shadow(theme.pop_shadows())
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.colors.text)
+                            .child("导出选项"),
+                    )
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .pt(px(2.))
+                            .child(
+                                StButton::new("export-cancel")
+                                    .ghost()
+                                    .label("取消")
+                                    .on_click(move |_, _, cx| {
+                                        m_cancel.update(cx, |m, cx| m.close_export_dialog(cx));
+                                    }),
+                            )
+                            .child(
+                                StButton::new("export-ok")
+                                    .primary()
+                                    .label("选择保存位置并导出")
+                                    .on_click(move |_, _, cx| {
+                                        m_ok.update(cx, |m, cx| m.confirm_export_dialog(cx));
+                                    }),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_confirm(&self, request: &ConfirmRequest, cx: &mut Context<AppShell>) -> AnyElement {
@@ -1374,10 +1531,14 @@ impl Render for AppShell {
         let background = cx.theme().background;
 
         let confirm = self.model.read(cx).confirm().cloned();
+        let export_dialog = self.model.read(cx).export_dialog.clone();
         let toast = self.model.read(cx).toast_text().cloned();
         let confirm_el = confirm
             .as_ref()
             .map(|request| self.render_confirm(request, cx));
+        let export_el = export_dialog
+            .as_ref()
+            .map(|state| self.render_export_dialog(state, cx));
 
         let shortcuts = self
             .shortcuts_open
@@ -1411,6 +1572,7 @@ impl Render for AppShell {
                 )
             })
             .when_some(confirm_el, |this, el| this.child(el))
+            .when_some(export_el, |this, el| this.child(el))
             .when_some(shortcuts, |this, rows| {
                 this.child(modal::shortcuts_overlay(&rows, cx, close_shortcuts))
             })

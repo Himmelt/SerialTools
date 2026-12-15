@@ -1561,6 +1561,7 @@ impl LogPanel {
             .session(&sid)
             .map(|session| session.rec_path.is_some())
             .unwrap_or(false);
+        let rec_paused = model.read(cx).is_recording_paused(&sid);
 
         // 面板自己的按钮不能在本实体更新过程中回调 `model`：模型会再回头更新面板，
         // 触发 "already being updated" panic。统一用 `App::defer` 排到本轮更新之后。
@@ -1587,6 +1588,11 @@ impl LogPanel {
                         m.toggle_record_ui(direct, cx);
                     });
                 });
+            }
+        });
+        let on_record_pause = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(model) = this.model.clone() {
+                cx.defer(move |cx| model.update(cx, |m, cx| m.toggle_record_pause(cx)));
             }
         });
         let on_clear = cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -1651,6 +1657,24 @@ impl LogPanel {
                     cx,
                     on_record,
                 ))
+                .when(recording, |this| {
+                    this.child(self.action_button(
+                        "log-action-record-pause",
+                        rec_paused,
+                        if rec_paused {
+                            icons::play(16.)
+                        } else {
+                            icons::pause(16.)
+                        },
+                        if rec_paused {
+                            "继续录制"
+                        } else {
+                            "暂停录制"
+                        },
+                        cx,
+                        on_record_pause,
+                    ))
+                })
                 .child(self.action_button(
                     "log-action-clear",
                     false,

@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::async_util::{unbounded, Receiver, Sender};
@@ -23,11 +23,13 @@ use serialtools_core::types::{
     AppConfig, ConnStatus, NetParams, Preset, RecvOptions, SendItem, SendOptions, SerialParams,
     Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab,
 };
-use serialtools_core::{next_line_id, HistoryFile, PortItem, Registry};
+use serialtools_core::{
+    next_line_id, ExportFormat, ExportOptions, HistoryFile, PortItem, RawRecord, RecordKind,
+    RecordingDb, Registry,
+};
 
 use crate::dlog;
 use crate::theme;
-use crate::views::log_panel::fmt_ts;
 use crate::views::util;
 use crate::views::LogPanel;
 
@@ -141,161 +143,32 @@ impl ConfirmRequest {
     }
 }
 
-// ── 日志落盘 ────────────────────────────────────────────────────────────
-
-/// 自动记录文件的写入进度：文件里已经写到哪一行、这一行写了多少字符。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LogFileState {
-    /// 文件里最后一行的 id
-    pub id: u64,
-    /// 该行已写入的字符数（续写增量用）
-    pub written: usize,
-    /// 最后一行还没写换行符（等续写）
-    pub pending: bool,
+/// 导出对象：当前会话的自动日志，或历史页里的某个原始日志库文件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportTarget {
+    Auto { sid: String },
+    File { path: String },
 }
 
-/// 把一批界面日志行换算成文件增量。**纯函数**，便于单测。
-///
-/// 与 Tauri2 的 `fileDelta` 语义一致：
-/// - 行与行之间用 `\r\n` 收尾，最后一行保持悬空等续写；
-/// - 同一 id 的续写行只追加新增的字符；
-/// - 找不到上一行（首次写入 / 清屏后重记）时先收掉悬空行，再全量写入。
-pub fn file_delta(
-    lines: &[serialtools_core::types::LogLine],
-    st: Option<&LogFileState>,
-    tz_min: i32,
-) -> (String, LogFileState) {
-    let prefix = |l: &serialtools_core::types::LogLine| {
-        format!(
-            "{}\t{}\t",
-            fmt_ts(l.ts, tz_min),
-            match l.dir {
-                serialtools_core::LineDir::Rx => "RX",
-                serialtools_core::LineDir::Tx => "TX",
-                serialtools_core::LineDir::Sys => "SYS",
-            }
-        )
-    };
-    let plain = |l: &serialtools_core::types::LogLine| {
-        format!("{}{}", l.text, l.eol.as_deref().unwrap_or(""))
-    };
-
-    if lines.is_empty() {
-        let delta = match st {
-            Some(s) if s.pending => "\r\n".to_string(),
-            _ => String::new(),
-        };
-        return (delta, LogFileState::default());
-    }
-
-    let idx = st.and_then(|s| lines.iter().position(|l| l.id == s.id));
-    match idx {
-        None => {
-            let mut delta = match st {
-                Some(s) if s.pending => "\r\n".to_string(),
-                _ => String::new(),
-            };
-            for l in &lines[..lines.len() - 1] {
-                delta.push_str(&prefix(l));
-                delta.push_str(&plain(l));
-                delta.push_str("\r\n");
-            }
-            let last = &lines[lines.len() - 1];
-            delta.push_str(&prefix(last));
-            delta.push_str(&plain(last));
-            (
-                delta,
-                LogFileState {
-                    id: last.id,
-                    written: plain(last).len(),
-                    pending: true,
-                },
-            )
-        }
-        Some(i) => {
-            let mut delta = String::new();
-            let st = st.expect("idx 存在时一定有状态");
-            let prev_text = plain(&lines[i]);
-            if prev_text.chars().count() > st.written {
-                delta.push_str(&prev_text.chars().skip(st.written).collect::<String>());
-            }
-            for l in &lines[i + 1..] {
-                delta.push('\r');
-                delta.push('\n');
-                delta.push_str(&prefix(l));
-                delta.push_str(&plain(l));
-            }
-            let last = &lines[lines.len() - 1];
-            (
-                delta,
-                LogFileState {
-                    id: last.id,
-                    written: plain(last).chars().count(),
-                    pending: true,
-                },
-            )
-        }
-    }
+/// 导出选项对话框的临时状态（文本化选项只在导出时生效）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportDialogState {
+    pub target: ExportTarget,
+    pub default_name: String,
+    pub start_dir: String,
+    pub format_hex: bool,
+    pub encoding: String,
+    pub with_ts: bool,
+    pub with_kind: bool,
+    pub include_sys: bool,
 }
 
-/// 落盘写入线程：读线程只把文本塞进通道，真正的文件写入在后台串行进行。
-struct LogWriter {
-    tx: std::sync::mpsc::Sender<(String, String)>,
-}
-
-impl LogWriter {
-    fn spawn(registry: Arc<Registry>) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
-        std::thread::Builder::new()
-            .name("serialtools-log-writer".into())
-            .spawn(move || {
-                while let Ok((sid, text)) = rx.recv() {
-                    let _ = registry.log_append(&sid, &text);
-                }
-            })
-            .ok();
-        Self { tx }
-    }
-
-    fn append(&self, sid: &str, text: String) {
-        if !text.is_empty() {
-            let _ = self.tx.send((sid.to_string(), text));
-        }
-    }
-}
-
-/// 每会话「已写到文件哪一行」的状态表 + 写入通道。
-struct FileSink {
-    states: Mutex<HashMap<String, LogFileState>>,
-    writer: LogWriter,
-    tz_min: i32,
-}
-
-impl FileSink {
-    fn push(&self, sid: &str, lines: &[serialtools_core::types::LogLine]) {
-        if lines.is_empty() {
-            return;
-        }
-        let mut states = lock(&self.states);
-        let prev = states.get(sid);
-        let (delta, next) = file_delta(lines, prev, self.tz_min);
-        states.insert(sid.to_string(), next);
-        drop(states);
-        self.writer.append(sid, delta);
-    }
-
-    /// 重新打开自动记录文件：写入进度从头开始。
-    fn reset(&self, sid: &str) {
-        lock(&self.states).remove(sid);
-    }
-
-    fn forget(&self, sid: &str) {
-        lock(&self.states).remove(sid);
-    }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+/// 导出对话框里可切换的布尔项。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFlag {
+    Ts,
+    Kind,
+    Sys,
 }
 
 // ── 模型 ────────────────────────────────────────────────────────────────
@@ -342,7 +215,6 @@ pub struct AppModel {
     pending_tasks: HashMap<String, Task<()>>,
     /// 发送中的会话：同一会话不并发写
     sending: HashSet<String>,
-    sink: Arc<FileSink>,
     status_tx: Sender<CoreEvent>,
     _status_task: Task<()>,
     persist_task: Option<Task<()>>,
@@ -361,6 +233,10 @@ pub struct AppModel {
     pub default_dirs: serialtools_core::Dirs,
     /// 历史日志页：日志目录 + 录制目录里的文件
     history_files: Vec<HistoryFile>,
+    /// 导出选项对话框（None 表示未打开）
+    pub export_dialog: Option<ExportDialogState>,
+    /// 处于「暂停录制」状态的会话 id 集合
+    recording_paused: HashSet<String>,
 }
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -431,6 +307,20 @@ fn export_file_name_at(label: &str, stamp: &str) -> String {
     format!("[{safe}] {date}_{hhmmss}.log")
 }
 
+/// 把原始日志库按选项导出到目标文本文件（供后台任务调用）。
+fn export_raw_to_path(
+    src: &str,
+    dest: &str,
+    opts: &ExportOptions,
+) -> Result<serialtools_core::ExportStats, String> {
+    use std::io::Write as _;
+    let file = std::fs::File::create(dest).map_err(|e| format!("创建 {} 失败: {e}", dest))?;
+    let mut writer = std::io::BufWriter::new(file);
+    let stats = serialtools_core::export_raw_db(src, &mut writer, opts)?;
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok(stats)
+}
+
 fn make_session(name: &str, presets: &[Preset]) -> Session {
     Session {
         id: new_session_id(),
@@ -492,11 +382,6 @@ impl AppModel {
         let active_id = sessions[idx].id.clone();
 
         let tz_min = (jiff::ZonedDateTime::now().offset().seconds() / 60) as i32;
-        let sink = Arc::new(FileSink {
-            states: Mutex::new(HashMap::new()),
-            writer: LogWriter::spawn(registry.clone()),
-            tz_min,
-        });
         let (status_tx, status_rx) = unbounded::<CoreEvent>();
         let status_task = Self::spawn_status_task(status_rx, cx);
 
@@ -527,7 +412,6 @@ impl AppModel {
             timers: HashMap::new(),
             pending_tasks: HashMap::new(),
             sending: HashSet::new(),
-            sink,
             status_tx,
             _status_task: status_task,
             persist_task: None,
@@ -540,6 +424,8 @@ impl AppModel {
             renaming: None,
             default_dirs,
             history_files: Vec::new(),
+            export_dialog: None,
+            recording_paused: HashSet::new(),
         }
     }
 
@@ -696,13 +582,44 @@ impl AppModel {
         &self.history_files
     }
 
-    /// 用系统关联程序打开一个历史文件。
+    /// 用系统关联程序打开一个历史日志：原始库先按默认选项导出成临时文本再打开。
     pub fn open_history_file(&mut self, path: &str, cx: &mut Context<Self>) {
         if !std::path::Path::new(path).exists() {
             self.toast("文件已不存在，刷新试试", cx);
             return;
         }
-        cx.open_with_system(std::path::Path::new(path));
+        self.open_raw_as_text(path.to_string(), "history", "utf-8", cx);
+    }
+
+    /// 把原始日志库按默认选项导出为临时文本，再交给系统关联程序打开。
+    fn open_raw_as_text(&mut self, src: String, tag: &str, encoding: &str, cx: &mut Context<Self>) {
+        let tmp = std::env::temp_dir().join(format!(
+            "serialtools-{tag}-{}.log",
+            util::now_stamp().replace([':', ' '], "-")
+        ));
+        let dest = tmp.to_string_lossy().into_owned();
+        let opts = ExportOptions {
+            format: ExportFormat::Text,
+            encoding: encoding.to_string(),
+            with_ts: true,
+            with_kind: true,
+            include_sys: true,
+            tz_offset_minutes: self.tz_min,
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { export_raw_to_path(&src, &dest, &opts) })
+                .await;
+            this.update(cx, |model, cx| match result {
+                Ok(_) => {
+                    cx.open_with_system(std::path::Path::new(&tmp));
+                }
+                Err(e) => model.toast(&format!("打开失败：{e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn request_delete_history(&mut self, file: &HistoryFile, cx: &mut Context<Self>) {
@@ -812,8 +729,13 @@ impl AppModel {
             drop(task);
         }
         self.pending_tasks.remove(id);
-        self.registry.drop_session(id);
-        self.sink.forget(id);
+        self.recording_paused.remove(id);
+        let now = util::now_ms();
+        match self.registry.raw_drop_session(id, now) {
+            Ok(Some(rec)) => self.materialize_recording(rec, cx),
+            Ok(None) => {}
+            Err(e) => self.toast(&format!("停止录制失败：{e}"), cx),
+        }
         self.panels.remove(id);
         self.sessions.retain(|s| s.id != id);
         if self.active_id == id {
@@ -984,12 +906,15 @@ impl AppModel {
         if s.status != ConnStatus::Idle {
             return;
         }
-        // 自动记录文件必须在第一条日志之前创建
+        // 自动原始日志库必须在第一条读取批次之前打开
         let stamp = util::now_stamp();
-        if let Err(e) = self.registry.log_reset(&id, &stamp) {
-            eprintln!("[serialtools] 重建自动记录文件失败：{e}");
+        let session_name = AppModel::display_name(&s);
+        if let Err(e) = self
+            .registry
+            .raw_open_auto(&id, &session_name, &stamp, util::now_ms())
+        {
+            eprintln!("[serialtools] 创建自动日志库失败：{e}");
         }
-        self.sink.reset(&id);
 
         let panel = self.panel_for(&id, cx);
         let notifier = self.notifier(&id, &panel, cx);
@@ -1042,19 +967,22 @@ impl AppModel {
             s.send.timer = false;
         });
         self.push_sys(&id, "已关闭连接".to_string(), cx);
+        self.registry.raw_close_auto(&id, util::now_ms());
         self.sync_timers(cx);
         cx.notify();
     }
 
     fn notifier(&self, sid: &str, panel: &Entity<LogPanel>, cx: &App) -> Notifier {
         let inbox = panel.read(cx).inbox();
-        let sink = self.sink.clone();
+        let registry = self.registry.clone();
         let status = self.status_tx.clone();
         let _sid = sid.to_string();
         Arc::new(move |ev: CoreEvent| match ev {
             CoreEvent::Rx(batch) => {
-                // 先算落盘增量（续写行要按已写字符数补差），再交给界面
-                sink.push(&batch.session, &batch.lines);
+                // 原始字节先落到 SQLite 原始日志库，再交给界面（界面只是显示/裁剪）
+                if !batch.raw.is_empty() {
+                    let _ = registry.raw_append(&batch.session, &batch.raw);
+                }
                 inbox.push(&batch.session, batch.lines, batch.bytes);
             }
             // 状态面低频，走通道回 UI 线程
@@ -1093,6 +1021,7 @@ impl AppModel {
                     s.send.timer = false;
                 });
                 self.push_sys(&session, format!("连接已关闭：{reason}"), cx);
+                self.registry.raw_close_auto(&session, util::now_ms());
                 self.sync_timers(cx);
             }
         }
@@ -1128,37 +1057,46 @@ impl AppModel {
         panel
     }
 
-    /// 追加本地生成的行（TX / SYS），同时写入自动记录文件。
+    /// 追加本地生成的行（TX / SYS），同时写入原始日志库。
     pub fn append_local(
         &mut self,
         sid: &str,
         lines: Vec<serialtools_core::types::LogLine>,
+        raw: Vec<RawRecord>,
         cx: &mut Context<Self>,
     ) {
+        if raw.is_empty() && lines.is_empty() {
+            return;
+        }
+        if raw.is_empty() {
+            self.registry.note_local_line(sid);
+        } else if let Err(e) = self.registry.log_local_raw(sid, &raw) {
+            eprintln!("[serialtools] 追加原始日志失败：{e}");
+        }
         if lines.is_empty() {
             return;
         }
-        // 与 Tauri2 pushLine 更新 lastLineRef 一样，本地行之后不能继续覆盖旧 RX 行。
-        self.registry.note_local_line(sid);
-        self.sink.push(sid, &lines);
         let panel = self.panel_for(sid, cx);
         panel.read(cx).push_batch(RxBatch {
             session: sid.to_string(),
             lines,
             bytes: 0,
+            raw: Vec::new(),
         });
     }
 
     pub fn push_sys(&mut self, sid: &str, text: String, cx: &mut Context<Self>) {
+        let ts = util::now_ms();
+        let raw = RawRecord::sys(ts, &text);
         let line = serialtools_core::types::LogLine {
             id: next_line_id(),
             dir: serialtools_core::LineDir::Sys,
-            ts: util::now_ms(),
+            ts,
             text,
             hex_text: String::new(),
             eol: None,
         };
-        self.append_local(sid, vec![line], cx);
+        self.append_local(sid, vec![line], vec![raw], cx);
     }
 
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
@@ -1314,6 +1252,7 @@ impl AppModel {
         self.sending.insert(sid.clone());
         let registry = self.registry.clone();
         let send_sid = sid.clone();
+        let raw_bytes = bytes.clone();
         cx.spawn(async move |this, cx| {
             let len = bytes.len();
             let result = cx
@@ -1325,7 +1264,7 @@ impl AppModel {
                 })
                 .await;
             this.update(cx, |model, cx| {
-                model.finish_send(sid, result, len, shown, hex_text, eol, item, cx)
+                model.finish_send(sid, result, len, shown, hex_text, eol, item, raw_bytes, cx)
             })
             .ok();
         })
@@ -1343,20 +1282,23 @@ impl AppModel {
         hex_text: String,
         eol: String,
         item: SendItem,
+        raw_bytes: Vec<u8>,
         cx: &mut Context<Self>,
     ) {
         self.sending.remove(&sid);
         match result {
             Ok(_) => {
+                let ts = util::now_ms();
                 let line = serialtools_core::types::LogLine {
                     id: next_line_id(),
                     dir: serialtools_core::LineDir::Tx,
-                    ts: util::now_ms(),
+                    ts,
                     text: shown,
                     hex_text,
                     eol: if eol.is_empty() { None } else { Some(eol) },
                 };
-                self.append_local(&sid, vec![line], cx);
+                let raw = RawRecord::new(ts, RecordKind::Tx, raw_bytes);
+                self.append_local(&sid, vec![line], vec![raw], cx);
                 if let Some(s) = self.session_mut(&sid) {
                     s.tx += len as u64;
                     record_history(s, &item);
@@ -1497,19 +1439,30 @@ impl AppModel {
             return;
         };
         if s.rec_path.is_some() {
-            match self.registry.record_stop(&id) {
-                Ok(_) => {
+            self.recording_paused.remove(&id);
+            match self.registry.raw_record_stop(&id, util::now_ms()) {
+                Ok(Some(rec)) => {
                     self.patch_session(&id, cx, |s| s.rec_path = None);
-                    self.toast("录制已停止并保存", cx);
+                    self.toast("录制已停止，正在生成录制文件…", cx);
+                    self.materialize_recording(rec, cx);
+                }
+                Ok(None) => {
+                    self.patch_session(&id, cx, |s| s.rec_path = None);
+                    self.toast("录制已停止", cx);
                 }
                 Err(e) => self.toast(&format!("停止录制失败：{e}"), cx),
             }
             return;
         }
         let stamp = util::now_stamp();
+        let session_name = AppModel::display_name(&s);
         if direct {
-            match self.registry.record_start(&id, &stamp, None) {
+            match self
+                .registry
+                .raw_record_start(&id, &session_name, &stamp, None, util::now_ms())
+            {
                 Ok(path) => {
+                    self.recording_paused.remove(&id);
                     self.patch_session(&id, cx, |s| s.rec_path = Some(path.clone()));
                     self.toast(&format!("录制中：{path}"), cx);
                 }
@@ -1519,7 +1472,7 @@ impl AppModel {
         }
         // 非直存：先让用户选保存位置
         let dir = std::path::PathBuf::from(&self.default_dirs.record_dir);
-        let name = format!("record-{}.log", stamp.replace([':', ' '], "-"));
+        let name = format!("record-{}.db", stamp.replace([':', ' '], "-"));
         let rx = cx.prompt_for_new_path(&dir, Some(&name));
         let registry = self.registry.clone();
         cx.spawn(async move |this, cx| {
@@ -1528,9 +1481,16 @@ impl AppModel {
                 _ => None,
             };
             let Some(path) = picked else { return };
-            let result = registry.record_start(&id, &util::now_stamp(), Some(&path));
+            let result = registry.raw_record_start(
+                &id,
+                &session_name,
+                &util::now_stamp(),
+                Some(&path),
+                util::now_ms(),
+            );
             this.update(cx, |model, cx| match result {
                 Ok(path) => {
+                    model.recording_paused.remove(&id);
                     model.patch_session(&id, cx, |s| s.rec_path = Some(path.clone()));
                     model.toast(&format!("录制中：{path}"), cx);
                 }
@@ -1541,38 +1501,205 @@ impl AppModel {
         .detach();
     }
 
+    /// 当前会话是否处于「暂停录制」状态。
+    pub fn is_recording_paused(&self, sid: &str) -> bool {
+        self.recording_paused.contains(sid)
+    }
+
+    /// 暂停 / 继续录制（只更新录制区间，不双写数据）。
+    pub fn toggle_record_pause(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id.clone();
+        let recording = self
+            .session(&id)
+            .map(|s| s.rec_path.is_some())
+            .unwrap_or(false);
+        if !recording {
+            return;
+        }
+        let paused = self.recording_paused.contains(&id);
+        let now = util::now_ms();
+        if paused {
+            match self.registry.raw_record_resume(&id, now) {
+                Ok(_) => {
+                    self.recording_paused.remove(&id);
+                    self.toast("录制继续", cx);
+                }
+                Err(e) => self.toast(&format!("继续录制失败：{e}"), cx),
+            }
+        } else {
+            match self.registry.raw_record_pause(&id, now) {
+                Ok(_) => {
+                    self.recording_paused.insert(id.clone());
+                    self.toast("录制已暂停", cx);
+                }
+                Err(e) => self.toast(&format!("暂停录制失败：{e}"), cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// 停止后把录制库在后台物化（按区间从自动日志库补帧），完成后提示。
+    fn materialize_recording(&mut self, rec: RecordingDb, cx: &mut Context<Self>) {
+        let path = rec.path().to_string_lossy().into_owned();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut rec = rec;
+                    rec.materialize()
+                })
+                .await;
+            this.update(cx, |model, cx| match result {
+                Ok(n) => model.toast(&format!("录制已保存：{path}（{n} 条）"), cx),
+                Err(e) => model.toast(&format!("录制保存失败：{e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     // ── 日志导出 / 打开 ──────────────────────────────────────────────────
 
-    /// 用系统关联程序打开当前会话的自动记录文件。
+    /// 打开记录文件：把当前会话的自动日志按默认选项导出为临时文本后打开。
     pub fn reveal_log(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
+        let encoding = self
+            .session(&id)
+            .map(|s| s.recv.encoding.clone())
+            .unwrap_or_else(|| "utf-8".into());
         match self.registry.log_path(&id) {
-            Some(path) => cx.open_with_system(std::path::Path::new(&path)),
+            Some(path) => self.open_raw_as_text(path, "preview", &encoding, cx),
             None => self.toast("还没有自动记录的日志文件", cx),
         }
     }
 
-    /// 把当前会话的自动记录文件另存到用户选择的位置。
+    /// 打开导出选项对话框（当前会话自动日志）。
     pub fn export_log(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        let label = self
-            .active()
-            .map(AppModel::display_name)
-            .unwrap_or_else(|| "log".to_string());
-        let name = export_file_name(&label);
-        let dir = std::path::PathBuf::from(&self.default_dirs.log_dir);
-        let rx = cx.prompt_for_new_path(&dir, Some(&name));
-        let registry = self.registry.clone();
+        let Some(s) = self.session(&id) else { return };
+        let label = AppModel::display_name(s);
+        let encoding = if s.recv.encoding.trim().is_empty() {
+            "utf-8".to_string()
+        } else {
+            s.recv.encoding.clone()
+        };
+        self.export_dialog = Some(ExportDialogState {
+            target: ExportTarget::Auto { sid: id },
+            default_name: export_file_name(&label),
+            start_dir: self.default_dirs.log_dir.clone(),
+            format_hex: false,
+            encoding,
+            with_ts: true,
+            with_kind: true,
+            include_sys: true,
+        });
+        cx.notify();
+    }
+
+    /// 从历史页对某个原始日志库打开导出选项对话框。
+    pub fn request_export_file(&mut self, path: &str, name: &str, cx: &mut Context<Self>) {
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "log".into());
+        let start_dir = std::path::Path::new(path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.default_dirs.log_dir.clone());
+        self.export_dialog = Some(ExportDialogState {
+            target: ExportTarget::File {
+                path: path.to_string(),
+            },
+            default_name: format!("{stem}.log"),
+            start_dir,
+            format_hex: false,
+            encoding: "utf-8".into(),
+            with_ts: true,
+            with_kind: true,
+            include_sys: true,
+        });
+        cx.notify();
+    }
+
+    pub fn close_export_dialog(&mut self, cx: &mut Context<Self>) {
+        self.export_dialog = None;
+        cx.notify();
+    }
+
+    pub fn set_export_hex(&mut self, hex: bool, cx: &mut Context<Self>) {
+        if let Some(d) = self.export_dialog.as_mut() {
+            d.format_hex = hex;
+            cx.notify();
+        }
+    }
+
+    pub fn set_export_encoding(&mut self, enc: &str, cx: &mut Context<Self>) {
+        if let Some(d) = self.export_dialog.as_mut() {
+            d.encoding = enc.to_string();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_export_flag(&mut self, flag: ExportFlag, cx: &mut Context<Self>) {
+        let Some(d) = self.export_dialog.as_mut() else {
+            return;
+        };
+        match flag {
+            ExportFlag::Ts => d.with_ts = !d.with_ts,
+            ExportFlag::Kind => d.with_kind = !d.with_kind,
+            ExportFlag::Sys => d.include_sys = !d.include_sys,
+        }
+        cx.notify();
+    }
+
+    /// 确认导出：先选保存位置，再在后台把原始日志库按选项文本化写出。
+    pub fn confirm_export_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.export_dialog.take() else {
+            return;
+        };
+        cx.notify();
+        let src = match &dialog.target {
+            ExportTarget::Auto { sid } => self.registry.log_path(sid),
+            ExportTarget::File { path } => Some(path.clone()),
+        };
+        let Some(src) = src else {
+            self.toast("还没有自动记录的日志文件", cx);
+            return;
+        };
+        let opts = ExportOptions {
+            format: if dialog.format_hex {
+                ExportFormat::Hex
+            } else {
+                ExportFormat::Text
+            },
+            encoding: dialog.encoding.clone(),
+            with_ts: dialog.with_ts,
+            with_kind: dialog.with_kind,
+            include_sys: dialog.include_sys,
+            tz_offset_minutes: self.tz_min,
+        };
+        let dir = std::path::PathBuf::from(&dialog.start_dir);
+        let rx = cx.prompt_for_new_path(&dir, Some(&dialog.default_name));
         cx.spawn(async move |this, cx| {
             let picked = match rx.await {
                 Ok(Ok(Some(path))) => Some(path.to_string_lossy().into_owned()),
                 _ => None,
             };
             let Some(dest) = picked else { return };
-            let result = registry.log_export(&id, &dest);
+            let result = cx
+                .background_executor()
+                .spawn(async move { export_raw_to_path(&src, &dest, &opts) })
+                .await;
             this.update(cx, |model, cx| match result {
-                Ok(bytes) => model.toast(&format!("已导出 {:.1} KB", bytes as f64 / 1024.0), cx),
-                Err(e) => model.toast(&e, cx),
+                Ok(stats) => model.toast(
+                    &format!(
+                        "已导出 {:.1} KB（{} 条）",
+                        stats.bytes as f64 / 1024.0,
+                        stats.records
+                    ),
+                    cx,
+                ),
+                Err(e) => model.toast(&format!("导出失败：{e}"), cx),
             })
             .ok();
         })
@@ -1898,9 +2025,9 @@ fn record_history(s: &mut Session, item: &SendItem) {
 mod tests {
     use super::{
         apply_fill_draft, apply_first_serial_port, cancel_rename_state, export_file_name_at,
-        file_delta, resolve_dir, ConfirmRequest, LogFileState, PresetFormState,
+        resolve_dir, ConfirmRequest, PresetFormState,
     };
-    use serialtools_core::types::{LineDir, LogLine, SendItem, Session, Tab};
+    use serialtools_core::types::{SendItem, Session, Tab};
     use serialtools_core::PortItem;
 
     #[test]
@@ -2010,59 +2137,6 @@ mod tests {
         assert!(export_file_name_at("  ", "2026-12-12 00-00-00-000").starts_with("[log] "));
         let long = export_file_name_at(&"x".repeat(40), "2026-12-12 00-00-00-000");
         assert_eq!(long, format!("[{}] 2026-12-12_000000.log", "x".repeat(24)));
-    }
-
-    fn line(id: u64, text: &str, eol: Option<&str>) -> LogLine {
-        LogLine {
-            id,
-            dir: LineDir::Rx,
-            ts: id,
-            text: text.into(),
-            hex_text: String::new(),
-            eol: eol.map(|s| s.to_string()),
-        }
-    }
-
-    #[test]
-    fn file_delta_writes_first_batch_with_trailing_line_pending() {
-        let (delta, st) = file_delta(&[line(1, "a", None), line(2, "b", None)], None, 0);
-        assert_eq!(delta, "00:00:00.001\tRX\ta\r\n00:00:00.002\tRX\tb");
-        assert_eq!(
-            st,
-            LogFileState {
-                id: 2,
-                written: 1,
-                pending: true
-            }
-        );
-    }
-
-    #[test]
-    fn file_delta_appends_only_new_characters_for_continuation() {
-        let (_, st) = file_delta(&[line(1, "ab", None)], None, 0);
-        let (delta, st2) = file_delta(&[line(1, "abcd", None)], Some(&st), 0);
-        assert_eq!(delta, "cd");
-        assert_eq!(st2.written, 4);
-    }
-
-    #[test]
-    fn file_delta_appends_following_lines_with_newline() {
-        let (_, st) = file_delta(&[line(1, "a", None)], None, 0);
-        let (delta, _) = file_delta(
-            &[line(1, "a", None), line(2, "b", Some("\r\n"))],
-            Some(&st),
-            0,
-        );
-        assert_eq!(delta, "\r\n00:00:00.002\tRX\tb\r\n");
-    }
-
-    #[test]
-    fn file_delta_closes_dangling_line_when_buffer_restarts() {
-        let (_, st) = file_delta(&[line(1, "a", None)], None, 0);
-        // 清屏后重新开始：找不到旧 id，先补换行再全量写
-        let (delta, _) = file_delta(&[line(9, "x", None)], Some(&st), 0);
-        assert!(delta.starts_with("\r\n"));
-        assert!(delta.ends_with("x"));
     }
 
     #[test]

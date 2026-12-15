@@ -121,6 +121,9 @@ fn history_row(model: &Entity<AppModel>, file: &HistoryFile, cx: &App) -> AnyEle
     let path_open = file.path.clone();
     let m_request = model.clone();
     let file_request = file.clone();
+    let m_export = model.clone();
+    let path_export = file.path.clone();
+    let name_export = file.name.clone();
 
     div()
         .id(ElementId::Name(format!("history-{}", file.path).into()))
@@ -180,6 +183,16 @@ fn history_row(model: &Entity<AppModel>, file: &HistoryFile, cx: &App) -> AnyEle
             move |_, _, cx| {
                 let path = path_open.clone();
                 m_open.update(cx, |m, cx| m.open_history_file(&path, cx));
+            },
+        ))
+        .child(widgets::text_button(
+            ElementId::Name(format!("history-export-{}", file.path).into()),
+            "导出",
+            cx,
+            move |_, _, cx| {
+                let path = path_export.clone();
+                let name = name_export.clone();
+                m_export.update(cx, |m, cx| m.request_export_file(&path, &name, cx));
             },
         ))
         .child(widgets::text_button(
