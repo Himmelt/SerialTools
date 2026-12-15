@@ -666,14 +666,17 @@ pub struct LogPanel {
     sizes_key: Option<(usize, MetricsKey, u64)>,
     /// `size_vec` 对应的度量
     size_vec_key: Option<MetricsKey>,
-    /// `size_vec` 的高度和（贴底计算用，避免每次全表求和）
-    content_h: f32,
     /// `size_vec` 里最宽的一行的内容宽度（关闭自动换行时决定内容区宽度）
     max_row_w: f32,
     /// 横向滚动：关闭自动换行时内容区可能宽于视口
     h_scroll: ScrollHandle,
     /// 上一帧的纵向滚动偏移：用来判断滚动是否已经停下来（停下来才做取整）
     last_scroll_y: Option<f32>,
+    /// 用户是否主动滚动过日志区。
+    ///
+    /// 不能只看「是否贴底」：空面板刚接入数据时偏移还停在 0、`max_offset` 却已经变大，
+    /// 会被误判成「用户上滚了」而停止跟随。滚轮一旦动过就置位，滚回底部再清掉。
+    user_scrolled: bool,
     /// 终端式选区：坐标存在缓冲里（行号 + 行内字节列），滚动 / 头部裁剪都不会失效
     selection: Option<LogSelection>,
     /// 左键是否按下（拖动中）
@@ -735,10 +738,10 @@ impl LogPanel {
             sizes: Rc::new(Vec::new()),
             sizes_key: None,
             size_vec_key: None,
-            content_h: 0.0,
             max_row_w: 0.0,
             h_scroll: ScrollHandle::new(),
             last_scroll_y: None,
+            user_scrolled: false,
             selection: None,
             dragging: false,
             drag_pos: None,
@@ -805,15 +808,17 @@ impl LogPanel {
         if lines.is_empty() {
             return;
         }
-        // 先按「当前实际位置」判定是否贴底：用户上滚后这里会变成 false
-        let at_bottom = self.is_at_bottom();
+        // 先按「当前实际位置」判定是否贴底：用户上滚后这里会变成 false；
+        // 用户还没主动滚过时无条件跟随（空面板接入数据的那一帧偏移仍在 0）。
+        let at_bottom = !self.user_scrolled || self.is_at_bottom();
         let start = self.buffer.len();
         let outcome = self.buffer.extend(lines);
         self.apply_batch_to_filter(start, &outcome);
         // 头部被裁掉时选区跟着上移；整段都在被裁掉的头部就作废
         self.evict_selection(outcome.evicted);
         let dropped_px = self.sync_sizes();
-        // 换行模式下续写行会改变折行行数，按覆盖下标就地修正尺寸表
+        // 续写行会改变折行行数。只处理换行模式：关闭换行时行高按硬换行段数算，
+        // 而断帧关闭时一条记录会不断变长，每批重算整行会把帧时间打满（O(n²)）。
         if self.recv.wrap {
             for &ix in &outcome.changed {
                 self.refresh_row_size(ix as usize);
@@ -983,11 +988,19 @@ impl LogPanel {
     }
 
     /// 当前是否贴底。
+    ///
+    /// `ScrollHandle::max_offset` 是**可滚动总量**（正值，= 内容高 - 视口高），
+    /// 偏移则在 `[-max_offset, 0]` 之间取值；贴底时 `offset == -max_offset`，
+    /// 因此「距底部还有多少像素」是 `max + cur`（cur 为负）。
+    /// 内容不超过视口时（`max == 0`）永远算贴底，否则「空面板 → 第一批数据」
+    /// 会因为偏移还停在 0 而被判成「用户上滚了」，从此不再跟随。
     pub fn is_at_bottom(&self) -> bool {
-        // offset ∈ [max_offset, 0]，越接近 max_offset 越贴底
         let max = self.scroll.max_offset().y.as_f32();
+        if max <= 0.0 {
+            return true;
+        }
         let cur = self.scroll.offset().y.as_f32();
-        (cur - max) <= STICK_THRESHOLD_PX
+        (max + cur) <= STICK_THRESHOLD_PX
     }
 
     // ── 搜索 / 过滤 ─────────────────────────────────────────────────────
@@ -1126,20 +1139,20 @@ impl LogPanel {
         self.max_row_w.max(self.viewport_width())
     }
 
-    /// 贴底：把偏移直接写成「内容高 - 视口高」，并向零取整。
+    /// 贴底：把偏移直接写成「可滚动总量」的负数，并向零取整。
     ///
-    /// 不用 `scroll_to_bottom()` 的延迟对齐，是因为它算出来的偏移可能带小数
-    /// （视口高非整数时），下一帧整块文字就会按新的亚像素相位重栅格化。
-    /// 向零取整后的偏移不会超出元素的下限，元素不会把它改回小数。
+    /// 用 `max_offset`（虚拟列表自己的权威值）而不是自算的 `content_h`：
+    /// 两者可能差一帧（尺寸表刚追加、元素还没按新尺寸重排），自算值一旦偏大
+    /// 就会把偏移写到合法范围之外，滚动条的滑块会被顶出视口，看起来像「没有滚动条」。
     fn follow_bottom(&mut self) {
-        let viewport_h = self.scroll.bounds().size.height.as_f32();
-        if viewport_h <= 0.0 {
-            // 还没布局过：交给元素在首帧对齐末行
-            self.scroll.scroll_to_bottom();
+        let max = self.scroll.max_offset().y.as_f32();
+        if max <= 0.0 {
+            // 内容还没超过视口：顶部即底部。**不能**用 `scroll_to_bottom()`——
+            // 它按 `items_count` 定位末项，首帧 items_count 还是 0，会把视图钉在第 0 行。
+            self.scroll.set_offset(point(px(0.), px(0.)));
             return;
         }
-        let abs = (self.content_h - viewport_h).max(0.0);
-        self.scroll.set_offset(point(px(0.), px(-abs.trunc())));
+        self.scroll.set_offset(point(px(0.), px(-max.trunc())));
     }
 
     /// 头部丢弃 `dropped_px` 像素后把滚动位置下移同样的量，保持可视内容不动。
@@ -1164,8 +1177,9 @@ impl LogPanel {
         if cur.fract() == 0.0 {
             return;
         }
+        // 贴底判断用「距底部还剩多少」：max_offset 是正的可滚动总量，offset 为负
         let max = self.scroll.max_offset().y.as_f32();
-        if (cur - max).abs() <= 1.0 {
+        if (cur + max).abs() <= 1.0 {
             return;
         }
         self.scroll.set_offset(point(px(0.), px(cur.trunc())));
@@ -1386,9 +1400,9 @@ impl LogPanel {
             return;
         };
         let cur = self.scroll.offset().y.as_f32();
-        // `max_offset` 在布局尚未稳定时会给出正数（内容高已量到、视口高还是 0），
-        // 直接 `clamp(max, 0.0)` 会因 min > max 触发 f32 的 clamp panic（绘制/事件期 panic = abort）。
-        let lower = self.scroll.max_offset().y.as_f32().min(0.0);
+        // `ScrollHandle::max_offset` 是**正的可滚动总量**，偏移区间是 `[-max, 0]`。
+        // 早期把它当成下限直接 clamp 会因 min > max 触发 f32 的 panic（release 下 abort）。
+        let lower = -self.scroll.max_offset().y.as_f32();
         let next = (cur + step).clamp(lower, 0.0);
         if (next - cur).abs() < 0.5 {
             return;
@@ -1446,7 +1460,6 @@ impl LogPanel {
             // 整表重算时按新的显示行重新累计，头部扣减的像素不再参与滚动补偿
             dropped = 0.0;
             self.size_vec.clear();
-            self.content_h = 0.0;
             self.max_row_w = 0.0;
             self.pending_head_drop = 0;
         } else if self.size_vec.len() > n {
@@ -1462,7 +1475,6 @@ impl LogPanel {
             let ix = self.size_vec.len();
             let (w, h) = self.estimate_row(ix);
             self.max_row_w = self.max_row_w.max(w);
-            self.content_h += h;
             self.size_vec.push(size(px(w), px(h)));
         }
 
@@ -1494,7 +1506,6 @@ impl LogPanel {
             return;
         }
         self.size_vec[display_ix] = size(px(w), px(h));
-        self.content_h += h - old_h;
         if w >= self.max_row_w {
             self.max_row_w = w;
         } else if old_w >= self.max_row_w {
@@ -1513,7 +1524,6 @@ impl LogPanel {
             height += row.height.as_f32();
             width = width.max(row.width.as_f32());
         }
-        self.content_h -= height;
         if width >= self.max_row_w {
             self.recompute_max_row_w();
         }
@@ -2113,6 +2123,10 @@ impl Render for LogPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search_input(window, cx);
         let _ = self.sync_sizes();
+        // 滚回底部（或内容本来就不够长）时恢复自动跟随
+        if self.user_scrolled && self.is_at_bottom() {
+            self.user_scrolled = false;
+        }
         self.snap_scroll_offset();
 
         let sizes = self.sizes.clone();
@@ -2208,6 +2222,13 @@ impl Render for LogPanel {
                     cx.stop_propagation();
                 }
             }))
+            // 滚轮只做「用户主动滚动过」的标记，事件继续交给列表自己处理
+            .on_scroll_wheel(cx.listener(|this, _ev: &ScrollEvent, _window, cx| {
+                if !this.user_scrolled {
+                    this.user_scrolled = true;
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .id("log-horizontal")
@@ -2229,10 +2250,23 @@ impl Render for LogPanel {
             // 纵向滚动条：内容超出视口时常显（默认只在滚动时淡入，用户会觉得“没有滚动条”）；
             // 视口取自身布局边界——虚拟列表在关闭换行时宽度等于内容宽，
             // 用 handle 的 viewport 会让滚动条跟着文本跑到右边看不见。
+            // 外再包一层绝对定位容器：`Scrollbar` 自身是 absolute + 100% 尺寸，
+            // 直接当 flex 子元素时拿不到确定高度，滑块会退化成一个点。
+            // 滑块最小 40px：关闭断帧时一条记录能累积上千行，内容高是视口的百倍，
+            // 按比例算出来的滑块只有几个像素，看起来就像「没有滚动条」。
             .child(
-                Scrollbar::vertical(&self.scroll)
-                    .mode(ScrollbarMode::Always)
-                    .viewport_from_layout(),
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .right(px(0.))
+                    .w(px(14.))
+                    .child(
+                        Scrollbar::vertical(&self.scroll)
+                            .mode(ScrollbarMode::Always)
+                            .viewport_from_layout()
+                            .styles(|styles| styles.thumb(|thumb| thumb.min_length(px(40.)))),
+                    ),
             )
             // 右键：有选区才给「复制」；点击别处由菜单自己关掉（与 Tauri2 的 `.ctx-menu` 一致）
             .context_menu(move |menu, _window, _cx| {
