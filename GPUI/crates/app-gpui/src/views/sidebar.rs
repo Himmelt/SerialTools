@@ -333,6 +333,8 @@ fn session_row(
                 .text_size(px(13.))
                 .text_color(theme.colors.dim_2)
                 .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
+                // 点关闭按钮不启动选项卡拖动
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     m.update(cx, |m, cx| m.request_close_session(&close_id, cx));

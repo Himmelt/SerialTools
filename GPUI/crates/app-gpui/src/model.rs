@@ -787,16 +787,17 @@ impl AppModel {
         true
     }
 
-    /// 松开左键：结束拖动；若真的换过顺序则立即写盘。
-    pub fn end_session_drag(&mut self, cx: &mut Context<Self>) {
+    /// 松开左键：结束拖动；若真的换过顺序则立即写盘。返回是否发生过移动。
+    pub fn end_session_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.session_drag.take() else {
-            return;
+            return false;
         };
         if drag.moved {
             self.suppress_session_click = true;
             self.save_config_now();
         }
         cx.notify();
+        drag.moved
     }
 
     /// 取走并清除「拖动后抑制点击」标记。

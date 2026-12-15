@@ -454,11 +454,15 @@ impl AppShell {
                         if !this.read(cx).model.read(cx).session_dragging() {
                             return;
                         }
-                        this.update(cx, |this, cx| {
-                            this.model.update(cx, |m, cx| m.end_session_drag(cx));
+                        let moved = this.update(cx, |this, cx| {
+                            this.model.update(cx, |m, cx| m.end_session_drag(cx))
                         });
-                        window.prevent_default();
-                        cx.stop_propagation();
+                        // 只是普通点击（没有真正拖动）时不能吞掉 mouse-up，
+                        // 否则后续 click 不会派发，选项卡和关闭按钮都没有反应。
+                        if moved {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
                     });
                 },
             )
