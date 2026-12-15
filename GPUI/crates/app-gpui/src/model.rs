@@ -1598,6 +1598,7 @@ impl AppModel {
             .session(&id)
             .map(|s| s.recv.encoding.clone())
             .unwrap_or_else(|| "utf-8".into());
+        self.registry.raw_flush(&id);
         match self.registry.log_path(&id) {
             Some(path) => self.open_raw_as_text(path, "preview", &encoding, cx),
             None => self.toast("还没有自动记录的日志文件", cx),
@@ -1690,7 +1691,10 @@ impl AppModel {
         };
         cx.notify();
         let src = match &dialog.target {
-            ExportTarget::Auto { sid } => self.registry.log_path(sid),
+            ExportTarget::Auto { sid } => {
+                self.registry.raw_flush(sid);
+                self.registry.log_path(sid)
+            }
             ExportTarget::File { path } => Some(path.clone()),
         };
         let Some(src) = src else {

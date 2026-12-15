@@ -73,12 +73,17 @@ pub struct Registry {
     /// 最近一次读到的配置（`None` 表示还没读过盘）
     config: Mutex<Option<AppConfig>>,
     /// 原始日志仓库（SQLite：自动日志/录制/区间水位线，全部在此串行化）
-    raw: Mutex<RawLogStore>,
+    raw: Arc<Mutex<RawLogStore>>,
 }
+
+/// 后台刷盘周期：把各会话缓冲的原始记录攒批写入 SQLite。
+const RAW_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 impl Registry {
     pub fn new() -> Self {
-        Self::default()
+        let reg = Self::default();
+        Self::spawn_raw_flusher(&reg.raw);
+        reg
     }
 
     // ── 串口 ────────────────────────────────────────────────────────────
@@ -271,6 +276,13 @@ impl Registry {
     /// 把原始记录追加到该会话当前的自动日志库（连接未打开时忽略）。
     pub fn raw_append(&self, id: &str, records: &[RawRecord]) -> Result<(), String> {
         self.raw.lock_ok().append(id, records)
+    }
+
+    /// 立即刷掉某会话缓冲中的原始记录（导出/打开前调用，避免漏掉最近一批）。
+    pub fn raw_flush(&self, id: &str) {
+        if let Err(e) = self.raw.lock_ok().flush_sid(id) {
+            eprintln!("[serialtools] 原始日志刷盘失败：{e}");
+        }
     }
 
     /// 丢弃连接失败/被取消时创建的自动日志库（关闭并删除文件）。
@@ -556,6 +568,29 @@ impl Registry {
     }
 
     // ── 内部辅助 ────────────────────────────────────────────────────────
+
+    /// 启动后台刷盘线程；`RawLogStore` 随 `Registry` 一起释放后线程自动退出。
+    fn spawn_raw_flusher(raw: &Arc<Mutex<RawLogStore>>) {
+        let weak = Arc::downgrade(raw);
+        let spawned = std::thread::Builder::new()
+            .name("serialtools-raw-flush".into())
+            .spawn(move || loop {
+                std::thread::sleep(RAW_FLUSH_INTERVAL);
+                let Some(store) = weak.upgrade() else {
+                    break;
+                };
+                let mut guard = match store.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if let Err(e) = guard.flush_pending() {
+                    eprintln!("[serialtools] 原始日志刷盘失败：{e}");
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("[serialtools] 启动原始日志刷盘线程失败：{e}");
+        }
+    }
 
     /// 取（必要时创建）某会话的状态条目。
     fn session_of(&self, id: &str) -> SharedSession {

@@ -676,15 +676,30 @@ struct ActiveRecording {
     active: bool,
 }
 
+/// 单次自动库刷盘阈值：缓冲记录字节数达到该值时立即提交一次事务。
+const RAW_FLUSH_BYTES: usize = 256 * 1024;
+
+/// 尚未提交到 SQLite 的原始记录缓冲。
+#[derive(Default)]
+struct PendingBatch {
+    records: Vec<RawRecord>,
+    bytes: usize,
+}
+
 /// 多会话原始日志仓库：集中持有各会话的自动日志库与录制库。
 ///
 /// 所有方法都在调用方的锁内串行执行（由 `Registry.raw` 的 Mutex 提供），
 /// 因此录制区间的 `watermark` 与 RX/TX/SYS 追加严格线性化，不会出现竞态。
+///
+/// [`Self::append`] 只把记录放进内存缓冲，由后台刷新线程周期性调用
+/// [`Self::flush_pending`] 攒批写入（一个事务）；录制/关闭等需要水位线的操作
+/// 会先同步刷掉该会话的缓冲，保证 `seq` 与数据完整。
 #[derive(Default)]
 pub struct RawLogStore {
     auto: HashMap<String, AutoLogDb>,
     auto_paths: HashMap<String, String>,
     recordings: HashMap<String, ActiveRecording>,
+    pending: HashMap<String, PendingBatch>,
 }
 
 impl RawLogStore {
@@ -703,6 +718,8 @@ impl RawLogStore {
         path: &Path,
         ts_ms: u64,
     ) -> Result<String, String> {
+        // 旧库关闭前先刷掉缓冲，保证旧连接的数据完整、新连接从空缓冲开始
+        self.flush_sid(sid)?;
         if let Some(old) = self.auto.get(sid) {
             let old_wm = old.watermark();
             if let Some(rec) = self.recordings.get_mut(sid) {
@@ -727,7 +744,6 @@ impl RawLogStore {
         Ok(path_text)
     }
 
-    /// 连接结束：收口正在录制的区间并关闭自动日志库；路径仍保留供导出/打开。
     /// 丢弃某会话的自动日志库（连接失败/连接被取消时使用）：关闭连接句柄并删除
     /// 数据库文件及 `-wal`/`-shm`。若该会话仍有录制引用，退化为普通关闭，不删除文件。
     pub fn discard_auto(&mut self, sid: &str, ts_ms: u64) -> Option<String> {
@@ -735,13 +751,17 @@ impl RawLogStore {
             self.close_auto(sid, ts_ms);
             return None;
         }
+        self.pending.remove(sid);
         self.auto.remove(sid);
         let path = self.auto_paths.remove(sid)?;
         delete_db_files(Path::new(&path));
         Some(path)
     }
 
+    /// 连接结束：收口正在录制的区间并关闭自动日志库；路径仍保留供导出/打开。
     pub fn close_auto(&mut self, sid: &str, ts_ms: u64) {
+        // 关闭前把缓冲写入，录制区间的水位线必须包含最后一批数据
+        let _ = self.flush_sid(sid);
         let wm = self.auto.get(sid).map(AutoLogDb::watermark);
         if let (Some(wm), Some(rec)) = (wm, self.recordings.get_mut(sid)) {
             if rec.active {
@@ -754,14 +774,55 @@ impl RawLogStore {
     }
 
     /// 追加原始记录到该会话当前的自动日志库（没有打开连接时忽略，返回 `Ok(())`）。
+    ///
+    /// 记录先进入内存缓冲，由后台线程攒批提交；单会话缓冲达到阈值时立即刷盘。
     pub fn append(&mut self, sid: &str, records: &[RawRecord]) -> Result<(), String> {
-        if records.is_empty() {
+        if records.is_empty() || !self.auto.contains_key(sid) {
             return Ok(());
         }
-        if let Some(auto) = self.auto.get_mut(sid) {
-            auto.append_batch(records)?;
+        let bytes: usize = records.iter().map(|r| r.data.len()).sum();
+        let entry = self.pending.entry(sid.to_string()).or_default();
+        entry.records.extend_from_slice(records);
+        entry.bytes += bytes;
+        if entry.bytes >= RAW_FLUSH_BYTES {
+            self.flush_sid(sid)?;
         }
         Ok(())
+    }
+
+    /// 把某会话的缓冲记录写入 SQLite（一个事务）。失败时保留缓冲供下次重试。
+    pub fn flush_sid(&mut self, sid: &str) -> Result<(), String> {
+        let Some(batch) = self.pending.remove(sid) else {
+            return Ok(());
+        };
+        if batch.records.is_empty() {
+            return Ok(());
+        }
+        let Some(auto) = self.auto.get_mut(sid) else {
+            return Ok(());
+        };
+        if let Err(e) = auto.append_batch(&batch.records) {
+            self.pending.insert(sid.to_string(), batch);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// 刷掉所有会话的缓冲（后台刷新线程周期性调用）。
+    pub fn flush_pending(&mut self) -> Result<(), String> {
+        let keys: Vec<String> = self.pending.keys().cloned().collect();
+        let mut first_err = None;
+        for sid in keys {
+            if let Err(e) = self.flush_sid(&sid) {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// 当前（或最近一次连接）的自动日志库路径。
@@ -780,6 +841,7 @@ impl RawLogStore {
         if self.recordings.contains_key(sid) {
             return Err("该会话已有录制在进行中".into());
         }
+        self.flush_sid(sid)?;
         let db = RecordingDb::create(path, sid, session_name, ts_ms)?;
         let path_text = path.to_string_lossy().into_owned();
         let mut rec = ActiveRecording { db, active: true };
@@ -792,14 +854,21 @@ impl RawLogStore {
 
     /// 暂停录制：收口当前区间，并把录制标记为「用户暂停」。
     pub fn record_pause(&mut self, sid: &str, ts_ms: u64) -> Result<bool, String> {
+        let active = self
+            .recordings
+            .get(sid)
+            .map(|rec| rec.active)
+            .unwrap_or(false);
+        if !active {
+            return Ok(false);
+        }
+        let _ = self.flush_sid(sid);
+        let wm = self.auto.get(sid).map(AutoLogDb::watermark);
         let Some(rec) = self.recordings.get_mut(sid) else {
             return Ok(false);
         };
-        if !rec.active {
-            return Ok(false);
-        }
-        if let Some(auto) = self.auto.get(sid) {
-            rec.db.pause(auto.watermark(), ts_ms)?;
+        if let Some(wm) = wm {
+            rec.db.pause(wm, ts_ms)?;
         }
         rec.active = false;
         Ok(true)
@@ -807,15 +876,23 @@ impl RawLogStore {
 
     /// 继续录制：在新源库（当前自动库）上开启新区间。
     pub fn record_resume(&mut self, sid: &str, ts_ms: u64) -> Result<bool, String> {
+        let Some(active) = self.recordings.get(sid).map(|rec| rec.active) else {
+            return Ok(false);
+        };
+        if active {
+            return Ok(false);
+        }
+        let _ = self.flush_sid(sid);
+        let source = self
+            .auto
+            .get(sid)
+            .map(|auto| (auto.path().to_path_buf(), auto.watermark()));
         let Some(rec) = self.recordings.get_mut(sid) else {
             return Ok(false);
         };
-        if rec.active {
-            return Ok(false);
-        }
         rec.active = true;
-        if let Some(auto) = self.auto.get(sid) {
-            rec.db.start(auto.path(), auto.watermark(), ts_ms)?;
+        if let Some((path, wm)) = source {
+            rec.db.start(&path, wm, ts_ms)?;
         }
         Ok(true)
     }
@@ -825,6 +902,7 @@ impl RawLogStore {
         let Some(mut rec) = self.recordings.remove(sid) else {
             return Ok(None);
         };
+        let _ = self.flush_sid(sid);
         let wm = self.auto.get(sid).map(AutoLogDb::watermark).unwrap_or(0);
         rec.db.stop(wm, ts_ms)?;
         Ok(Some(rec.db))
@@ -1403,6 +1481,36 @@ mod tests {
         assert!(store.discard_auto("s2", 2_200).is_none());
         assert!(auto2.exists());
         assert!(store.auto_path("s2").is_some());
+    }
+
+    #[test]
+    fn store_buffers_append_until_flush_and_flushes_on_close() {
+        let tmp = TempDir::new("store-buffer");
+        let auto = tmp.path().join("auto.db");
+        let mut store = RawLogStore::new();
+        store.open_auto("s1", "接口 1", &auto, 1_000).unwrap();
+        store.append("s1", &[rx(1_100, b"a")]).unwrap();
+        store.append("s1", &[rx(1_200, b"b")]).unwrap();
+
+        // append 只是入缓冲：未刷盘前库里看不到记录
+        let db = AutoLogDb::open(&auto).unwrap();
+        assert_eq!(db.frame_count().unwrap(), 0);
+        drop(db);
+
+        store.flush_pending().unwrap();
+        let db = AutoLogDb::open(&auto).unwrap();
+        assert_eq!(db.frame_count().unwrap(), 2);
+        let rows = db.read_range(SeqRange { first: 1, last: 2 }).unwrap();
+        assert_eq!(rows[0].1.data, b"a");
+        assert_eq!(rows[1].1.data, b"b");
+        drop(db);
+
+        // close_auto 前自动刷掉缓冲
+        store.append("s1", &[rx(1_300, b"c")]).unwrap();
+        store.close_auto("s1", 1_400);
+        let db = AutoLogDb::open(&auto).unwrap();
+        assert_eq!(db.frame_count().unwrap(), 3);
+        assert_eq!(db.meta("ended_ms").unwrap().as_deref(), Some("1400"));
     }
 
     #[test]
