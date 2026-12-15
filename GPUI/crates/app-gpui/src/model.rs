@@ -37,9 +37,6 @@ use crate::views::LogPanel;
 pub const HIST_LIMIT: usize = 20;
 /// 配置落盘防抖。
 pub const PERSIST_DEBOUNCE: Duration = Duration::from_millis(400);
-/// 暂停时刷新「待显示条数」的周期。
-const PENDING_TICK: Duration = Duration::from_millis(200);
-
 /// 顶部页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Page {
@@ -211,8 +208,6 @@ pub struct AppModel {
     loops: HashMap<String, Task<()>>,
     /// 定时发送任务：键是会话 id
     timers: HashMap<String, (u64, Task<()>)>,
-    /// 暂停期间刷新待显示条数的任务
-    pending_tasks: HashMap<String, Task<()>>,
     /// 发送中的会话：同一会话不并发写
     sending: HashSet<String>,
     status_tx: Sender<CoreEvent>,
@@ -410,7 +405,6 @@ impl AppModel {
             panels: HashMap::new(),
             loops: HashMap::new(),
             timers: HashMap::new(),
-            pending_tasks: HashMap::new(),
             sending: HashSet::new(),
             status_tx,
             _status_task: status_task,
@@ -537,11 +531,6 @@ impl AppModel {
     /// 循环发送中的键列表（右栏据此显示「循环中」）。
     pub fn is_looping(&self, sid: &str, item: &SendItem) -> bool {
         self.loops.contains_key(&loop_key(sid, item))
-    }
-
-    /// 暂停期间 core 丢弃的行数。
-    pub fn pending_count(&self, id: &str) -> u64 {
-        self.registry.pending_count(id)
     }
 
     // ── 页面 / 会话 ────────────────────────────────────────────────────
@@ -728,7 +717,6 @@ impl AppModel {
         if let Some((_, task)) = self.timers.remove(id) {
             drop(task);
         }
-        self.pending_tasks.remove(id);
         self.recording_paused.remove(id);
         let now = util::now_ms();
         match self.registry.raw_drop_session(id, now) {
@@ -1106,20 +1094,21 @@ impl AppModel {
         let panel = self.panels.get(&id).cloned();
         let sessions = &mut self.sessions;
         let active_id = id.clone();
-        self.registry.clear_pending_then(&id, || {
+        self.registry.clear_then(&id, || {
             if let Some(panel) = panel {
                 panel.update(cx, |panel, cx| panel.clear(cx));
             }
             if let Some(s) = sessions.iter_mut().find(|s| s.id == active_id) {
                 s.rx = 0;
                 s.tx = 0;
-                s.pending_count = 0;
             }
         });
         cx.notify();
     }
 
-    /// 暂停 / 继续显示（数据仍会接收）。
+    /// 暂停 / 继续显示。暂停只是停止界面显示，原始数据照常记录；
+    /// 恢复后不补发暂停期间的数据。切换时写一条 SYS 行（同时落原始库），
+    /// 便于在界面和导出日志里看出何时暂停过。
     pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
         let Some(paused) = self.session(&id).map(|s| s.recv.paused) else {
@@ -1127,53 +1116,35 @@ impl AppModel {
         };
         let next = !paused;
         self.patch_session(&id, cx, |s| s.recv.paused = next);
-        // 恢复时 core 会把暂停队列作为一个批次补发；这里不能再清空计数。
         self.registry.set_paused(&id, next);
         if let Some(panel) = self.panels.get(&id).cloned() {
-            let pending = self.registry.pending_count(&id);
-            panel.update(cx, |panel, cx| panel.set_paused(next, pending, cx));
+            panel.update(cx, |panel, cx| panel.set_paused(next, cx));
         }
-        if next {
-            self.spawn_pending_ticker(&id, cx);
+        let text = if next {
+            "已暂停显示（原始数据继续记录）"
         } else {
-            self.pending_tasks.remove(&id);
-        }
+            "已恢复显示"
+        };
+        self.push_sys(&id, text.to_string(), cx);
         cx.notify();
-    }
-
-    fn spawn_pending_ticker(&mut self, sid: &str, cx: &mut Context<Self>) {
-        let sid = sid.to_string();
-        let key = sid.clone();
-        let task = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(PENDING_TICK).await;
-            let keep = this
-                .update(cx, |model, cx| {
-                    let paused = model.session(&sid).map(|s| s.recv.paused).unwrap_or(false);
-                    if paused {
-                        let pending = model.registry.pending_count(&sid);
-                        if let Some(panel) = model.panels.get(&sid).cloned() {
-                            panel.update(cx, |panel, cx| panel.set_paused(true, pending, cx));
-                        }
-                    }
-                    paused
-                })
-                .unwrap_or(false);
-            if !keep {
-                break;
-            }
-        });
-        self.pending_tasks.insert(key, task);
     }
 
     // ── 发送 / 循环 / 定时 ──────────────────────────────────────────────
 
     pub fn send_draft(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
-        let Some(s) = self.session(&id).cloned() else {
+        self.send_draft_for(&id, cx);
+    }
+
+    /// 发送指定会话的草稿（后台定时发送必须用它，不能用当前激活会话）。
+    pub fn send_draft_for(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.session(sid).cloned() else {
             return;
         };
         if s.draft.trim().is_empty() {
-            self.toast("发送内容为空", cx);
+            if sid == self.active_id {
+                self.toast("发送内容为空", cx);
+            }
             return;
         }
         let item = SendItem {
@@ -1182,7 +1153,7 @@ impl AppModel {
             hex: s.send.hex,
             eol: s.send.eol.clone(),
         };
-        self.send_item(&id, &item, cx);
+        self.send_item(sid, &item, cx);
     }
 
     /// 发送一条内容。编码 / HEX 解析失败、未连接、上一次未完成都在这里拦下。
@@ -1405,7 +1376,7 @@ impl AppModel {
                                 None => (false, false),
                             };
                             if connected && timer {
-                                model.send_draft(cx);
+                                model.send_draft_for(&sid_c, cx);
                             }
                             connected && timer
                         })

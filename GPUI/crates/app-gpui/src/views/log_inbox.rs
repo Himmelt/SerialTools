@@ -45,10 +45,10 @@ impl LogInbox {
         *lock(&self.session) = session;
     }
 
-    /// 投递一批行。**任意线程可调用**。
+    /// 投递一批行与字节计数。**任意线程可调用**。
     ///
-    /// 没有行（暂停期间的批次只有字节计数）时不 poke：没有可渲染的内容，
-    /// 也就没必要唤醒 UI 线程。
+    /// 暂停期间没有可渲染的行，但字节计数仍需让底部收发栏刷新，因此带字节
+    /// 计数的批次照常 poke；完全空批次才跳过。
     pub fn push(&self, session: &str, lines: Vec<LogLine>, bytes: usize) {
         {
             let filter = lock(&self.session);
@@ -58,11 +58,13 @@ impl LogInbox {
                 }
             }
         }
-        self.bytes.fetch_add(bytes, Ordering::AcqRel);
-        if lines.is_empty() {
+        if lines.is_empty() && bytes == 0 {
             return;
         }
-        lock(&self.lines).extend(lines);
+        self.bytes.fetch_add(bytes, Ordering::AcqRel);
+        if !lines.is_empty() {
+            lock(&self.lines).extend(lines);
+        }
         // 合并 poke：通道里已经有消息时不再投递
         if !self.poked.swap(true, Ordering::AcqRel) {
             let _ = self.poke.try_send(());

@@ -25,7 +25,6 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
     let id = session.id.clone();
     let (rx, tx) = app.io_stats(&id, cx);
     let paused = session.recv.paused;
-    let pending = if paused { app.pending_count(&id) } else { 0 };
     // 快捷键可在设置页改，提示文案跟着当前绑定走（为空则只留动作名）
     let shortcuts = &app.settings().shortcuts;
     let send_combo = shortcuts
@@ -85,11 +84,7 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.colors.warn)
-                            .child(if pending > 0 {
-                                format!("已暂停 · {pending} 条待显示")
-                            } else {
-                                "已暂停".to_string()
-                            }),
+                            .child("已暂停"),
                     )
                 })
                 .child(div().flex_1())
@@ -106,9 +101,9 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
                         .ghost()
                         .label(if paused { "继续" } else { "暂停" })
                         .hint(if pause_combo.is_empty() {
-                            "暂停 / 继续显示（数据仍会接收）".to_string()
+                            "暂停 / 继续显示（原始数据仍会记录）".to_string()
                         } else {
-                            format!("暂停 / 继续显示（{pause_combo}）；数据仍会接收")
+                            format!("暂停 / 继续显示（{pause_combo}）；原始数据仍会记录")
                         })
                         .on_click(move |_, _, cx| {
                             m_pause.update(cx, |m, cx| m.toggle_pause(cx));

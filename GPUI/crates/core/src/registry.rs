@@ -194,14 +194,13 @@ impl Registry {
         let (sid, lines, raw, notifier) = {
             let mut guard = session.lock_ok();
             let s = &mut *guard;
-            let was_paused = s.recv.paused;
-            let resuming = was_paused && !opts.paused;
+            let paused_changed = s.recv.paused != opts.paused;
             s.recv = opts;
             let mut lines = Vec::new();
             let mut raw = Vec::new();
-            // 先补发更早的暂停队列，再处理本次规则变更冲出的残帧，保持接收顺序。
-            if resuming {
-                lines.extend(s.rx.take_pending(&s.recv));
+            if paused_changed {
+                // 暂停期间不显示、恢复不补发；残余字节只收进原始库
+                s.rx.on_pause_changed(&s.recv, &mut lines, &mut raw);
             }
             // 规则变更：先按旧规则把残余字节收成一帧，再切到新规则
             s.rx.apply_options_raw(&s.recv, &mut lines, &mut raw);
@@ -219,7 +218,7 @@ impl Registry {
         }
     }
 
-    /// 暂停 / 继续显示。暂停时保留接收内容，继续时把待显示行一次性补发。
+    /// 暂停 / 继续显示。暂停只是停止显示，原始数据仍照常记录；恢复后不补发暂停期间的数据。
     pub fn set_paused(&self, id: &str, paused: bool) {
         let opts = {
             let session = self.session_of(id);
@@ -236,34 +235,17 @@ impl Registry {
         let rx_order = session.lock_ok().rx_order.clone();
         let _rx_guard = rx_order.lock_ok();
         let mut guard = session.lock_ok();
-        let paused = guard.recv.paused;
-        guard.rx.note_local_line(paused);
+        guard.rx.note_local_line();
     }
 
-    /// 暂停期间尚未显示的行数（同一续写行只计最后一版）。
-    pub fn pending_count(&self, id: &str) -> u64 {
-        let session = self.session_of(id);
-        let n = session.lock_ok().rx.pending();
-        n
-    }
-
-    /// 丢弃暂停期间尚未显示的行（清空日志时调用）。
-    pub fn clear_pending(&self, id: &str) {
-        self.clear_pending_then(id, || {});
-    }
-
-    /// 在同一个 RX 顺序锁内清空暂停队列并执行外壳清理。
+    /// 在同一个 RX 顺序锁内执行外壳清理。
     ///
     /// 读线程从组装批次到调用 notifier 都持有该锁；因此 `then` 完成前不会有
     /// 新的 RX 批次插入，避免「core 已清、面板收件箱尚未清」之间旧批次复活。
-    pub fn clear_pending_then<R>(&self, id: &str, then: impl FnOnce() -> R) -> R {
+    pub fn clear_then<R>(&self, id: &str, then: impl FnOnce() -> R) -> R {
         let session = self.session_of(id);
         let rx_order = session.lock_ok().rx_order.clone();
         let _rx_guard = rx_order.lock_ok();
-        {
-            let mut guard = session.lock_ok();
-            guard.rx.clear_pending();
-        }
         then()
     }
 
@@ -303,8 +285,7 @@ impl Registry {
         let _rx_guard = rx_order.lock_ok();
         {
             let mut guard = session.lock_ok();
-            let paused = guard.recv.paused;
-            guard.rx.note_local_line(paused);
+            guard.rx.note_local_line();
         }
         self.raw.lock_ok().append(id, records)
     }

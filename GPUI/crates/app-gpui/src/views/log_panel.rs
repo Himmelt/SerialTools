@@ -614,7 +614,6 @@ pub struct LogPanel {
     /// `Settings::invis`：用标签显示不可见字符
     invis: bool,
     paused: bool,
-    pending_count: u64,
     /// 与 UTC 的分钟偏移，用于时间戳
     tz_offset_min: i32,
     /// 累计收到的原始字节数
@@ -676,7 +675,6 @@ impl LogPanel {
             palette,
             mono_family: crate::theme::mono_family(cx),
             paused: false,
-            pending_count: 0,
             tz_offset_min: 0,
             total_bytes: 0,
             list: {
@@ -738,7 +736,7 @@ impl LogPanel {
     }
 
     /// 绑定所在会话的模型：工具栏按钮要调 `toggle_pause` / `export_log` 等动作，
-    /// 同时观察模型变化（录制状态、暂停待显示数存在模型里）后重绘。
+    /// 同时观察模型变化（录制状态、暂停状态存在模型里）后重绘。
     pub fn attach(&mut self, model: Entity<AppModel>, cx: &mut Context<Self>) {
         self._model_sub = Some(cx.observe(&model, |_this, _model, cx| cx.notify()));
         self.model = Some(model);
@@ -747,7 +745,13 @@ impl LogPanel {
     /// 合并窗口到期：取走收件箱 → 一次写入缓冲 → 把增删告诉虚拟列表 → 一次 `notify`。
     fn flush_inbox(&mut self, cx: &mut Context<Self>) {
         let (lines, bytes) = self.inbox.take();
-        self.total_bytes += bytes as u64;
+        if bytes > 0 {
+            self.total_bytes += bytes as u64;
+            // 底部收发栏的 RX 计数来自模型侧 io_stats，这里通知模型刷新
+            if let Some(model) = self.model.clone() {
+                model.update(cx, |_, cx| cx.notify());
+            }
+        }
         if lines.is_empty() {
             return;
         }
@@ -964,10 +968,9 @@ impl LogPanel {
         cx.notify();
     }
 
-    /// 暂停状态与待显示行数（暂停期间 core 只累加 `pending_count`）。
-    pub fn set_paused(&mut self, paused: bool, pending_count: u64, cx: &mut Context<Self>) {
+    /// 暂停状态（暂停只停止显示，恢复后不补发暂停期间的数据）。
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         self.paused = paused;
-        self.pending_count = pending_count;
         cx.notify();
     }
 
@@ -1379,16 +1382,10 @@ impl LogPanel {
         })
     }
 
-    /// 暂停提示：`已暂停 · N 条待显示`。
+    /// 暂停提示。
     fn pause_hint(&self) -> Option<String> {
-        if !self.paused {
-            return None;
-        }
-        Some(if self.pending_count > 0 {
-            format!("已暂停 · {} 条待显示", self.pending_count)
-        } else {
-            "已暂停".to_string()
-        })
+        self.paused
+            .then(|| "已暂停（原始数据仍在记录）".to_string())
     }
 
     // ── 工具栏 ──────────────────────────────────────────────────────────
