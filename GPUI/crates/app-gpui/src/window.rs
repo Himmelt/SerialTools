@@ -557,47 +557,115 @@ impl AppShell {
         .detach();
 
         let idle_ms = self.inputs.idle_ms.clone();
-        cx.subscribe_in(&idle_ms, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
+        cx.subscribe_in(
+            &idle_ms,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
                 let v = state.read(cx).value().to_string();
-                if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
-                    this.model.update(cx, |m, cx| {
-                        m.patch_recv(cx, |r| r.frame_rules.idle.idle_ms = ms)
-                    });
+                match ev {
+                    InputEvent::Change => {
+                        if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_recv(cx, |r| r.frame_rules.idle.idle_ms = ms)
+                            });
+                        }
+                    }
+                    // NumberInput 失焦时静默 clamp，不发 Change：这里补一次同步；
+                    // 空串等仍非法的值则回写模型当前值，避免显示与模型脱节。
+                    InputEvent::Blur => match left_column::parse_u32(&v, 1, 5000) {
+                        Some(ms) => {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_recv(cx, |r| r.frame_rules.idle.idle_ms = ms)
+                            });
+                        }
+                        None => {
+                            let want = this
+                                .model
+                                .read(cx)
+                                .active()
+                                .map(|s| s.recv.frame_rules.idle.idle_ms.to_string())
+                                .unwrap_or_default();
+                            set_input(state, want, window, cx);
+                        }
+                    },
+                    _ => {}
                 }
-            }
-        })
+            },
+        )
         .detach();
 
         let interval_ms = self.inputs.interval_ms.clone();
         cx.subscribe_in(
             &interval_ms,
             window,
-            |this, state, ev: &InputEvent, _w, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let v = state.read(cx).value().to_string();
-                    if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
-                        this.model.update(cx, |m, cx| {
-                            m.patch_recv(cx, |r| r.frame_rules.interval.interval_ms = ms)
-                        });
+            |this, state, ev: &InputEvent, window, cx| {
+                let v = state.read(cx).value().to_string();
+                match ev {
+                    InputEvent::Change => {
+                        if let Some(ms) = left_column::parse_u32(&v, 1, 5000) {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_recv(cx, |r| r.frame_rules.interval.interval_ms = ms)
+                            });
+                        }
                     }
+                    InputEvent::Blur => match left_column::parse_u32(&v, 1, 5000) {
+                        Some(ms) => {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_recv(cx, |r| r.frame_rules.interval.interval_ms = ms)
+                            });
+                        }
+                        None => {
+                            let want = this
+                                .model
+                                .read(cx)
+                                .active()
+                                .map(|s| s.recv.frame_rules.interval.interval_ms.to_string())
+                                .unwrap_or_default();
+                            set_input(state, want, window, cx);
+                        }
+                    },
+                    _ => {}
                 }
             },
         )
         .detach();
 
         let loop_ms = self.inputs.loop_ms.clone();
-        cx.subscribe_in(&loop_ms, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
+        cx.subscribe_in(
+            &loop_ms,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
                 let v = state.read(cx).value().to_string();
-                if let Some(ms) = left_column::parse_u32(&v, 10, 60_000) {
-                    this.model.update(cx, |m, cx| {
-                        m.patch_send(cx, |s| s.loop_ms = ms);
-                        m.sync_timers(cx);
-                    });
+                match ev {
+                    InputEvent::Change => {
+                        if let Some(ms) = left_column::parse_u32(&v, 10, 60_000) {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_send(cx, |s| s.loop_ms = ms);
+                                m.sync_timers(cx);
+                            });
+                        }
+                    }
+                    InputEvent::Blur => match left_column::parse_u32(&v, 10, 60_000) {
+                        Some(ms) => {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_send(cx, |s| s.loop_ms = ms);
+                                m.sync_timers(cx);
+                            });
+                        }
+                        None => {
+                            let want = this
+                                .model
+                                .read(cx)
+                                .active()
+                                .map(|s| s.send.loop_ms.to_string())
+                                .unwrap_or_default();
+                            set_input(state, want, window, cx);
+                        }
+                    },
+                    _ => {}
                 }
-            }
-        })
+            },
+        )
         .detach();
 
         // 新增预设：内容框 Enter 与「添加」按钮走同一提交逻辑。

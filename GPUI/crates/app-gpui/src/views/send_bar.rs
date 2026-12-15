@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::components::{mono_textarea, HintExt, StButton};
+use crate::components::{mono_textarea, StButton};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -26,6 +26,16 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
     let (rx, tx) = app.io_stats(&id, cx);
     let paused = session.recv.paused;
     let pending = if paused { app.pending_count(&id) } else { 0 };
+    // 快捷键可在设置页改，提示文案跟着当前绑定走（为空则只留动作名）
+    let shortcuts = &app.settings().shortcuts;
+    let send_combo = shortcuts
+        .get(&serialtools_core::types::ShortcutId::Send)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let pause_combo = shortcuts
+        .get(&serialtools_core::types::ShortcutId::TogglePause)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
 
     let m_send = model.clone();
     let m_pause = model.clone();
@@ -83,35 +93,36 @@ pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) 
                     )
                 })
                 .child(div().flex_1())
+                .when(!send_combo.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.colors.dim_2)
+                            .child(format!("{send_combo} 发送")),
+                    )
+                })
                 .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.colors.dim_2)
-                        .child("Ctrl+Enter 发送"),
-                )
-                .child(
-                    div()
-                        .id("send-pause")
-                        .h(px(24.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .rounded(theme.metrics.radius_ctl)
-                        .text_size(px(12.))
-                        .text_color(theme.colors.dim)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                    StButton::new("send-pause")
+                        .ghost()
+                        .label(if paused { "继续" } else { "暂停" })
+                        .hint(if pause_combo.is_empty() {
+                            "暂停 / 继续显示（数据仍会接收）".to_string()
+                        } else {
+                            format!("暂停 / 继续显示（{pause_combo}）；数据仍会接收")
+                        })
                         .on_click(move |_, _, cx| {
                             m_pause.update(cx, |m, cx| m.toggle_pause(cx));
-                        })
-                        .child(if paused { "继续" } else { "暂停" })
-                        .hint("暂停 / 继续显示（数据仍会接收）"),
+                        }),
                 )
                 .child(
                     StButton::new("send-go")
                         .primary()
                         .label("发送")
-                        .hint("发送（Ctrl+Enter）")
+                        .hint(if send_combo.is_empty() {
+                            "发送".to_string()
+                        } else {
+                            format!("发送（{send_combo}）")
+                        })
                         .on_click(move |_, _, cx| {
                             m_send.update(cx, |m, cx| m.send_draft(cx));
                         }),

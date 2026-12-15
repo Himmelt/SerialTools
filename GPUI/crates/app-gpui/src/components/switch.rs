@@ -23,8 +23,12 @@ pub fn switch_row(
 ) -> impl IntoElement {
     let theme = cx.design();
     let id: ElementId = id.into();
+    let label: SharedString = label.into();
     let label_id = ElementId::NamedChild(Arc::new(id.clone()), "label".into());
     let on_label = on_change.clone();
+    // 可视标签在 Switch 外面（为了两端对齐），开关自身没有可见文字，
+    // 必须显式补上无障碍名称，否则读屏软件只能读到一个匿名开关。
+    let accessible = label.clone();
 
     div()
         .flex()
@@ -38,12 +42,13 @@ pub fn switch_row(
                 .text_color(theme.colors.text)
                 .cursor(CursorStyle::PointingHand)
                 .on_click(move |_, window, cx| on_label(!checked, window, cx))
-                .child(label.into()),
+                .child(label),
         )
         .child(
             Switch::new(id)
                 .checked(checked)
                 .color(theme.accent)
+                .accessibility_label(accessible)
                 .on_change(move |value, window, cx| on_change(*value, window, cx)),
         )
 }

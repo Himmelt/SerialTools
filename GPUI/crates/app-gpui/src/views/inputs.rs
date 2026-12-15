@@ -149,9 +149,9 @@ impl Inputs {
             rename: text_state(window, cx, "名称"),
             net_port: text_state(window, cx, "502"),
             local_port: text_state(window, cx, "0"),
-            idle_ms: text_state(window, cx, "20"),
-            interval_ms: text_state(window, cx, "50"),
-            loop_ms: text_state(window, cx, "1000"),
+            idle_ms: number_state(window, cx, "20", 1, 5_000, 1),
+            interval_ms: number_state(window, cx, "50", 1, 5_000, 1),
+            loop_ms: number_state(window, cx, "1000", 10, 60_000, 50),
             net_host: text_state(window, cx, "127.0.0.1"),
             local_host: text_state(window, cx, "留空自动"),
             custom_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
@@ -175,6 +175,30 @@ impl Inputs {
 fn text_state(window: &mut Window, cx: &mut App, placeholder: &str) -> Entity<InputState> {
     let placeholder: SharedString = placeholder.to_string().into();
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+/// 数值输入状态：正整数、带步进上下限（失焦自动收敛到范围内）。
+///
+/// `pattern` 限制只能输入数字（小数会被拒绝，模型侧是 `u32`）；
+/// `step/min/max` 交给 gpui-kit 的 `NumberInput` 做步进、边界禁用与失焦 clamp。
+fn number_state(
+    window: &mut Window,
+    cx: &mut App,
+    placeholder: &str,
+    min: u32,
+    max: u32,
+    step: u32,
+) -> Entity<InputState> {
+    let placeholder: SharedString = placeholder.to_string().into();
+    let pattern = regex::Regex::new(r"^\d+$").expect("正整数正则");
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .pattern(pattern)
+            .step(step as f64)
+            .min(min as f64)
+            .max(max as f64)
+    })
 }
 
 #[cfg(test)]

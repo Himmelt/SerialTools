@@ -15,7 +15,7 @@ use crate::components::{select, switch_row, Card, StButton};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
-use crate::views::widgets::{self, chip, field_row, hint, input_field, number_row};
+use crate::views::widgets::{self, chip, field_row, hint, input_field, number_field};
 
 /// 渲染左栏三张卡片。
 pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
@@ -329,7 +329,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 ))),
         )
         .child(field_row("编码", cx, select(&inputs.encoding, cx)))
-        .child(input_field("空闲超时", &inputs.idle_ms, Some("ms"), cx))
+        .child(number_field("空闲超时", &inputs.idle_ms, Some("ms"), cx))
         .child({
             if idle.enabled {
                 hint(
@@ -351,7 +351,12 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 });
             },
         ))
-        .child(input_field("间隔窗口", &inputs.interval_ms, Some("ms"), cx))
+        .child(number_field(
+            "间隔窗口",
+            &inputs.interval_ms,
+            Some("ms"),
+            cx,
+        ))
         .child({
             if interval.enabled {
                 hint(
@@ -422,7 +427,6 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
 
     let m_hex = model.clone();
     let m_timer = model.clone();
-    let m_loop = model.clone();
 
     Card::new()
         .child(card_header("发送", None, cx))
@@ -461,23 +465,7 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 ),
         )
         .child(field_row("结尾", cx, select(&inputs.eol, cx)))
-        .child(input_field("循环间隔", &inputs.loop_ms, Some("ms"), cx))
-        .child(number_row(
-            "send-loop",
-            "快捷调整",
-            send.loop_ms as f32,
-            10.,
-            60_000.,
-            50.,
-            " ms",
-            cx,
-            move |v, _, cx| {
-                m_loop.update(cx, |m, cx| {
-                    m.patch_send(cx, |s| s.loop_ms = v.round() as u32);
-                    m.sync_timers(cx);
-                });
-            },
-        ))
+        .child(number_field("循环间隔", &inputs.loop_ms, Some("ms"), cx))
         .child(hint(
             "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。",
             cx,

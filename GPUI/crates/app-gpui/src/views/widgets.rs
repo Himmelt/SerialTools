@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -158,109 +159,44 @@ pub fn text_button(
         .child(label.to_string())
 }
 
-/// 数值行：标签 + `−` / 数值 / `+`（对应 Tauri2 的 `Stepper`）。
-pub fn number_row<F>(
-    id: &'static str,
+/// 带标签的数字输入一行：使用 gpui-kit 的 `NumberInput`（`−` / 输入 / `+` 一体），
+/// 步进上下限与失焦 clamp 由 `InputState` 配置决定。
+pub fn number_field(
     label: &str,
-    value: f32,
-    min: f32,
-    max: f32,
-    step: f32,
-    unit: &str,
+    state: &Entity<gpui_kit::component::input::InputState>,
+    unit: Option<&str>,
     cx: &App,
-    on_change: F,
-) -> Div
-where
-    F: Fn(f32, &mut Window, &mut App) + 'static,
-{
+) -> Div {
     let theme = cx.design();
-    let on = Rc::new(on_change);
-
-    let down = {
-        let on = on.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on((value - step).max(min), window, cx)
-        }
-    };
-    let up = {
-        let on = on.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on((value + step).min(max), window, cx)
-        }
-    };
-
-    let step_button =
-        |id: ElementId,
-         label: &'static str,
-         handler: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-            div()
-                .id(id)
-                .w(px(22.))
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.))
-                .text_size(px(13.))
-                .text_color(theme.colors.dim)
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
-                .on_click(move |ev, w, cx| handler(ev, w, cx))
-                .child(label)
-        };
-
-    let text = if (value.fract()).abs() < f32::EPSILON {
-        format!("{value:.0}{unit}")
-    } else {
-        format!("{value:.1}{unit}")
-    };
-
     div()
         .flex()
         .items_center()
         .gap(px(8.))
+        .child(field_label(label, cx))
         .child(
-            div()
-                .flex_none()
-                .w(px(72.))
-                .text_size(px(12.))
-                .text_color(theme.colors.dim)
-                .whitespace_nowrap()
-                .child(label.to_string()),
+            div().flex_1().min_w(px(0.)).child(
+                gpui_kit::component::input::NumberInput::new(state)
+                    .small()
+                    .h(theme.metrics.ctl_h)
+                    .w_full()
+                    .rounded(theme.metrics.radius_ctl)
+                    .bg(theme.colors.panel_2)
+                    .text_size(px(font::SIZE))
+                    .accessibility_label(label.to_string()),
+            ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .h(px(24.))
-                .px(px(2.))
-                .rounded(theme.metrics.radius_sm)
-                .bg(theme.colors.panel_2)
-                .border_1()
-                .border_color(theme.colors.hairline)
-                .child(step_button(
-                    ElementId::Name(format!("{id}-dec").into()),
-                    "−",
-                    Box::new(down),
-                ))
-                .child(
-                    div()
-                        .min_w(px(46.))
-                        .text_center()
-                        .text_size(px(12.))
-                        .text_color(theme.colors.text)
-                        .child(text),
-                )
-                .child(step_button(
-                    ElementId::Name(format!("{id}-inc").into()),
-                    "+",
-                    Box::new(up),
-                )),
-        )
+        .when_some(unit.map(|u| u.to_string()), |this, unit| {
+            this.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(theme.colors.dim_2)
+                    .child(unit),
+            )
+        })
 }
 
-/// 带标签的输入框一行：直接输入数字 / 文本的场景用。
+/// 带标签的输入框一行：直接输入文本的场景用（端口、网络地址等）。
 pub fn input_field(
     label: &str,
     state: &Entity<gpui_kit::component::input::InputState>,
@@ -272,15 +208,7 @@ pub fn input_field(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(
-            div()
-                .flex_none()
-                .w(px(72.))
-                .text_size(px(12.))
-                .text_color(theme.colors.dim)
-                .whitespace_nowrap()
-                .child(label.to_string()),
-        )
+        .child(field_label(label, cx))
         .child(
             div()
                 .flex_1()

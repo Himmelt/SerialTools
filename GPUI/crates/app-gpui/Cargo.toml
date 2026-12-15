@@ -6,8 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-gpui-kit = "0.13.0"
+# 1.x 承诺组件 API 稳定；GPUI 重导出的上游类型只在 minor 升级，故用 ~1.0 只收补丁。
+gpui-kit = "~1.0"
 serialtools-core = { path = "../core" }
 serde_json.workspace = true
 # 只用于取本地时区偏移（渲染日志时间戳）；gpui 依赖树里已有，不会额外拉新包
 jiff = "1"
+# 数字输入只允许正整数的校验正则
+regex.workspace = true
