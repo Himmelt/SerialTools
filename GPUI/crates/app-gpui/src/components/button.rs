@@ -8,6 +8,7 @@
 use gpui_kit::component::button::{
     Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
 };
+use gpui_kit::component::Disableable as _;
 use gpui_kit::*;
 
 use crate::theme::{font, AppTheme, DesignTheme as _};
@@ -88,6 +89,12 @@ impl StButton {
     }
 
     /// 文字标签。不设标签且设了图标时按图标按钮渲染（正方形）。
+    /// 禁用态（后台任务进行中时使用）。
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.inner = self.inner.disabled(disabled);
+        self
+    }
+
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self

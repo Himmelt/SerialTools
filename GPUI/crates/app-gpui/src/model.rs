@@ -210,6 +210,8 @@ pub struct AppModel {
     timers: HashMap<String, (u64, Task<()>)>,
     /// 发送中的会话：同一会话不并发写
     sending: HashSet<String>,
+    /// 正在后台打开连接的会话（防止重复点击，同时让界面显示“连接中”）
+    connecting: HashSet<String>,
     status_tx: Sender<CoreEvent>,
     _status_task: Task<()>,
     persist_task: Option<Task<()>>,
@@ -406,6 +408,7 @@ impl AppModel {
             loops: HashMap::new(),
             timers: HashMap::new(),
             sending: HashSet::new(),
+            connecting: HashSet::new(),
             status_tx,
             _status_task: status_task,
             persist_task: None,
@@ -540,6 +543,11 @@ impl AppModel {
             self.page = page;
             cx.notify();
         }
+    }
+
+    /// 该会话是否正在后台建立连接。
+    pub fn is_connecting(&self, id: &str) -> bool {
+        self.connecting.contains(id)
     }
 
     pub fn toggle_config_page(&mut self, cx: &mut Context<Self>) {
@@ -718,6 +726,7 @@ impl AppModel {
             drop(task);
         }
         self.recording_paused.remove(id);
+        self.connecting.remove(id);
         let now = util::now_ms();
         match self.registry.raw_drop_session(id, now) {
             Ok(Some(rec)) => self.materialize_recording(rec, cx),
@@ -891,7 +900,13 @@ impl AppModel {
         let Some(s) = self.session(&id).cloned() else {
             return;
         };
-        if s.status != ConnStatus::Idle {
+        if s.status != ConnStatus::Idle || self.connecting.contains(&id) {
+            return;
+        }
+        // 串口为空是本地校验，直接提示，不必进后台任务
+        if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
+            self.push_sys(&id, "打开失败：请先选择串口".into(), cx);
+            self.toast("请先选择串口", cx);
             return;
         }
         // 自动原始日志库必须在第一条读取批次之前打开
@@ -909,44 +924,68 @@ impl AppModel {
         // 恢复的会话配置必须在第一个读批次前生效（core 默认值只用于新会话）。
         self.registry.set_recv_options(&id, s.recv.clone());
 
-        let result = if s.tab == Tab::Serial {
-            if s.params.serial.port.trim().is_empty() {
-                Err("请先选择串口".to_string())
-            } else {
-                self.registry.open_serial(&id, &s.params.serial, notifier)
-            }
-        } else {
-            self.registry.open_net(&id, &s.params.net, notifier)
-        };
-
-        match result {
-            Ok(info) => {
-                self.patch_session(&id, cx, |s| {
-                    s.status = if info.waiting {
-                        ConnStatus::Waiting
+        self.connecting.insert(id.clone());
+        let registry = self.registry.clone();
+        let sid = id.clone();
+        let tab = s.tab;
+        let serial = s.params.serial.clone();
+        let net = s.params.net.clone();
+        let sid_bg = sid.clone();
+        // 打开串口 / TCP 连接 / DNS 解析可能阻塞数秒，放到后台线程，避免冻结界面。
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if tab == Tab::Serial {
+                        registry.open_serial(&sid_bg, &serial, notifier)
                     } else {
-                        ConnStatus::Connected
-                    };
-                    s.label = info.label.clone();
-                });
-                let local = info
-                    .local
-                    .as_deref()
-                    .map(|l| format!("（本地 {l}）"))
-                    .unwrap_or_default();
-                self.push_sys(&id, format!("已打开：{}{local}", info.label), cx);
-            }
-            Err(e) => {
-                self.push_sys(&id, format!("打开失败：{e}"), cx);
-                self.toast(&e, cx);
-            }
-        }
-        self.sync_timers(cx);
+                        registry.open_net(&sid_bg, &net, notifier)
+                    }
+                })
+                .await;
+            this.update(cx, |model, cx| {
+                let still_wanted = model.connecting.remove(&sid);
+                if !still_wanted || model.session(&sid).is_none() {
+                    // 连接过程中会话已被关闭/断开：收掉可能刚建立的核心会话。
+                    model.registry.close(&sid);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(info) => {
+                        model.patch_session(&sid, cx, |s| {
+                            s.status = if info.waiting {
+                                ConnStatus::Waiting
+                            } else {
+                                ConnStatus::Connected
+                            };
+                            s.label = info.label.clone();
+                        });
+                        let local = info
+                            .local
+                            .as_deref()
+                            .map(|l| format!("（本地 {l}）"))
+                            .unwrap_or_default();
+                        model.push_sys(&sid, format!("已打开：{}{local}", info.label), cx);
+                    }
+                    Err(e) => {
+                        model.push_sys(&sid, format!("打开失败：{e}"), cx);
+                        model.toast(&e, cx);
+                    }
+                }
+                model.sync_timers(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
+        // 若还在后台打开连接，取消“想要连接”的标记，后台完成时会自行收尾。
+        self.connecting.remove(&id);
         self.stop_loops_of(&id);
         self.registry.close(&id);
         self.patch_session(&id, cx, |s| {

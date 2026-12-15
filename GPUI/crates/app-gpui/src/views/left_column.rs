@@ -26,6 +26,7 @@ pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &Ap
     let id = session.id.clone();
     let tab = session.tab;
     let status = session.status;
+    let connecting = app.is_connecting(&id);
 
     let column = div()
         .id("left-col")
@@ -34,7 +35,7 @@ pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &Ap
         .h_full()
         .gap(px(8.))
         .overflow_y_scroll()
-        .child(conn_card(model, inputs, &id, tab, status, cx))
+        .child(conn_card(model, inputs, &id, tab, status, connecting, cx))
         .child(recv_card(model, inputs, cx))
         .child(send_card(model, inputs, cx));
     column.into_any_element()
@@ -56,6 +57,7 @@ fn conn_card(
     _id: &str,
     tab: Tab,
     status: ConnStatus,
+    connecting: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.design();
@@ -68,15 +70,23 @@ fn conn_card(
     let is_udp = tab == Tab::Net && net.mode == NetMode::Udp;
     let connected = status != ConnStatus::Idle;
 
-    let status_text = match status {
-        ConnStatus::Idle => "未连接",
-        ConnStatus::Waiting => "监听中",
-        ConnStatus::Connected => "已连接",
+    let status_text = if connecting {
+        "连接中…"
+    } else {
+        match status {
+            ConnStatus::Idle => "未连接",
+            ConnStatus::Waiting => "监听中",
+            ConnStatus::Connected => "已连接",
+        }
     };
-    let status_color = match status {
-        ConnStatus::Idle => theme.colors.dim_2,
-        ConnStatus::Waiting => theme.colors.warn,
-        ConnStatus::Connected => theme.colors.ok,
+    let status_color = if connecting {
+        theme.colors.warn
+    } else {
+        match status {
+            ConnStatus::Idle => theme.colors.dim_2,
+            ConnStatus::Waiting => theme.colors.warn,
+            ConnStatus::Connected => theme.colors.ok,
+        }
     };
 
     let m_tab = model.clone();
@@ -208,7 +218,14 @@ fn conn_card(
 
     let m_open = model.clone();
     let m_close = model.clone();
-    let action = if connected {
+    let action = if connecting {
+        StButton::new("conn-open")
+            .primary()
+            .wide()
+            .label("连接中…")
+            .disabled(true)
+            .into_any_element()
+    } else if connected {
         StButton::new("conn-close")
             .wide()
             .label("关闭连接")
