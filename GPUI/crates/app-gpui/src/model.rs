@@ -991,15 +991,20 @@ impl AppModel {
                 self.push_sys(&session, format!("已连接：{}", info.label), cx);
             }
             CoreEvent::Waiting { session, info } => {
+                // 回到监听中意味着当前数据通道已断开：循环/定时发送必须一并停止，
+                // 否则任务退出后界面仍显示“循环中/定时发送”，重连后状态也会错乱。
+                self.stop_loops_of(&session);
                 self.patch_session(&session, cx, |s| {
                     s.status = ConnStatus::Waiting;
                     s.label = info.label.clone();
+                    s.send.timer = false;
                 });
                 self.push_sys(
                     &session,
                     format!("客户端已断开，回到监听中：{}", info.label),
                     cx,
                 );
+                self.sync_timers(cx);
             }
             CoreEvent::Closed { session, reason } => {
                 self.stop_loops_of(&session);
@@ -1296,6 +1301,7 @@ impl AppModel {
         let interval = s.send.loop_ms.max(10) as u64;
         let sid_s = sid.to_string();
         let item = item.clone();
+        let key_c = key.clone();
         let task = cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(interval))
@@ -1308,6 +1314,9 @@ impl AppModel {
                         .unwrap_or(false);
                     if connected {
                         model.send_item(&sid_s, &item, cx);
+                    } else {
+                        // 连接断开时自行清理循环键，避免残留“循环中”状态。
+                        model.loops.remove(&key_c);
                     }
                     connected
                 })
