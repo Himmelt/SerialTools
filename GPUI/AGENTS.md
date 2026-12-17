@@ -174,6 +174,7 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 | 相邻 RX/TX 行的同色底连成一大片，看不出行边界 | 行底色不能直接铺满整行高度；用绝对定位的底色层上下各收 1 px（行本身保持 `py(pad_y)`），这样相邻行之间会留一条细缝 |
 | 日志拖选很卡、偶尔选不中 | **不要**把窗口级选区（`SelectableText` / `TextSelection`）接到日志行上：日志是追加流，行元素每帧都可能被虚拟列表重建，共享句柄的投影文本会随绘制顺序反复翻转（拖动卡顿、复制只拿到最后一行），每行一个独立句柄又会随滚动/裁头让锚点漂移。日志选区改为自绘的终端式选区（见 `views/log_selection.rs`），行内用 `StyledText` 的 `background_color` 上色，详见 `docs/log-editor-handoff.md` |
 | 定时发送时拖到日志底部边缘，进程直接消失（事件日志 `0xc0000409` / BEX64） | 边缘自动滚动里写了 `(cur + step).clamp(max_offset, 0.0)`。`ScrollHandle::max_offset()` 在布局未稳定时会给出**正数**（内容高已量到、视口高还是 0），`f32::clamp` 于是因 `min > max` panic；release 下绘制/事件期 panic 是 fail-fast abort，连 panic 信息都留不下（要开 `SERIALTOOLS_DEBUG_LOG=1` 才抓得到）。夹紧前先把下界压到 0：`let lower = max.min(0.0)` |
+| 点输入框外面，输入框不失焦、编辑状态退不出去 | GPUI 里点击非可聚焦区域**不会**转移焦点，`InputEvent::Blur` 也就不会发（浏览器的 `onBlur` 语义 GPUI 没有）。要「点外面就提交」得自己兜：在输入框外层容器上绑 `on_mouse_up_out`（绑 mouse **up** 而不是 down：先提交会让元素在抬起前被换掉，GPUI 的 click 只在按下与抬起落在同一元素时才触发，这次点击就丢了） |
 | 拖选某些位置时日志行渲染 panic：`invalid text run` | `StyledText::with_highlights` 要求区间**有序且不重叠**。把选区底色叠到搜索命中/不可见字符标签上时，若把「选区剩余的尾巴」追加到末尾，会得到乱序区间；`compute_runs` 里 `range.start - ix` 下溢 → release 回绕成一个超大 run → `text.get()` 取不到 → panic（同样是 abort）。`overlay_selection` 必须按「已铺到哪」单向推进，并有穷举单测覆盖 |
 | 定时发送时滚动 / 拖选卡顿 | 不要在 `render` 里预先拼选区文本：选区可能覆盖几十万行，每帧拼一遍会打爆内存与帧时间。右键菜单只在渲染时判断「有没有选区」，文本在点击回调里用 `Entity` 现取 |
 | 日志字号设置与 Ctrl+滚轮不生效 | 改用 Editor 渲染后，字号来自组件的 `mono_font_size`（编辑器按主题取字号）；`theme::install` 里必须把它绑到 `settings.log_font_size`，否则设置只改到 `AppTheme`、渲染端读不到 |

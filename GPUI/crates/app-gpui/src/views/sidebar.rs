@@ -1,7 +1,7 @@
 //! 侧栏：会话列表 + 新建会话 + 设置入口。
 //!
 //! 行为参照 `Tauri2/ui-react/src/components/Sidebar.tsx`：
-//! - 单击切换当前会话；行尾「改」按钮进入重命名（回车或失焦提交，Esc 取消）；
+//! - 单击切换当前会话；双击标题进入重命名（回车 / 失焦 / 点击输入框外面都提交，Esc 取消）；
 //! - 仍在连接 / 监听的会话关闭前弹确认框；只剩一个会话时不允许关闭；
 //! - 收起态只显示图标与状态色。
 
@@ -71,7 +71,7 @@ pub fn render_sidebar(
             continue;
         }
         if renaming.as_deref() == Some(id.as_str()) {
-            list = list.child(rename_row(inputs, tab, cx));
+            list = list.child(rename_row(model, inputs, &id, tab, cx));
             continue;
         }
         let dragging = dragging_id.as_deref() == Some(id.as_str());
@@ -386,8 +386,26 @@ fn collapsed_row(
 
 /// 重命名行：图标保持原位，输入框只占图标之后的剩余宽度
 /// （与 Tauri2 的 `.sess.editing` + `.sess-input { flex: 1 }` 一致）。
-fn rename_row(inputs: &Rc<Inputs>, tab: Tab, cx: &App) -> AnyElement {
+///
+/// 提交时机与 Tauri2 的 `onBlur={commitRename}` 对齐：**输入框失去焦点或
+/// 点击输入框外面都提交**。GPUI 里点击非可聚焦区域不会转移焦点、
+/// `InputEvent::Blur` 也就不会发，所以这里额外用 `on_mouse_up_out` 兜住
+/// 「点到外面」这一路。
+///
+/// 绑在 mouse **up** 而不是 mouse down：GPUI 的 click 只在「按下与抬起
+/// 落在同一个元素」时才触发，先提交改名会让行在抬起前被换掉，
+/// 这次点击就丢了（点别的选项卡会切不过去）。
+fn rename_row(
+    model: &Entity<AppModel>,
+    inputs: &Rc<Inputs>,
+    id: &str,
+    tab: Tab,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.design();
+    let m = model.clone();
+    let mid = id.to_string();
+    let rename = inputs.rename.clone();
     div()
         .id("sess-renaming")
         .flex()
@@ -408,8 +426,18 @@ fn rename_row(inputs: &Rc<Inputs>, tab: Tab, cx: &App) -> AnyElement {
         )
         .child(
             div()
+                .id("sess-rename-input")
                 .flex_1()
                 .min_w(px(0.))
+                .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                    let value = rename.read(cx).value().to_string();
+                    m.update(cx, |m, cx| m.rename_session(&mid, &value, cx));
+                    // 改名结束：输入框不在树上了，把焦点交回窗口
+                    // （点别的输入框时焦点已经在那儿，就不要抢）
+                    if rename.read(cx).focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                    }
+                })
                 .child(text_input(&inputs.rename, cx)),
         )
         .into_any_element()

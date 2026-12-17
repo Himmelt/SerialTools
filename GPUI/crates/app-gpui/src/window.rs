@@ -586,16 +586,25 @@ impl AppShell {
 
         // 侧栏重命名：回车或失焦提交
         let rename = self.inputs.rename.clone();
-        cx.subscribe_in(&rename, window, |this, state, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let Some(id) = this.model.read(cx).renaming.clone() else {
-                    return;
-                };
-                let value = state.read(cx).value().to_string();
-                this.model
-                    .update(cx, |m, cx| m.rename_session(&id, &value, cx));
-            }
-        })
+        cx.subscribe_in(
+            &rename,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let Some(id) = this.model.read(cx).renaming.clone() else {
+                        return;
+                    };
+                    let value = state.read(cx).value().to_string();
+                    this.model
+                        .update(cx, |m, cx| m.rename_session(&id, &value, cx));
+                    // 改名结束后输入框已不在树上，GPUI 不会自动交还焦点：
+                    // 不清掉的话焦点会一直挂在这个看不见的输入框上。
+                    if state.read(cx).focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                    }
+                }
+            },
+        )
         .detach();
 
         // 文本输入 → 模型
