@@ -28,6 +28,7 @@
 
 ```
 SerialTools/
+├── TODO.md          # 跨端待办清单（新产品优化文档之外的新增需求）
 ├── Tauri2/          # Tauri v2 + React 实现（参照）
 │   ├── AGENTS.md    # 该项目的构建与编码规范
 │   ├── src-tauri/   # Rust 后端
