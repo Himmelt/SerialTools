@@ -134,6 +134,8 @@ fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEl
     let name_state = inputs.preset_name.clone();
     let text_state = inputs.preset_text.clone();
     let m_add = model.clone();
+    // 预设表单的标签最长 2 字
+    let lbl = widgets::label_width(&["名称", "内容"]);
 
     div()
         .id("preset-form")
@@ -147,11 +149,13 @@ fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEl
         .border_color(theme.colors.hairline)
         .child(widgets::field_row(
             "名称",
+            lbl,
             cx,
             text_input(&inputs.preset_name, cx),
         ))
         .child(widgets::field_row(
             "内容",
+            lbl,
             cx,
             text_input(&inputs.preset_text, cx),
         ))

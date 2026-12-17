@@ -25,26 +25,56 @@ pub fn card_title(text: &str, cx: &App) -> Div {
         .child(text.to_uppercase())
 }
 
-/// 表单行标签（`.row > span`）：次要色、12px、不换行。
-pub fn field_label(text: &str, cx: &App) -> Div {
+/// 表单标签字号（`.row > span`）：12px。
+pub const FIELD_LABEL_SIZE: f32 = 12.;
+/// 标签与控件之间的固定间距。
+const FIELD_LABEL_GAP: f32 = 8.;
+
+/// 估算一段文字的宽度：CJK 按 1 个字宽、ASCII 按 0.55 个字宽。
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars()
+        .map(|c| {
+            if c as u32 >= 0x2E80 {
+                size
+            } else {
+                size * 0.55
+            }
+        })
+        .sum()
+}
+
+/// 标签列宽度：取本组最长标签的宽度 + 8px 间距。
+///
+/// 同一组（同一卡片 / 同一栏）的行必须共用同一个宽度，控件左边才能对齐；
+/// 宽度只按最长标签算，短标签（端口、校验…）不再留一大片空白，控件能分到更多空间。
+pub fn label_width(labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|l| text_width(l, FIELD_LABEL_SIZE))
+        .fold(0.0f32, f32::max)
+        + FIELD_LABEL_GAP
+}
+
+/// 表单行标签（`.row > span`）：次要色、12px、不换行，宽度由 [`label_width`] 给出。
+pub fn field_label(text: &str, width: f32, cx: &App) -> Div {
     let theme = cx.design();
     div()
         .flex_none()
-        .w(px(56.))
-        .text_size(px(12.))
+        .w(px(width))
+        .text_size(px(FIELD_LABEL_SIZE))
         .text_color(theme.colors.dim)
         .whitespace_nowrap()
         .child(text.to_string())
 }
 
 /// 一行表单：左标签 + 右控件。
-pub fn field_row(label: &str, cx: &App, control: impl IntoElement) -> Div {
+pub fn field_row(label: &str, width: f32, cx: &App, control: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(FIELD_LABEL_GAP))
         .min_h(px(26.))
-        .child(field_label(label, cx))
+        .child(field_label(label, width, cx))
         .child(div().flex_1().min_w(px(0.)).child(control))
 }
 
@@ -248,6 +278,7 @@ pub fn text_button_with(
 /// 步进上下限与失焦 clamp 由 `InputState` 配置决定。
 pub fn number_field(
     label: &str,
+    width: f32,
     state: &Entity<gpui_kit::component::input::InputState>,
     unit: Option<&str>,
     cx: &App,
@@ -256,8 +287,8 @@ pub fn number_field(
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .child(field_label(label, cx))
+        .gap(px(FIELD_LABEL_GAP))
+        .child(field_label(label, width, cx))
         .child(
             div().flex_1().min_w(px(0.)).child(
                 gpui_kit::component::input::NumberInput::new(state)
@@ -284,6 +315,7 @@ pub fn number_field(
 /// 带标签的输入框一行：直接输入文本的场景用（端口、网络地址等）。
 pub fn input_field(
     label: &str,
+    width: f32,
     state: &Entity<gpui_kit::component::input::InputState>,
     unit: Option<&str>,
     disabled: bool,
@@ -293,8 +325,8 @@ pub fn input_field(
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .child(field_label(label, cx))
+        .gap(px(FIELD_LABEL_GAP))
+        .child(field_label(label, width, cx))
         .child(
             div()
                 .flex_1()
@@ -377,4 +409,32 @@ pub fn hint(text: &str, cx: &App) -> Div {
         .text_size(px(11.5))
         .text_color(theme.colors.dim_2)
         .child(text.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{label_width, FIELD_LABEL_SIZE};
+
+    #[test]
+    fn label_width_takes_longest_label() {
+        // 中文按 1 个字宽（12px）+ 8px 间距
+        assert_eq!(label_width(&["端口"]), 2. * FIELD_LABEL_SIZE + 8.);
+        assert_eq!(
+            label_width(&["端口", "波特率", "数据位", "停止位"]),
+            3. * FIELD_LABEL_SIZE + 8.
+        );
+        assert_eq!(label_width(&["校验", "流控"]), 2. * FIELD_LABEL_SIZE + 8.);
+    }
+
+    #[test]
+    fn label_width_counts_ascii_narrower() {
+        // ASCII 按 0.55 个字宽：「远端 IP」= 2 + 3 * 0.55 = 3.65 字宽
+        let w = label_width(&["远端 IP"]);
+        assert!((w - (3.65 * FIELD_LABEL_SIZE + 8.)).abs() < 0.01, "{w}");
+    }
+
+    #[test]
+    fn label_width_of_empty_group() {
+        assert_eq!(label_width(&[]), 8.);
+    }
 }

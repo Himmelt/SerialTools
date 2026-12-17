@@ -27,6 +27,7 @@ mod config;
 mod frame;
 mod io;
 mod lines;
+mod local_ip;
 mod logfile;
 mod net;
 mod serial;
@@ -36,6 +37,7 @@ mod state;
 mod tests;
 
 pub use event::{ConnInfo, CoreEvent, ExitHook, Notifier, RxBatch};
+pub use local_ip::local_ips;
 pub use rawlog::{
     export_raw_db, export_raw_db_range, read_meta, AutoLogDb, ExportFormat, ExportOptions,
     ExportStats, Interval, RawLogMeta, RawRecord, RecordKind, RecordingDb, SeqRange,

@@ -1,8 +1,12 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import { useStore } from '../store';
 import { PANE, type HistoryItem, type Preset, type SendItem } from '../types';
 import { fmtTs, itemKey } from '../utils';
+import { labelWidth } from '../layout';
 import { ConfirmDialog, Switch } from './ui';
+
+/* 右侧表单的标签列宽（按本组最长标签算，见 layout.ts） */
+const PRESET_LBL = labelWidth(['名称', '内容']);
 
 function ItemRow({
   item,
@@ -170,7 +174,7 @@ export function RightPanel() {
           <span className="ico">☰</span>
           <h4>发送预设</h4>
         </div>
-        <div className="rbody">
+        <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
           <div className="row">
             <span />
             <button type="button" className="btn sm ghost" onClick={() => setFormOpen((v) => !v)}>
@@ -247,7 +251,7 @@ export function RightPanel() {
           <span className="ico">↺</span>
           <h4>历史发送</h4>
         </div>
-        <div className="rbody">
+        <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
           <div className="row">
             <span />
             <button type="button" className="btn sm ghost" onClick={clearHistory}>

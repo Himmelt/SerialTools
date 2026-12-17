@@ -21,7 +21,9 @@ use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeD
 use crate::model::{AppModel, ConfirmRequest, ExportDialogState, ExportFlag, Page};
 use crate::theme::DesignTheme as _;
 use crate::title_bar::{render_title_bar, TitleBarHost, TITLE_BAR_HEIGHT};
-use crate::views::inputs::{baud_options, port_options, Inputs, SelectEvent, StSelectState};
+use crate::views::inputs::{
+    baud_options, local_ip_options, port_options, Inputs, SelectEvent, StSelectState,
+};
 use crate::views::settings_controls::SettingsControls;
 use crate::views::util;
 use crate::views::{
@@ -179,6 +181,7 @@ struct FieldSnapshot {
     encoding: String,
     eol: String,
     ports: Vec<serialtools_core::PortItem>,
+    local_ips: Vec<String>,
 }
 
 /// 侧栏 / 右栏收起展开动画时长（与 Tauri2 的 CSS `0.22s ease` 一致）。
@@ -236,6 +239,8 @@ pub struct AppShell {
     sync_key: Option<SyncKey>,
     /// 上一次重建端口下拉时的候选签名
     ports_sig: Option<Vec<(String, String)>>,
+    /// 上一次重建「本地 IP」下拉时的候选签名
+    local_ips_sig: Option<Vec<String>>,
     /// 缓存的页面 / 标题栏信息：`LayoutHost` / `TitleBarHost` 的只读方法不带上下文，
     /// 每帧渲染前刷新这几个字段
     page: Page,
@@ -260,6 +265,7 @@ impl AppShell {
             subscriptions_installed: false,
             sync_key: None,
             ports_sig: None,
+            local_ips_sig: None,
             page: Page::Session,
             dark: false,
             controls: SettingsControls::new(),
@@ -618,20 +624,6 @@ impl AppShell {
         })
         .detach();
 
-        let local_host = self.inputs.local_host.clone();
-        cx.subscribe_in(
-            &local_host,
-            window,
-            |this, state, ev: &InputEvent, _w, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let v = state.read(cx).value().to_string();
-                    this.model
-                        .update(cx, |m, cx| m.patch_net(cx, |p| p.local_host = v));
-                }
-            },
-        )
-        .detach();
-
         let net_port = self.inputs.net_port.clone();
         cx.subscribe_in(&net_port, window, |this, state, ev: &InputEvent, _w, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -919,6 +911,17 @@ impl AppShell {
             this.model
                 .update(cx, |m, cx| m.patch_send(cx, |s| s.eol = v.to_string()));
         });
+        // 本地 IP：下拉选中的值直接写回模型（空字符串 = 自动）
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.local_host.clone(),
+            |this, v, _w, cx| {
+                this.model.update(cx, |m, cx| {
+                    m.patch_net(cx, |p| p.local_host = v.to_string())
+                });
+            },
+        );
 
         // 首帧同步一次控件值
         self.sync_inputs(window, cx);
@@ -959,6 +962,7 @@ impl AppShell {
             &self.inputs.net_mode,
             &self.inputs.encoding,
             &self.inputs.eol,
+            &self.inputs.local_host,
         ] {
             state.update(cx, |state, cx| state.close(cx));
         }
@@ -995,6 +999,7 @@ impl AppShell {
                 encoding: s.recv.encoding.clone(),
                 eol: s.send.eol.clone(),
                 ports,
+                local_ips: m.local_ips.clone(),
             })
         };
         let Some(f) = fields else {
@@ -1032,6 +1037,17 @@ impl AppShell {
             state.set_items(baud_options, cx);
         });
         set_select(&self.inputs.baud, &f.baud, cx);
+        // 本地 IP 下拉：候选 = 自动 + 本机地址（网卡变化时重建），
+        // 当前值可能不在候选里（旧配置），补进候选避免显示成空
+        let local_ips_changed = self.local_ips_sig.as_ref() != Some(&f.local_ips);
+        if local_ips_changed {
+            let options = local_ip_options(&f.local_host, &f.local_ips);
+            self.inputs.local_host.update(cx, |state, cx| {
+                state.set_items(options, cx);
+            });
+            self.local_ips_sig = Some(f.local_ips.clone());
+        }
+        set_select(&self.inputs.local_host, &f.local_host, cx);
         let switched = self.sync_key.as_ref() != Some(&key);
         if switched {
             // 换了会话 / 切换了接口类型：收起还开着的下拉菜单
@@ -1042,7 +1058,6 @@ impl AppShell {
         }
 
         set_input(&self.inputs.net_host, &f.net_host, window, cx);
-        set_input(&self.inputs.local_host, &f.local_host, window, cx);
         set_input(&self.inputs.net_port, &f.net_port, window, cx);
         set_input(&self.inputs.local_port, &f.local_port, window, cx);
         set_input(&self.inputs.idle_ms, &f.idle_ms, window, cx);
@@ -1102,7 +1117,6 @@ impl AppShell {
             self.inputs.draft.read(cx).focus_handle(cx),
             self.inputs.rename.read(cx).focus_handle(cx),
             self.inputs.net_host.read(cx).focus_handle(cx),
-            self.inputs.local_host.read(cx).focus_handle(cx),
             self.inputs.net_port.read(cx).focus_handle(cx),
             self.inputs.local_port.read(cx).focus_handle(cx),
             self.inputs.idle_ms.read(cx).focus_handle(cx),

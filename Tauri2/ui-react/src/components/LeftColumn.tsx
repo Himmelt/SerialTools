@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { api } from '../ipc';
 import { useStore } from '../store';
 import {
@@ -13,6 +13,16 @@ import {
 import { comboFromEvent, comboParts } from '../utils';
 import { EditIcon, RefreshIcon } from './icons';
 import { IconButton, Select, Stepper, Switch, type Option } from './ui';
+import { labelWidth } from '../layout';
+import { localIpFromValue, localIpOptions, localIpValue } from '../net';
+
+/* 各分组的标签列宽（按本组最长标签算，见 layout.ts）：
+   同组共用一个宽度，控件左边才能对齐；短标签不再留大片空白。 */
+const SERIAL_LBL = labelWidth(['端口', '波特率', '数据位', '停止位']);
+const SERIAL_LBL2 = labelWidth(['校验', '流控']);
+const NET_LBL = labelWidth(['模式', '监听地址', '远端 IP', '端口', '本地 IP', '本地端口']);
+const RECV_LBL = labelWidth(['编码', '空闲超时', '间隔窗口', '起始标记', '结束标记', '边界字节']);
+const SEND_LBL = labelWidth(['结尾', '循环间隔']);
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
@@ -25,10 +35,28 @@ export function ConnCard() {
   const { active, patchSession, patchParams, ports, refreshPorts, connect, disconnect } = useStore();
   /* 波特率是否走自定义输入（铅笔按钮）。切换会话时回到下拉选择。 */
   const [customBaud, setCustomBaud] = useState(false);
+  /* 本机网卡地址：「本地 IP」下拉的候选，切到网络页时取一次。 */
+  const [localIps, setLocalIps] = useState<string[]>([]);
   const sessionId = active?.id;
+  const tab = active?.tab;
   useEffect(() => setCustomBaud(false), [sessionId]);
+  useEffect(() => {
+    if (tab !== 'net') return;
+    let alive = true;
+    void api
+      .listLocalIps()
+      .then((ips) => {
+        if (alive) setLocalIps(ips);
+      })
+      .catch(() => {
+        /* 取不到就只留「自动」 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
   if (!active) return null;
-  const { tab, params, status } = active;
+  const { params, status } = active;
   const serial = params.serial;
   const net = params.net;
   const isUdp = tab === 'net' && net.mode === 'udp';
@@ -62,7 +90,7 @@ export function ConnCard() {
       </div>
 
       {tab === 'serial' ? (
-        <div className="pane">
+        <div className="pane" style={{ '--lbl-w': SERIAL_LBL, '--lbl-w2': SERIAL_LBL2 } as CSSProperties}>
           <div className="row">
             <span>端口</span>
             <div className="ctl-row">
@@ -141,7 +169,7 @@ export function ConnCard() {
           </div>
         </div>
       ) : (
-        <div className="pane">
+        <div className="pane" style={{ '--lbl-w': NET_LBL } as CSSProperties}>
           <div className="row">
             <span>模式</span>
             <Select
@@ -177,11 +205,10 @@ export function ConnCard() {
             <>
               <div className="row">
                 <span>本地 IP</span>
-                <input
-                  className="input"
-                  value={net.localHost}
-                  placeholder="留空自动"
-                  onChange={(e) => patchParams(active.id, 'net', { localHost: e.target.value })}
+                <Select
+                  value={localIpValue(net.localHost)}
+                  onChange={(v) => patchParams(active.id, 'net', { localHost: localIpFromValue(v) })}
+                  options={localIpOptions(net.localHost, localIps)}
                 />
               </div>
               <div className="row">
@@ -192,7 +219,6 @@ export function ConnCard() {
                   max={65535}
                   onChange={(n) => patchParams(active.id, 'net', { localPort: n })}
                 />
-                <span className="unit">0 = 自动</span>
               </div>
             </>
           )}
@@ -201,14 +227,11 @@ export function ConnCard() {
             <Switch
               checked={net.replyToSource}
               onChange={(v) => patchParams(active.id, 'net', { replyToSource: v })}
-              label="回复最近来源"
+              label="UDP发送到最近来源"
             />
           )}
           {net.mode === 'tcp-server' && !net.host.trim() && (
             <div className="hint">未填主机时监听所有网卡（0.0.0.0）</div>
-          )}
-          {isUdp && (
-            <div className="hint">本地 IP 留空按远端地址族自动选择，本地端口填 0 由系统分配。</div>
           )}
           {net.mode === 'tcp-client' && (
             <div className="hint">本地 IP / 端口用于指定出口地址，留空或 0 表示由系统自动选择。</div>
@@ -248,7 +271,7 @@ export function RecvCard() {
     setFrame({ custom: { ...r.frameRules.custom, ...patch } });
 
   return (
-    <section className="card">
+    <section className="card" style={{ '--lbl-w': RECV_LBL } as CSSProperties}>
       <div className="card-h">
         <h4>接收</h4>
       </div>
@@ -357,7 +380,7 @@ export function SendCard() {
     patchSession(active.id, (x) => ({ ...x, send: { ...x.send, ...patch } }));
 
   return (
-    <section className="card grow">
+    <section className="card grow" style={{ '--lbl-w': SEND_LBL } as CSSProperties}>
       <div className="card-h">
         <h4>发送</h4>
       </div>

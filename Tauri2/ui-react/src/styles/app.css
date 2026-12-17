@@ -269,8 +269,11 @@ body {
 .layout > .left > .page { gap: var(--gap-pane); }
 /* 表单行容器：之前漏了这条规则，行与行之间没有间距，控件贴在一起 */
 .pane { display: flex; flex-direction: column; gap: var(--row-gap); }
-.row { display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-.row.two { grid-template-columns: 66px minmax(0, 1fr) 42px minmax(0, 1fr); }
+/* 标签列宽度由所在分组给出（--lbl-w / --lbl-w2）：
+   宽度按本组最长标签算，短标签不再留大片空白，控件左边因此能向左靠拢、拿到更多宽度。
+   未给变量的行沿用默认值（66px / 42px）。 */
+.row { display: grid; grid-template-columns: var(--lbl-w, 66px) minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.row.two { grid-template-columns: var(--lbl-w, 66px) minmax(0, 1fr) var(--lbl-w2, 42px) minmax(0, 1fr); }
 .row > span { color: var(--dim); white-space: nowrap; }
 /* 只有两列的行：第二个控件跨到最后一列，否则会因空列之间的 gap 差 8px 到不了右边 */
 .row > :nth-child(2):last-child { grid-column: 2 / -1; }

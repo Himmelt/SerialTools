@@ -117,9 +117,13 @@ fn conn_card(
         let m_refresh = model.clone();
         let m_baud_custom = model.clone();
         let baud_custom = app.baud_custom;
+        // 标签列宽按本组最长标签算：左列 3 字（波特率/数据位/停止位），右列 2 字（校验/流控）
+        let lbl = widgets::label_width(&["端口", "波特率", "数据位", "停止位"]);
+        let lbl2 = widgets::label_width(&["校验", "流控"]);
         body = body
             .child(field_row(
                 "端口",
+                lbl,
                 cx,
                 div()
                     .flex()
@@ -139,6 +143,7 @@ fn conn_card(
             ))
             .child(field_row(
                 "波特率",
+                lbl,
                 cx,
                 div()
                     .flex()
@@ -168,11 +173,13 @@ fn conn_card(
                     .gap(px(8.))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "数据位",
+                        lbl,
                         cx,
                         inputs.data_bits.clone(),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "校验",
+                        lbl2,
                         cx,
                         inputs.parity.clone(),
                     ))),
@@ -183,41 +190,44 @@ fn conn_card(
                     .gap(px(8.))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "停止位",
+                        lbl,
                         cx,
                         inputs.stop_bits.clone(),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "流控",
+                        lbl2,
                         cx,
                         inputs.flow.clone(),
                     ))),
             );
     } else {
         let _m_mode = model.clone();
+        // 网络页标签更长（监听地址/本地端口 4 字）
+        let lbl =
+            widgets::label_width(&["模式", "监听地址", "远端 IP", "端口", "本地 IP", "本地端口"]);
         body = body
-            .child(field_row("模式", cx, inputs.net_mode.clone()))
+            .child(field_row("模式", lbl, cx, inputs.net_mode.clone()))
             .child(field_row(
                 if net.mode == NetMode::TcpServer {
                     "监听地址"
                 } else {
                     "远端 IP"
                 },
+                lbl,
                 cx,
                 crate::components::text_input(&inputs.net_host, cx).disabled(locked),
             ))
-            .child(input_field("端口", &inputs.net_port, None, locked, cx));
+            .child(input_field("端口", lbl, &inputs.net_port, None, locked, cx));
 
         if net.mode != NetMode::TcpServer {
             body = body
-                .child(field_row(
-                    "本地 IP",
-                    cx,
-                    crate::components::text_input(&inputs.local_host, cx).disabled(locked),
-                ))
+                .child(field_row("本地 IP", lbl, cx, inputs.local_host.clone()))
                 .child(input_field(
                     "本地端口",
+                    lbl,
                     &inputs.local_port,
-                    Some("0 = 自动"),
+                    None,
                     locked,
                     cx,
                 ));
@@ -226,7 +236,7 @@ fn conn_card(
             let m_reply = model.clone();
             body = body.child(switch_row_disabled(
                 "conn-reply-source",
-                "回复最近来源",
+                "UDP发送到最近来源",
                 net.reply_to_source,
                 locked,
                 cx,
@@ -237,12 +247,6 @@ fn conn_card(
         }
         if net.mode == NetMode::TcpServer && net.host.trim().is_empty() {
             body = body.child(hint("未填主机时监听所有网卡（0.0.0.0）", cx));
-        }
-        if is_udp {
-            body = body.child(hint(
-                "本地 IP 留空按远端地址族自动选择，本地端口填 0 由系统分配。",
-                cx,
-            ));
         }
         if net.mode == NetMode::TcpClient {
             body = body.child(hint(
@@ -313,6 +317,15 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     let m_interval = model.clone();
     let m_include = model.clone();
     let m_custom_enabled = model.clone();
+    // 接收卡的标签最长 4 字（空闲超时/间隔窗口/起始标记…）
+    let lbl = widgets::label_width(&[
+        "编码",
+        "空闲超时",
+        "间隔窗口",
+        "起始标记",
+        "结束标记",
+        "边界字节",
+    ]);
 
     let include_chips = {
         let current = match custom.include {
@@ -381,8 +394,14 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     },
                 ))),
         )
-        .child(field_row("编码", cx, inputs.encoding.clone()))
-        .child(number_field("空闲超时", &inputs.idle_ms, Some("ms"), cx))
+        .child(field_row("编码", lbl, cx, inputs.encoding.clone()))
+        .child(number_field(
+            "空闲超时",
+            lbl,
+            &inputs.idle_ms,
+            Some("ms"),
+            cx,
+        ))
         .child({
             if idle.enabled {
                 hint(
@@ -406,6 +425,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         ))
         .child(number_field(
             "间隔窗口",
+            lbl,
             &inputs.interval_ms,
             Some("ms"),
             cx,
@@ -441,11 +461,13 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         body = body
             .child(field_row(
                 "起始标记",
+                lbl,
                 cx,
                 crate::components::text_input(&inputs.custom_start, cx),
             ))
             .child(field_row(
                 "结束标记",
+                lbl,
                 cx,
                 crate::components::text_input(&inputs.custom_end, cx),
             ))
@@ -454,7 +476,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(widgets::field_label("边界字节", cx))
+                    .child(widgets::field_label("边界字节", lbl, cx))
                     .child(include_chips),
             )
             .child(hint(
@@ -480,6 +502,8 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
 
     let m_hex = model.clone();
     let m_timer = model.clone();
+    // 发送卡的标签最长 4 字（循环间隔）
+    let lbl = widgets::label_width(&["结尾", "循环间隔"]);
 
     Card::new()
         .child(card_header("发送", None, cx))
@@ -517,8 +541,8 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                         )),
                 ),
         )
-        .child(field_row("结尾", cx, inputs.eol.clone()))
-        .child(number_field("循环间隔", &inputs.loop_ms, Some("ms"), cx))
+        .child(field_row("结尾", lbl, cx, inputs.eol.clone()))
+        .child(number_field("循环间隔", lbl, &inputs.loop_ms, Some("ms"), cx))
         .child(hint(
             "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。",
             cx,

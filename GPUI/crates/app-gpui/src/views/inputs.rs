@@ -106,6 +106,22 @@ pub fn baud_options(current: &str) -> Vec<SelectOption> {
     out
 }
 
+/// 本地 IP 下拉的候选：自动 + 本机网卡地址。
+///
+/// 「自动」对应空字符串（留空 = 由系统按远端地址族自动选择）；
+/// 当前值不在本机地址列表里时（配置来自别的机器 / 网卡已拔掉）也要列出来，
+/// 否则下拉框里找不到当前值，会显示成空。
+pub fn local_ip_options(current: &str, ips: &[String]) -> Vec<SelectOption> {
+    let mut out: Vec<SelectOption> = vec![SelectOption::new("", "自动")];
+    for ip in ips {
+        out.push(SelectOption::simple(ip.clone()));
+    }
+    if !current.trim().is_empty() && !ips.iter().any(|ip| ip == current) {
+        out.push(SelectOption::simple(current.to_string()));
+    }
+    out
+}
+
 /// 全部需要跨帧保持的输入状态。
 pub struct Inputs {
     /// 发送框（多行）
@@ -121,8 +137,8 @@ pub struct Inputs {
     pub loop_ms: Entity<InputState>,
     /// 网络远端 / 监听地址
     pub net_host: Entity<InputState>,
-    /// 本地绑定 IP
-    pub local_host: Entity<InputState>,
+    /// 本地绑定 IP（下拉：自动 + 本机网卡地址）
+    pub local_host: Entity<StSelectState>,
     /// 自定义断帧：起始标记
     pub custom_start: Entity<InputState>,
     /// 自定义断帧：结束标记
@@ -171,7 +187,6 @@ impl Inputs {
             interval_ms: number_state(window, cx, "50", 1, 5_000, 1),
             loop_ms: number_state(window, cx, "1000", 10, 60_000, 50),
             net_host: text_state(window, cx, "127.0.0.1"),
-            local_host: text_state(window, cx, "留空自动"),
             custom_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
             custom_end: text_state(window, cx, "如 0D 0A"),
             preset_name: text_state(window, cx, "例如：读状态"),
@@ -188,6 +203,12 @@ impl Inputs {
             net_mode: new_select_state(net_mode_options(), None, Some(conn_locked.clone()), cx),
             encoding: new_select_state(encoding_options(), None, None, cx),
             eol: new_select_state(eol_options(), None, None, cx),
+            local_host: new_select_state(
+                local_ip_options("", &[]),
+                Some(""),
+                Some(conn_locked.clone()),
+                cx,
+            ),
         }
     }
 }
@@ -223,7 +244,7 @@ fn number_state(
 
 #[cfg(test)]
 mod tests {
-    use super::port_options;
+    use super::{local_ip_options, port_options};
 
     #[test]
     fn port_options_prepend_current_when_missing() {
@@ -247,5 +268,29 @@ mod tests {
         let options = port_options(&list, "COM1");
         assert_eq!(options.len(), 1);
         assert_eq!(&*options[0].label, "COM1 (USB-SERIAL)");
+    }
+
+    #[test]
+    fn local_ip_options_start_with_auto() {
+        let options = local_ip_options("", &["192.168.1.10".into(), "127.0.0.1".into()]);
+        assert_eq!(options.len(), 3);
+        assert_eq!(&*options[0].value, "");
+        assert_eq!(&*options[0].label, "自动");
+        assert_eq!(&*options[1].value, "192.168.1.10");
+        assert_eq!(&*options[2].value, "127.0.0.1");
+    }
+
+    #[test]
+    fn local_ip_options_keep_current_when_missing() {
+        // 旧配置里的地址不在本机网卡上，也要出现在候选里，否则下拉显示成空
+        let options = local_ip_options("10.0.0.9", &["192.168.1.10".into()]);
+        assert_eq!(options.len(), 3);
+        assert_eq!(&*options[2].value, "10.0.0.9");
+    }
+
+    #[test]
+    fn local_ip_options_do_not_duplicate_current() {
+        let options = local_ip_options("192.168.1.10", &["192.168.1.10".into()]);
+        assert_eq!(options.len(), 2);
     }
 }

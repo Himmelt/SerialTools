@@ -14,6 +14,8 @@ serialport = "4"
 encoding_rs = "0.8"
 socket2 = "0.6"
 regex = "1"
+# 列出本机网卡地址（「本地 IP」下拉用）
+if-addrs = "0.13"
 
 [profile.release]
 opt-level = "s"

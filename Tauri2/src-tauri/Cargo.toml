@@ -16,6 +16,8 @@ serialport = "4"
 encoding_rs = "0.8"
 # 绑定本地地址后再发起连接（std 的 TcpStream 没有这个能力）
 socket2 = "0.6"
+# 列出本机网卡地址（「本地 IP」下拉用）
+if-addrs = "0.13"
 
 [profile.release]
 opt-level = "s"

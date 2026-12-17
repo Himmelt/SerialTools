@@ -258,6 +258,8 @@ pub struct AppModel {
     pub renaming: Option<String>,
     /// 波特率是否走自定义输入（铅笔按钮切换）；切会话时复位。
     pub baud_custom: bool,
+    /// 本机网卡地址缓存（「本地 IP」下拉的候选）；切到网络页时刷新。
+    pub local_ips: Vec<String>,
     /// 设置页展示的默认目录（启动时取一次）
     pub default_dirs: serialtools_core::Dirs,
     /// 历史日志页：日志目录 + 录制目录里的文件
@@ -456,6 +458,7 @@ impl AppModel {
             preset_form: PresetFormState::default(),
             renaming: None,
             baud_custom: false,
+            local_ips: serialtools_core::local_ips(),
             default_dirs,
             history_files: Vec::new(),
             export_dialog: None,
@@ -940,6 +943,20 @@ impl AppModel {
             return;
         }
         self.patch_active(cx, |s| s.tab = tab);
+        // 网络页要列本机地址：切过去时刷一次（网卡状态可能变了）
+        if tab == Tab::Net {
+            self.refresh_local_ips(cx);
+        }
+    }
+
+    /// 刷新本机网卡地址缓存（「本地 IP」下拉的候选）。
+    pub fn refresh_local_ips(&mut self, cx: &mut Context<Self>) {
+        let ips = serialtools_core::local_ips();
+        if ips == self.local_ips {
+            return;
+        }
+        self.local_ips = ips;
+        cx.notify();
     }
 
     /// 切换波特率是走下拉还是自定义输入（铅笔按钮）。

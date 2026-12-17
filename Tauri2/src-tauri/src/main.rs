@@ -9,6 +9,7 @@ mod codec;
 mod config;
 mod event;
 mod io;
+mod local_ip;
 mod log;
 mod net;
 mod serial;
@@ -53,6 +54,7 @@ fn main() {
             serial::list_ports,
             serial::open_serial,
             net::open_net,
+            local_ip::list_local_ips,
             state::close_conn,
             state::drop_session,
             state::get_status,

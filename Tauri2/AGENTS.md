@@ -166,6 +166,25 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   `core/src/types.rs` / `frame.rs` / `lines.rs`。
 - **纯逻辑与 UI 分离**：不依赖 React 的逻辑抽成独立模块（如 `session.ts`），
   便于 Node 直接单测。
+- **表单标签列宽按本组最长标签算**（`ui-react/src/layout.ts` 的 `labelWidth`）：
+  `.row` / `.row.two` 的标签列宽由所在分组用 `--lbl-w` / `--lbl-w2` 给出
+  （长度 = 最长标签宽度 + 8px 间距，`em` 相对 `.row` 的字号）。
+  - 同一组（同一卡片 / 同一栏）共用一个宽度，控件左边才能对齐；
+    各行各算各的会让控件参差不齐。
+  - 宽度只按最长标签算，短标签（端口、校验…）后面不再留一大片空白，
+    控件左边因此能向左靠拢、拿到更多宽度。
+  - 文字宽度用估算（CJK 按 1 个字宽、ASCII 按 0.55 个字宽），不去量真实排版。
+  - 两列行（数据位 / 校验）左右两栏的标签宽度可以不同，各算各的。
+  - 与 GPUI 的 `widgets::label_width` 等价，改一边要同步另一边。
+- **「本地 IP」用下拉，不用输入框**：候选来自后端命令 `list_local_ips`
+  （`src-tauri/src/local_ip.rs`，用 `if-addrs` 枚举本机网卡），第一项固定是「自动」。
+  - Radix 的 `Select.Item` 不接受空字符串取值，「自动」用哨兵值 `__auto__`
+    （`ui-react/src/net.ts` 的 `AUTO_IP_VALUE`），写回配置时换回空串。
+  - 切到网络页时取一次地址列表（`ConnCard` 里的 `useEffect`）。
+  - 候选里要保留当前值：配置来自别的机器 / 网卡被拔掉时，下拉里找不到当前值会显示成空。
+  - 过滤掉 0.0.0.0 / ::、广播地址、IPv6 链路本地（fe80::/10，带 zone id 解析不了）
+    与 169.254.0.0/16 自动地址。
+  - 与 GPUI 的 `serialtools_core::local_ips()` 等价，改一边要同步另一边。
 - **持久化集中在 `session.ts`**：`makeSession` / `snapshotSessions` / `restoreSessions`。
   新增持久化字段时，同时更新 `types.ts` 的 `Session` 与 `Settings.sessions`，
   并补 `tests/session-persist-test.mts` 用例。

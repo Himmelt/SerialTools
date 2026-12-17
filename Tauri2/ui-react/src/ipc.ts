@@ -56,6 +56,7 @@ export interface SerialOpenConfig {
 
 export const api = {
   listPorts: () => invoke<PortItem[]>('list_ports'),
+  listLocalIps: () => invoke<string[]>('list_local_ips'),
   openSerial: (id: string, cfg: SerialOpenConfig) => invoke<ConnInfo>('open_serial', { id, cfg }),
   openNet: (id: string, cfg: NetParams) => invoke<ConnInfo>('open_net', { id, cfg }),
   closeConn: (id: string) => invoke<void>('close_conn', { id }),
