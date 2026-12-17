@@ -10,21 +10,53 @@
 //!
 //! 关闭按钮的点击最终走 `WM_CLOSE` → [`Window::on_window_should_close`]，
 //! 关闭拦截见 `crate::window`。
+//!
+//! **与 Tauri2 保持一致**：高度、左右留白、按钮宽度、图标、悬停 / 选中配色、
+//! 分隔线全部对齐 `Tauri2/ui-react/src/styles/app.css` 的
+//! `.titlebar` / `.tb-btn` / `.logo` / `.tb-sep` 规则，
+//! 以及 `Tauri2/ui-react/src/components/TitleBar.tsx` 的结构与图标。
+//! 改一边要同步另一边。
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, TITLE_BAR_HEIGHT};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::components::HintExt;
 use crate::icons;
+use crate::theme::DesignTheme as _;
 
 /// 标题栏左侧的应用名。
 pub const APP_NAME: &str = "SerialTools";
 
-/// 窗口控制按钮宽度（与 Tauri2 的 `.win-controls .tb-btn { width: 46px }` 一致）。
+/// 标题栏高度（Tauri2 的 `--titlebar-h: 48px`）。
+///
+/// **不要**用 `gpui_kit::component::TITLE_BAR_HEIGHT`——那是 gpui-component 自己
+/// 的 34px，和本项目自绘标题栏的 48px 对不上。
+pub const TITLE_BAR_HEIGHT: Pixels = px(48.);
+
+/// 标题栏内元素间距（Tauri2 `.titlebar { gap: 12px }`）。
+const BAR_GAP: Pixels = px(12.);
+
+/// 标题栏左侧留白（Tauri2 `.titlebar { padding: 0 0 0 14px }`）。
+const BAR_PADDING_LEFT: Pixels = px(14.);
+
+/// 工具按钮宽度（Tauri2 `.tb-btn { width: 34px }`）。
+const TOOL_BUTTON_WIDTH: Pixels = px(34.);
+
+/// 窗口控制按钮宽度（Tauri2 `.win-controls .tb-btn { width: 46px }`）。
 const CONTROL_WIDTH: Pixels = px(46.);
-/// 标题栏工具按钮宽度。
-const TOOL_BUTTON_WIDTH: Pixels = px(30.);
+
+/// 按钮内容区高度（Tauri2 `.tb-btn { height: 48px; padding: 4px 0 }` +
+/// `background-clip: content-box`）：悬浮底色只画在中间这段 40px，
+/// 上下各留 4px，不盖住标题栏下方的分割线。
+const BUTTON_HEIGHT: Pixels = px(40.);
+
+/// 分隔线高度（Tauri2 `.tb-sep { height: 20px }`）。
+const SEPARATOR_HEIGHT: Pixels = px(20.);
+
+/// 关闭按钮悬浮底色（Tauri2 `.tb-btn.winbtn.close:hover { background: #e81123 }`）。
+fn close_hover_bg() -> Hsla {
+    rgb(0xe81123).into()
+}
 
 /// 标题栏宿主：外壳实现它，标题栏通过它取会话标签、切换折叠与请求关闭。
 pub trait TitleBarHost: Sized + 'static {
@@ -49,11 +81,6 @@ pub trait TitleBarHost: Sized + 'static {
         false
     }
 
-    /// 快捷键说明弹窗是否打开。
-    fn shortcuts_open(&self) -> bool {
-        false
-    }
-
     /// 打开 / 关闭快捷键说明弹窗。
     fn toggle_shortcuts(&mut self, _cx: &mut Context<Self>) {}
 
@@ -68,14 +95,22 @@ pub trait TitleBarHost: Sized + 'static {
 
 #[derive(Clone, Copy)]
 struct BarColors {
+    /// 正文色（`--text`）
     foreground: Hsla,
+    /// 次要色（`--dim`），标题栏按钮的默认色
     muted: Hsla,
+    /// 悬浮底色（`--hover`）
     hover: Hsla,
-    active: Hsla,
-    danger: Hsla,
-    danger_foreground: Hsla,
+    /// 标题栏底色（`--panel`）
+    bar_bg: Hsla,
+    /// 描边 / 分隔线（`--hairline`）
+    hairline: Hsla,
+    /// 强调色（`--accent`）
     accent: Hsla,
+    /// 强调色上的前景色（`--on-accent`）
     accent_foreground: Hsla,
+    /// 关闭按钮悬浮时的前景色（白）
+    on_danger: Hsla,
 }
 
 /// 渲染自绘标题栏。高度固定为 [`TITLE_BAR_HEIGHT`]。
@@ -84,26 +119,25 @@ pub fn render_title_bar<H: TitleBarHost>(
     window: &Window,
     cx: &mut Context<H>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let theme = cx.design();
     let colors = BarColors {
-        foreground: theme.foreground,
-        muted: theme.muted_foreground,
-        hover: theme.secondary_hover,
-        active: theme.secondary_active,
-        danger: theme.danger,
-        danger_foreground: theme.danger_foreground,
+        foreground: theme.colors.text,
+        muted: theme.colors.dim,
+        hover: theme.colors.hover,
+        bar_bg: theme.colors.panel,
+        hairline: theme.colors.hairline,
         accent: theme.accent,
-        accent_foreground: theme.accent_foreground,
+        accent_foreground: theme.on_accent,
+        on_danger: rgb(0xffffff).into(),
     };
-    let bar_bg = theme.title_bar;
-    let bar_border = theme.title_bar_border;
+    let bar_bg = colors.bar_bg;
+    let bar_border = colors.hairline;
 
     let side_collapsed = host.side_collapsed();
     let right_collapsed = host.right_collapsed();
     let maximized = window.is_maximized();
     let show_theme = host.show_theme_toggle();
     let is_dark = host.is_dark();
-    let shortcuts_open = host.shortcuts_open();
 
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
@@ -118,12 +152,14 @@ pub fn render_title_bar<H: TitleBarHost>(
         .flex()
         .flex_row()
         .items_center()
+        .gap(BAR_GAP)
         .h(TITLE_BAR_HEIGHT)
         .flex_shrink_0()
+        .pl(BAR_PADDING_LEFT)
         .bg(bar_bg)
         .border_b_1()
         .border_color(bar_border)
-        // 左侧：应用名与当前会话标签。整块是拖拽区。
+        // 左侧：应用名。整块是拖拽区。
         .child(
             div()
                 .id("title-bar-start")
@@ -132,14 +168,12 @@ pub fn render_title_bar<H: TitleBarHost>(
                 .items_center()
                 .gap(px(8.))
                 .h_full()
-                .pl(px(12.))
-                .pr(px(8.))
                 .flex_shrink_0()
                 .window_control_area(WindowControlArea::Drag)
                 .child(logo(colors))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.foreground)
                         .child(APP_NAME),
@@ -151,7 +185,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             !side_collapsed,
             "折叠 / 展开侧栏",
             colors,
-            panel_toggle_icon(true, !side_collapsed, colors),
+            icons::panel_left(18.),
             on_toggle_side,
         ))
         // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
@@ -165,12 +199,10 @@ pub fn render_title_bar<H: TitleBarHost>(
         // 工具按钮：必须是拖拽区的兄弟节点，否则点击会被 HTCAPTION 吞掉
         .child(tool_button(
             "title-bar-shortcuts",
-            shortcuts_open,
+            false,
             "快捷键说明",
             colors,
-            icons::keyboard(18.)
-                .text_color(colors.foreground)
-                .into_any_element(),
+            icons::keyboard(18.),
             on_shortcuts,
         ))
         .child(tool_button(
@@ -178,68 +210,91 @@ pub fn render_title_bar<H: TitleBarHost>(
             !right_collapsed,
             "折叠 / 展开右栏",
             colors,
-            panel_toggle_icon(false, !right_collapsed, colors),
+            icons::panel_right(18.),
             on_toggle_right,
         ))
         .when(show_theme, |this| {
             this.child(tool_button(
                 "title-bar-toggle-theme",
-                is_dark,
+                false,
                 "切换明暗主题",
                 colors,
-                theme_icon(is_dark, colors.foreground),
+                theme_icon(is_dark),
                 on_toggle_theme,
             ))
         })
-        // 窗口控制按钮
-        .child(window_control(
-            "title-bar-minimize",
-            WindowControlArea::Min,
-            false,
-            colors,
-            icons::minimize(18.)
-                .text_color(colors.foreground)
-                .into_any_element(),
-            on_minimize,
-        ))
-        .child(window_control(
-            "title-bar-maximize",
-            WindowControlArea::Max,
-            false,
-            colors,
-            if maximized {
-                icons::restore(18.)
-            } else {
-                icons::maximize(18.)
-            }
-            .text_color(colors.foreground)
-            .into_any_element(),
-            on_maximize,
-        ))
-        .child(window_control(
-            "title-bar-close",
-            WindowControlArea::Close,
-            true,
-            colors,
-            // 关闭按钮悬停时底色变红、前景转白，用会继承 `text_color` 的组件图标
-            Icon::new(IconName::WindowClose)
-                .with_size(px(18.))
-                .into_any_element(),
-            on_close,
-        ))
+        // 分隔线（Tauri2 `.tb-sep`）
+        .child(
+            div()
+                .id("title-bar-separator")
+                .w(px(1.))
+                .h(SEPARATOR_HEIGHT)
+                .flex_shrink_0()
+                .bg(colors.hairline),
+        )
+        // 窗口控制按钮：三个紧挨在一起（Tauri2 `.win-controls`）
+        .child(
+            div()
+                .id("title-bar-window-controls")
+                .flex()
+                .flex_row()
+                .items_center()
+                .h_full()
+                .flex_shrink_0()
+                .child(window_control(
+                    "title-bar-minimize",
+                    WindowControlArea::Min,
+                    false,
+                    colors,
+                    control_icon(icons::minimize(18.), "title-bar-minimize", false, colors),
+                    on_minimize,
+                ))
+                .child(window_control(
+                    "title-bar-maximize",
+                    WindowControlArea::Max,
+                    false,
+                    colors,
+                    if maximized {
+                        restore_icon(18., colors, "title-bar-maximize")
+                    } else {
+                        control_icon(icons::maximize(18.), "title-bar-maximize", false, colors)
+                    },
+                    on_maximize,
+                ))
+                .child(window_control(
+                    "title-bar-close",
+                    WindowControlArea::Close,
+                    true,
+                    colors,
+                    control_icon(icons::close(18.), "title-bar-close", true, colors),
+                    on_close,
+                )),
+        )
 }
 
 /// 应用标记：强调色圆角方块 + S 形描边 + 右上角青色圆点
 /// （与 Tauri2 的 `LogoMark` 同一路径，`.logo` 30px / `.logo-mark` 22px）。
 fn logo(colors: BarColors) -> AnyElement {
-    /// Tauri2 `LogoMark` 里圆点的位置（相对 22px 标记）。
-    const DOT: f32 = 3.4;
+    /// Tauri2 `LogoMark` 里圆点的直径（SVG 视口 312 单位 → 22px 标记）。
+    const DOT_DIAMETER: f32 = 3.44;
+    /// 圆点左边界（圆心在标记内的 (18.74, 2.57)，减去半径）。
+    const DOT_LEFT: f32 = 17.02;
+    /// 圆点上边界。
+    const DOT_TOP: f32 = 0.85;
     div()
         .w(px(30.))
         .h(px(30.))
         .flex_none()
         .rounded(px(8.))
         .bg(colors.accent)
+        // Tauri2 `.logo { box-shadow: 0 2px 6px rgba(91, 75, 224, 0.28) }`，
+        // 颜色跟随强调色（默认主题下与 Tauri2 的写死值相同）。
+        .shadow(vec![BoxShadow::new(
+            px(0.),
+            px(2.),
+            colors.accent.alpha(0.28),
+        )
+        .blur_radius(px(6.))])
         .flex()
         .items_center()
         .justify_center()
@@ -257,92 +312,123 @@ fn logo(colors: BarColors) -> AnyElement {
                 .child(
                     div()
                         .absolute()
-                        .left(px(17.))
-                        .top(px(0.))
-                        .w(px(DOT))
-                        .h(px(DOT))
-                        .rounded(px(DOT / 2.))
+                        .left(px(DOT_LEFT))
+                        .top(px(DOT_TOP))
+                        .w(px(DOT_DIAMETER))
+                        .h(px(DOT_DIAMETER))
+                        .rounded(px(DOT_DIAMETER / 2.))
                         .bg(crate::theme::parse_hex_or("#2dd4bf", colors.accent)),
                 ),
         )
         .into_any_element()
 }
 
-/// 侧栏 / 右栏折叠图标：展开状态下用主题色描边并填充较窄的一侧。
-fn panel_toggle_icon(left: bool, on: bool, colors: BarColors) -> AnyElement {
-    let line = if on { colors.accent } else { colors.muted };
-    let mut frame = div()
+/// 还原窗口图标：后框描边 + 前框实心（面板色）+ 前框描边，三层叠放。
+///
+/// Tauri2 的 `RestoreIcon` 靠 `fill="var(--panel)"` 遮住两个方框的交叉线，
+/// 而 GPUI 的 `svg()` 只渲染单色 alpha 遮罩，一个 SVG 里做不了双色遮挡，
+/// 所以拆成三层：后框用前景色描边 → 前框用面板色实心（挡住交叉线）→ 前框描边。
+fn restore_icon(size: f32, colors: BarColors, group: &'static str) -> AnyElement {
+    div()
         .relative()
-        .w(px(18.))
-        .h(px(14.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(line);
-    if on {
-        let fill = div()
-            .absolute()
-            .top(px(1.))
-            .bottom(px(1.))
-            .w(px(5.))
-            .rounded(px(1.))
-            .bg(colors.accent);
-        frame = frame.child(if left {
-            fill.left(px(1.))
-        } else {
-            fill.right(px(1.))
-        });
-    }
-    let divider = div()
-        .absolute()
-        .top(px(1.))
-        .bottom(px(1.))
-        .w(px(1.))
-        .bg(line);
-    frame = frame.child(if left {
-        divider.left(px(6.))
-    } else {
-        divider.right(px(6.))
-    });
-    frame.into_any_element()
+        .w(px(size))
+        .h(px(size))
+        .child(button_icon(
+            icons::restore_back(size)
+                .absolute()
+                .left(px(0.))
+                .top(px(0.)),
+            group,
+            colors.muted,
+            colors.foreground,
+        ))
+        .child(
+            icons::restore_front_fill(size)
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .text_color(colors.bar_bg)
+                .into_any_element(),
+        )
+        .child(button_icon(
+            icons::restore_front_edge(size)
+                .absolute()
+                .left(px(0.))
+                .top(px(0.)),
+            group,
+            colors.muted,
+            colors.foreground,
+        ))
+        .into_any_element()
 }
 
 /// 明暗主题图标（Tauri2 的 `SunIcon` / `MoonIcon`）。
-fn theme_icon(dark: bool, color: Hsla) -> AnyElement {
-    let icon = if dark {
+fn theme_icon(dark: bool) -> Svg {
+    if dark {
         icons::moon(18.)
     } else {
         icons::sun(18.)
-    };
-    icon.text_color(color).into_any_element()
+    }
+}
+
+/// 标题栏按钮图标：基础色 + 跟随按钮悬停态改色。
+///
+/// GPUI 的 `svg()` **不继承**父级的 `text_color`（只在自身 `text_color` 有值时绘制），
+/// 所以图标要跟着按钮变hover色，只能用 `group_hover`：按钮作为分组锚点，
+/// 图标订阅同一分组。分组名用按钮自己的 `id`（一屏内唯一——同名分组会互相覆盖）。
+fn button_icon(svg: Svg, group: &'static str, base: Hsla, hover: Hsla) -> AnyElement {
+    svg.text_color(base)
+        .group_hover(group, |style| style.text_color(hover))
+        .into_any_element()
 }
 
 /// 标题栏工具按钮：普通可点击元素，不上报 control area。
+///
+/// 配色对齐 Tauri2 `.tb-btn` / `.tb-btn.on`：
+/// 默认次要色、选中（展开）时用强调色、悬浮时换成悬浮底色 + 正文色。
 fn tool_button<F>(
     id: &'static str,
     on: bool,
     hint: &'static str,
     colors: BarColors,
-    icon: AnyElement,
+    icon: Svg,
     on_click: F,
 ) -> impl IntoElement
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
+    let base = if on { colors.accent } else { colors.muted };
+    let hover_text = if on { colors.accent } else { colors.foreground };
     div()
         .id(id)
+        .group(id)
         .w(TOOL_BUTTON_WIDTH)
-        .h_full()
+        .h(BUTTON_HEIGHT)
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .cursor(CursorStyle::PointingHand)
-        .text_color(if on { colors.foreground } else { colors.muted })
-        .hover(|style| style.bg(colors.hover).text_color(colors.foreground))
-        .active(|style| style.bg(colors.active))
+        .text_color(base)
+        .hover(|style| style.bg(colors.hover).text_color(hover_text))
+        .active(|style| style.bg(colors.hover).text_color(hover_text))
         .on_click(on_click)
-        .child(icon)
+        .child(button_icon(icon, id, base, hover_text))
         .hint(hint)
+}
+
+/// 窗口控制按钮的图标：次要色 → 悬浮时正文色（关闭按钮悬浮时转白）。
+fn control_icon(svg: Svg, group: &'static str, danger: bool, colors: BarColors) -> AnyElement {
+    button_icon(
+        svg,
+        group,
+        colors.muted,
+        if danger {
+            colors.on_danger
+        } else {
+            colors.foreground
+        },
+    )
 }
 
 /// 窗口控制按钮。
@@ -362,25 +448,27 @@ where
 {
     div()
         .id(id)
+        .group(id)
         .w(CONTROL_WIDTH)
-        .h_full()
+        .h(BUTTON_HEIGHT)
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .text_color(colors.foreground)
+        .cursor(CursorStyle::PointingHand)
+        .text_color(colors.muted)
         .hover(|style| {
             if danger {
-                style.bg(colors.danger).text_color(colors.danger_foreground)
+                style.bg(close_hover_bg()).text_color(colors.on_danger)
             } else {
-                style.bg(colors.hover)
+                style.bg(colors.hover).text_color(colors.foreground)
             }
         })
         .active(|style| {
             if danger {
-                style.bg(colors.danger).text_color(colors.danger_foreground)
+                style.bg(close_hover_bg()).text_color(colors.on_danger)
             } else {
-                style.bg(colors.active)
+                style.bg(colors.hover).text_color(colors.foreground)
             }
         })
         .window_control_area(area)

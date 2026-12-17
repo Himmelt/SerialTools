@@ -49,3 +49,30 @@ export function AddIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+/* 20px regular：工具按钮（刷新 / 铅笔）用。 */
+const base20 = {
+  viewBox: '0 0 20 20',
+  width: 16,
+  height: 16,
+  fill: 'currentColor',
+  'aria-hidden': true,
+} as const;
+
+/** 刷新（重新枚举串口）。 */
+export function RefreshIcon({ className }: IconProps) {
+  return (
+    <svg {...base20} className={className}>
+      <path d="M4 10a6 6 0 0 1 10.47-4H12.5a.5.5 0 0 0 0 1h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-1 0v1.6a7 7 0 1 0 1.98 4.36.5.5 0 1 0-1 .08L16 10a6 6 0 0 1-12 0" />
+    </svg>
+  );
+}
+
+/** 铅笔（切换到自定义输入）。 */
+export function EditIcon({ className }: IconProps) {
+  return (
+    <svg {...base20} className={className}>
+      <path d="M17.18 2.93a2.97 2.97 0 0 0-4.26-.06l-9.37 9.38q-.5.5-.66 1.2l-.88 3.94a.5.5 0 0 0 .6.6l3.93-.87c.46-.1.9-.34 1.23-.68l9.36-9.36a2.97 2.97 0 0 0 .05-4.15m-3.55.65a1.97 1.97 0 1 1 2.8 2.8l-.68.66-2.8-2.79zm-1.38 1.38 2.8 2.8-7.99 7.97q-.31.31-.74.41l-3.16.7.7-3.18q.1-.41.4-.7z" />
+    </svg>
+  );
+}

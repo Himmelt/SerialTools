@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
 
-use crate::components::{select, switch_row, switch_row_disabled, Card, StButton};
+use crate::components::{switch_row, switch_row_disabled, Card, StButton};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -110,8 +110,13 @@ fn conn_card(
 
     let mut body = div().flex().flex_col().gap(px(6.));
 
+    // 下拉控件自己渲染（Entity），禁用态通过共享标记告诉它
+    inputs.conn_locked.set(locked);
+
     if tab == Tab::Serial {
         let m_refresh = model.clone();
+        let m_baud_custom = model.clone();
+        let baud_custom = app.baud_custom;
         body = body
             .child(field_row(
                 "端口",
@@ -119,16 +124,12 @@ fn conn_card(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(select(&inputs.port, cx).disabled(locked)),
-                    )
-                    .child(widgets::text_button_with(
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(0.)).child(inputs.port.clone()))
+                    .child(widgets::icon_button(
                         "conn-refresh",
-                        "刷新",
+                        crate::icons::refresh(16.),
+                        false,
                         locked,
                         cx,
                         move |_, _, cx| {
@@ -139,7 +140,27 @@ fn conn_card(
             .child(field_row(
                 "波特率",
                 cx,
-                select(&inputs.baud, cx).disabled(locked),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(0.)).child(if baud_custom {
+                        crate::components::text_input(&inputs.baud_custom, cx)
+                            .disabled(locked)
+                            .into_any_element()
+                    } else {
+                        inputs.baud.clone().into_any_element()
+                    }))
+                    .child(widgets::icon_button(
+                        "conn-baud-edit",
+                        crate::icons::pencil(16.),
+                        baud_custom,
+                        locked,
+                        cx,
+                        move |_, _, cx| {
+                            m_baud_custom.update(cx, |m, cx| m.set_baud_custom(!baud_custom, cx));
+                        },
+                    )),
             ))
             .child(
                 div()
@@ -148,12 +169,12 @@ fn conn_card(
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "数据位",
                         cx,
-                        select(&inputs.data_bits, cx).disabled(locked),
+                        inputs.data_bits.clone(),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "校验",
                         cx,
-                        select(&inputs.parity, cx).disabled(locked),
+                        inputs.parity.clone(),
                     ))),
             )
             .child(
@@ -163,22 +184,18 @@ fn conn_card(
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "停止位",
                         cx,
-                        select(&inputs.stop_bits, cx).disabled(locked),
+                        inputs.stop_bits.clone(),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(field_row(
                         "流控",
                         cx,
-                        select(&inputs.flow, cx).disabled(locked),
+                        inputs.flow.clone(),
                     ))),
             );
     } else {
         let _m_mode = model.clone();
         body = body
-            .child(field_row(
-                "模式",
-                cx,
-                select(&inputs.net_mode, cx).disabled(locked),
-            ))
+            .child(field_row("模式", cx, inputs.net_mode.clone()))
             .child(field_row(
                 if net.mode == NetMode::TcpServer {
                     "监听地址"
@@ -364,7 +381,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     },
                 ))),
         )
-        .child(field_row("编码", cx, select(&inputs.encoding, cx)))
+        .child(field_row("编码", cx, inputs.encoding.clone()))
         .child(number_field("空闲超时", &inputs.idle_ms, Some("ms"), cx))
         .child({
             if idle.enabled {
@@ -500,7 +517,7 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                         )),
                 ),
         )
-        .child(field_row("结尾", cx, select(&inputs.eol, cx)))
+        .child(field_row("结尾", cx, inputs.eol.clone()))
         .child(number_field("循环间隔", &inputs.loop_ms, Some("ms"), cx))
         .child(hint(
             "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。",

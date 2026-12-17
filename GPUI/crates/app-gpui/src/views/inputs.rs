@@ -7,21 +7,20 @@
 //! （`set_value` 不触发 `Change` 事件），**控件 → 模型**通过订阅 `InputEvent::Change`
 //! 与 `SelectEvent::Confirm` 完成。
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 
 use crate::components::{new_select_state, new_textarea_state};
-pub use crate::components::{SelectOption, StSelectState};
+pub use crate::components::{SelectEvent, SelectOption, StSelectState};
 
 /// 波特率候选（与 Tauri2 的 `BAUDS` 一致）。
 pub const BAUDS: [&str; 11] = [
     "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200", "230400", "460800",
     "921600",
 ];
-
-pub fn baud_options() -> Vec<SelectOption> {
-    BAUDS.iter().map(|b| SelectOption::simple(*b)).collect()
-}
 
 pub fn data_bit_options() -> Vec<SelectOption> {
     ["8", "7", "6", "5"]
@@ -97,6 +96,16 @@ pub fn port_options(list: &[serialtools_core::PortItem], current: &str) -> Vec<S
     out
 }
 
+/// 波特率候选：标准值之外，当前会话的自定义值也要在候选里
+/// （否则切回下拉模式会显示成空）。
+pub fn baud_options(current: &str) -> Vec<SelectOption> {
+    let mut out: Vec<SelectOption> = BAUDS.iter().map(|b| SelectOption::simple(*b)).collect();
+    if !current.trim().is_empty() && !out.iter().any(|o| o.value.as_ref() == current) {
+        out.push(SelectOption::simple(current));
+    }
+    out
+}
+
 /// 全部需要跨帧保持的输入状态。
 pub struct Inputs {
     /// 发送框（多行）
@@ -124,6 +133,14 @@ pub struct Inputs {
     pub preset_text: Entity<InputState>,
     /// 主题色十六进制输入
     pub accent: Entity<InputState>,
+    /// 波特率自定义输入（铅笔按钮打开时显示，铅笔按钮在左栏）
+    pub baud_custom: Entity<InputState>,
+
+    /// 连接参数锁定标记：连接中 / 已连接时下拉框不可改。
+    ///
+    /// 下拉控件自己渲染（是个 `Entity`），视图改不到它的字段，
+    /// 所以用共享的 `Cell` 让视图写入、控件读取。
+    pub conn_locked: Rc<Cell<bool>>,
 
     pub port: Entity<StSelectState>,
     pub baud: Entity<StSelectState>,
@@ -143,6 +160,7 @@ impl Inputs {
             cx,
             "输入要发送的内容；HEX 发送时用空格分隔，如 AA 55 01 02",
         );
+        let conn_locked = Rc::new(Cell::new(false));
 
         Self {
             draft,
@@ -159,15 +177,17 @@ impl Inputs {
             preset_name: text_state(window, cx, "例如：读状态"),
             preset_text: text_state(window, cx, "AT+STATUS? 或 01 03 00 00"),
             accent: text_state(window, cx, "#5b4be0"),
-            port: new_select_state(Vec::new(), None, window, cx),
-            baud: new_select_state(baud_options(), None, window, cx),
-            data_bits: new_select_state(data_bit_options(), None, window, cx),
-            parity: new_select_state(parity_options(), None, window, cx),
-            stop_bits: new_select_state(stop_bit_options(), None, window, cx),
-            flow: new_select_state(flow_options(), None, window, cx),
-            net_mode: new_select_state(net_mode_options(), None, window, cx),
-            encoding: new_select_state(encoding_options(), None, window, cx),
-            eol: new_select_state(eol_options(), None, window, cx),
+            baud_custom: text_state(window, cx, "自定义波特率"),
+            conn_locked: conn_locked.clone(),
+            port: new_select_state(Vec::new(), None, Some(conn_locked.clone()), cx),
+            baud: new_select_state(baud_options(""), None, Some(conn_locked.clone()), cx),
+            data_bits: new_select_state(data_bit_options(), None, Some(conn_locked.clone()), cx),
+            parity: new_select_state(parity_options(), None, Some(conn_locked.clone()), cx),
+            stop_bits: new_select_state(stop_bit_options(), None, Some(conn_locked.clone()), cx),
+            flow: new_select_state(flow_options(), None, Some(conn_locked.clone()), cx),
+            net_mode: new_select_state(net_mode_options(), None, Some(conn_locked.clone()), cx),
+            encoding: new_select_state(encoding_options(), None, None, cx),
+            eol: new_select_state(eol_options(), None, None, cx),
         }
     }
 }

@@ -51,7 +51,12 @@ pub fn history(size: f32) -> Svg {
 const LOGO: &[u8] = include_bytes!("../assets/fluent/logo.svg");
 const MINIMIZE: &[u8] = include_bytes!("../assets/fluent/minimize.svg");
 const MAXIMIZE: &[u8] = include_bytes!("../assets/fluent/maximize.svg");
-const RESTORE: &[u8] = include_bytes!("../assets/fluent/restore.svg");
+const CLOSE: &[u8] = include_bytes!("../assets/fluent/close.svg");
+const PANEL_LEFT: &[u8] = include_bytes!("../assets/fluent/panel-left.svg");
+const PANEL_RIGHT: &[u8] = include_bytes!("../assets/fluent/panel-right.svg");
+const RESTORE_BACK: &[u8] = include_bytes!("../assets/fluent/restore_back.svg");
+const RESTORE_FRONT: &[u8] = include_bytes!("../assets/fluent/restore_front.svg");
+const RESTORE_FRONT_EDGE: &[u8] = include_bytes!("../assets/fluent/restore_front_edge.svg");
 
 /// 应用标记（S 形描边，与 Tauri2 的 `LogoMark` 同一路径）。
 pub fn logo(size: f32) -> Svg {
@@ -68,9 +73,39 @@ pub fn maximize(size: f32) -> Svg {
     glyph(MAXIMIZE, size)
 }
 
-/// 还原窗口。
-pub fn restore(size: f32) -> Svg {
-    glyph(RESTORE, size)
+/// 关闭窗口（Tauri2 的 `CloseIcon`）。
+pub fn close(size: f32) -> Svg {
+    glyph(CLOSE, size)
+}
+
+/// 收起 / 展开左侧栏（Tauri2 的 `PanelLeftIcon`）。
+pub fn panel_left(size: f32) -> Svg {
+    glyph(PANEL_LEFT, size)
+}
+
+/// 收起 / 展开右侧栏（Tauri2 的 `PanelRightIcon`）。
+pub fn panel_right(size: f32) -> Svg {
+    glyph(PANEL_RIGHT, size)
+}
+
+/// 还原窗口：后面那个大方框的描边。
+///
+/// Tauri2 的 `RestoreIcon` 是「后框描边 + 前框用面板色填充遮住交叉线」，
+/// GPUI 的 `svg()` 只渲染单色 alpha 遮罩，一个 SVG 里做不了双色遮挡，
+/// 所以拆成三层叠放（后框描边 → 前框实心 → 前框描边），见
+/// `crate::title_bar::restore_icon`。
+pub fn restore_back(size: f32) -> Svg {
+    glyph(RESTORE_BACK, size)
+}
+
+/// 还原窗口：前面那个小方框的实心填充（用面板色画，遮住后框的交叉线）。
+pub fn restore_front_fill(size: f32) -> Svg {
+    glyph(RESTORE_FRONT, size)
+}
+
+/// 还原窗口：前面那个小方框的描边。
+pub fn restore_front_edge(size: f32) -> Svg {
+    glyph(RESTORE_FRONT_EDGE, size)
 }
 
 const KEYBOARD: &[u8] = include_bytes!("../assets/fluent/keyboard.svg");
@@ -78,6 +113,33 @@ const KEYBOARD: &[u8] = include_bytes!("../assets/fluent/keyboard.svg");
 /// 快捷键说明入口。
 pub fn keyboard(size: f32) -> Svg {
     glyph(KEYBOARD, size)
+}
+
+// ── 连接参数区（20×20 / 12×12）─────────────────────────────────────────
+
+const ARROW_CLOCKWISE: &[u8] = include_bytes!("../assets/fluent/arrow-clockwise.svg");
+const EDIT: &[u8] = include_bytes!("../assets/fluent/edit.svg");
+const CHEVRON_DOWN: &[u8] = include_bytes!("../assets/fluent/chevron-down.svg");
+const CHECKMARK: &[u8] = include_bytes!("../assets/fluent/checkmark.svg");
+
+/// 刷新（重新枚举串口）。
+pub fn refresh(size: f32) -> Svg {
+    glyph(ARROW_CLOCKWISE, size)
+}
+
+/// 铅笔（切换到自定义输入）。
+pub fn pencil(size: f32) -> Svg {
+    glyph(EDIT, size)
+}
+
+/// 下拉箭头（与 Tauri2 的 `chev` 同一路径）。
+pub fn chevron_down(size: f32) -> Svg {
+    glyph(CHEVRON_DOWN, size)
+}
+
+/// 选中标记（与 Tauri2 的 `tick` 同一路径）。
+pub fn checkmark(size: f32) -> Svg {
+    glyph(CHECKMARK, size)
 }
 
 // ── 日志工具栏的显示开关 ────────────────────────────────────────────────

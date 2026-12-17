@@ -100,6 +100,44 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 - **图标用 `icons` 模块**：`svg().data(...)` 只在**自身** `text_color` 有值时绘制，
   颜色不会从父元素继承——每个图标都要在调用处显式着色（见 `views/sidebar.rs`）。
   图标 SVG 与 `Tauri2/ui-react/src/components/{icons,TitleBar}.tsx` 同源，改一边要同步另一边。
+  **图标要跟随按钮的悬停态变色**时用 `group_hover`：按钮 `.group(id)` 当锚点，
+  图标 `group_hover(id, |s| s.text_color(...))` 订阅同一分组。
+  分组名必须用按钮自己的唯一 `id`——同名分组在 GPUI 里只保留最后一个（`GroupHitboxes::get` 取 `last()`）。
+- **标题栏与 Tauri2 对齐**：`src/title_bar.rs` 的高度（48px）、左侧留白（14px）、
+  工具按钮宽（34px）、窗口控制按钮宽（46px）、按钮间距（12px）、分隔线（1×20）、
+  图标、悬停 / 选中配色，逐条对应 `Tauri2/ui-react/src/styles/app.css` 的
+  `.titlebar` / `.tb-btn` / `.logo` / `.tb-sep` 规则，改一边要同步另一边。
+  - **标题栏高度用本文件的 `title_bar::TITLE_BAR_HEIGHT`**，不要用
+    `gpui_kit::component::TITLE_BAR_HEIGHT`（那是组件库自己的 34px）。
+  - **按钮高度是 40px 而不是 48px**：对应 CSS 的 `padding: 4px 0` + `background-clip: content-box`，
+    悬浮底色只画在内容区，上下留白，不盖住标题栏下方的分割线。
+  - **选中态用强调色**（`.tb-btn.on { color: var(--accent) }`），默认态是次要色 `--dim`，
+    悬浮时正文色 `--text`；窗口控制按钮默认也是次要色，关闭按钮悬浮底色写死 `#e81123`。
+  - **还原图标要三层叠放**：Tauri2 靠 `fill="var(--panel)"` 遮住两个方框的交叉线，
+    GPUI 的 `svg()` 只渲染单色 alpha 遮罩，做不到双色遮挡，
+    所以拆成「后框描边 → 前框用面板色实心 → 前框描边」三个 SVG 绝对定位叠放。
+  - **logo 的青色圆点单独画**：SVG 是单色遮罩，青色圆点用绝对定位的 div 补
+    （圆心在 22px 标记内的 (18.74, 2.57)，直径 3.44px）。
+- **下拉框自己画（`components/select.rs`）**：没有用 gpui-component 的 `Select`——
+  框架的弹层固定左对齐、宽度只取触发器宽度，而本应用要求「默认与下拉框一样宽；
+  内容更长时按最长内容展开；默认与下拉框右对齐（超出的部分往左展开），
+  左侧放不下才左对齐、往右展开」，所以触发器与弹层都自己画。
+  - 弹层用 `gpui_kit::base::Positioner::side(bounds)` 定位：`Align::End` = 与下拉框
+    右对齐（往左展开）、`Align::Start` = 左对齐（往右展开）；方向由纯函数
+    `menu_align()` 决定（可单测，改规则先改它）。
+  - 菜单宽度 = max(下拉框宽度, 最长选项文字宽度 + 44px 内边距)；文字宽度用
+    `window.text_system().shape_line()` 量，**只在选项变化时重量**（每帧量会拖慢渲染）。
+  - **空列表要画空状态**（`IconName::Inbox`，28px、上下 24px 留白、次要色 60% 透明度，
+    与 gpui-component 原来的 `Select` 一致），否则弹层只剩一条扁扁的边。
+    Tauri2 的 `Select` 也要有同样的空状态（`.select-empty`）。
+  - 触发器位置用 `on_prepaint` 捕获（窗口坐标），弹层据此定位；菜单用 `deferred`
+    放到独立层，避免被左栏的滚动容器裁掉。
+  - 下拉控件是 `Entity`（自己实现 `Render`），视图改不到它的字段：
+    禁用态通过共享的 `Rc<Cell<bool>>`（`Inputs::conn_locked`）传进去。
+  - 菜单展开 / 收起绑在鼠标**按下**上（不是 click）：菜单的 `on_mouse_down_out`
+    与触发器的按下回调谁先谁后都不确定，靠「记录关菜单时的鼠标位置」判断
+    这一次按下是不是就是关掉菜单的那一下，避免点一下又弹开。
+  - 与 Tauri2 的 `align="end"` + floating-ui `flip` 等价，改一边要同步另一边。
 - **断帧规则三条**（与 Tauri2 完全一致）：空闲（默认开，20 ms，静默收帧）、
   间隔（默认关，50 ms，从帧首字节起算的固定窗口强制收帧）、自定义（默认关，起止标记）。
   时间规则在新字节到来**之前**结算；定时器到点按触发的规则收尾。

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as SwitchPrimitive from '@radix-ui/react-switch';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
@@ -14,7 +14,7 @@ export function Select({
   value,
   onChange,
   options,
-  placeholder,
+  placeholder = '请选择...',
   disabled,
 }: {
   value: string;
@@ -44,34 +44,87 @@ export function Select({
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
-        <SelectPrimitive.Content className="select-content" position="popper" sideOffset={4}>
+        {/* align="end"：弹层默认与下拉框右对齐（内容更长时向左展开）；
+            左侧空间不够时 floating-ui 的 flip 会自动改成左对齐。 */}
+        <SelectPrimitive.Content className="select-content" position="popper" sideOffset={4} align="end">
           <SelectPrimitive.Viewport>
-            {options.map((o) => (
-              <SelectPrimitive.Item
-                key={o.value}
-                value={o.value}
-                className="select-item"
-                title={o.title}
-              >
-                <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
-                <SelectPrimitive.ItemIndicator className="tick">
-                  <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-                    <path
-                      d="M2.5 6.25 5 8.75 9.5 3.75"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </SelectPrimitive.ItemIndicator>
-              </SelectPrimitive.Item>
-            ))}
+            {options.length === 0 ? (
+              /* 空列表：与 GPUI 的下拉一致，给一个空状态图标而不是一条扁边 */
+              <div className="select-empty" role="presentation">
+                <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+                  <polyline
+                    points="22 12 16 12 14 15 10 15 8 12 2 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+            ) : (
+              options.map((o) => (
+                <SelectPrimitive.Item
+                  key={o.value}
+                  value={o.value}
+                  className="select-item"
+                  title={o.title}
+                >
+                  <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
+                  <SelectPrimitive.ItemIndicator className="tick">
+                    <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                      <path
+                        d="M2.5 6.25 5 8.75 9.5 3.75"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </SelectPrimitive.ItemIndicator>
+                </SelectPrimitive.Item>
+              ))
+            )}
           </SelectPrimitive.Viewport>
         </SelectPrimitive.Content>
       </SelectPrimitive.Portal>
     </SelectPrimitive.Root>
+  );
+}
+
+/** 图标按钮：与下拉框同高，激活态（`active`）用主题色描边与图标色。 */
+export function IconButton({
+  icon,
+  title,
+  onClick,
+  active,
+  disabled,
+}: {
+  icon: ReactNode;
+  title: string;
+  onClick: () => void;
+  active?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={`icon-btn${active ? ' on' : ''}`}
+      title={title}
+      onClick={onClick}
+      disabled={disabled}
+    >
+      {icon}
+    </button>
   );
 }
 

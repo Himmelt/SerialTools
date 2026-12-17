@@ -10,9 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::SelectEvent;
-use gpui_kit::component::{ActiveTheme as _, TitleBar, TITLE_BAR_HEIGHT};
+use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -22,8 +20,8 @@ use crate::components::{switch_row, StButton};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
 use crate::model::{AppModel, ConfirmRequest, ExportDialogState, ExportFlag, Page};
 use crate::theme::DesignTheme as _;
-use crate::title_bar::{render_title_bar, TitleBarHost};
-use crate::views::inputs::{port_options, Inputs, SelectOption, StSelectState};
+use crate::title_bar::{render_title_bar, TitleBarHost, TITLE_BAR_HEIGHT};
+use crate::views::inputs::{baud_options, port_options, Inputs, SelectEvent, StSelectState};
 use crate::views::settings_controls::SettingsControls;
 use crate::views::util;
 use crate::views::{
@@ -653,6 +651,21 @@ impl AppShell {
         )
         .detach();
 
+        // 波特率自定义输入（铅笔按钮打开时）
+        let baud_custom = self.inputs.baud_custom.clone();
+        cx.subscribe_in(
+            &baud_custom,
+            window,
+            |this, state, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = state.read(cx).value().to_string();
+                    this.model
+                        .update(cx, |m, cx| m.patch_serial(cx, |p| p.baud = v));
+                }
+            },
+        )
+        .detach();
+
         let idle_ms = self.inputs.idle_ms.clone();
         cx.subscribe_in(
             &idle_ms,
@@ -913,7 +926,7 @@ impl AppShell {
         cx.subscribe_in(
             &state,
             window,
-            move |this, _state, ev: &SelectEvent<SearchableVec<SelectOption>>, window, cx| {
+            move |this, _state, ev: &SelectEvent, window, cx| {
                 if let SelectEvent::Confirm(Some(value)) = ev {
                     let value = value.to_string();
                     handler(this, &value, window, cx);
@@ -924,6 +937,23 @@ impl AppShell {
     }
 
     // ── 模型 → 控件 ────────────────────────────────────────────────────
+
+    /// 收起所有还开着的下拉菜单。
+    fn close_selects(&mut self, cx: &mut Context<Self>) {
+        for state in [
+            &self.inputs.port,
+            &self.inputs.baud,
+            &self.inputs.data_bits,
+            &self.inputs.parity,
+            &self.inputs.stop_bits,
+            &self.inputs.flow,
+            &self.inputs.net_mode,
+            &self.inputs.encoding,
+            &self.inputs.eol,
+        ] {
+            state.update(cx, |state, cx| state.close(cx));
+        }
+    }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fields = {
@@ -985,7 +1015,20 @@ impl AppShell {
         let ports_changed = self.ports_sig.as_ref() != Some(&ports_sig);
         // 主题色可被色块/取色器/预设直接修改，必须独立于会话切换条件同步
         set_input(&self.inputs.accent, &f.accent, window, cx);
-        if self.sync_key.as_ref() == Some(&key) && !ports_changed {
+        // 波特率：自定义值要同时出现在下拉候选与自定义输入框里，
+        // 波特率本身可以在会话不变的情况下被改，所以放在提前返回之前
+        set_input(&self.inputs.baud_custom, &f.baud, window, cx);
+        let baud_options = baud_options(&f.baud);
+        self.inputs.baud.update(cx, |state, cx| {
+            state.set_items(baud_options, cx);
+        });
+        set_select(&self.inputs.baud, &f.baud, cx);
+        let switched = self.sync_key.as_ref() != Some(&key);
+        if switched {
+            // 换了会话 / 切换了接口类型：收起还开着的下拉菜单
+            self.close_selects(cx);
+        }
+        if !switched && !ports_changed {
             return;
         }
 
@@ -999,11 +1042,10 @@ impl AppShell {
         set_input(&self.inputs.custom_start, &f.custom_start, window, cx);
         set_input(&self.inputs.custom_end, &f.custom_end, window, cx);
 
-        set_select(&self.inputs.baud, &f.baud, window, cx);
-        set_select(&self.inputs.data_bits, &f.data_bits, window, cx);
-        set_select(&self.inputs.parity, &f.parity, window, cx);
-        set_select(&self.inputs.stop_bits, &f.stop_bits, window, cx);
-        set_select(&self.inputs.flow, &f.flow, window, cx);
+        set_select(&self.inputs.data_bits, &f.data_bits, cx);
+        set_select(&self.inputs.parity, &f.parity, cx);
+        set_select(&self.inputs.stop_bits, &f.stop_bits, cx);
+        set_select(&self.inputs.flow, &f.flow, cx);
         set_select(
             &self.inputs.net_mode,
             match f.mode {
@@ -1011,19 +1053,18 @@ impl AppShell {
                 NetMode::TcpServer => "tcp-server",
                 NetMode::Udp => "udp",
             },
-            window,
             cx,
         );
-        set_select(&self.inputs.encoding, &f.encoding, window, cx);
-        set_select(&self.inputs.eol, &f.eol, window, cx);
+        set_select(&self.inputs.encoding, &f.encoding, cx);
+        set_select(&self.inputs.eol, &f.eol, cx);
 
         if ports_changed {
             let options = port_options(&f.ports, &f.serial_port);
             self.inputs.port.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(options), window, cx)
+                state.set_items(options, cx);
             });
         }
-        set_select(&self.inputs.port, &f.serial_port, window, cx);
+        set_select(&self.inputs.port, &f.serial_port, cx);
 
         if let Some(rename_id) = f.renaming {
             let name = self
@@ -1581,10 +1622,6 @@ impl TitleBarHost for AppShell {
         true
     }
 
-    fn shortcuts_open(&self) -> bool {
-        self.shortcuts_open
-    }
-
     fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.shortcuts_open = !self.shortcuts_open;
         cx.notify();
@@ -1706,10 +1743,10 @@ fn set_textarea(
     });
 }
 
-fn set_select(state: &Entity<StSelectState>, value: &str, window: &mut Window, cx: &mut App) {
+fn set_select(state: &Entity<StSelectState>, value: &str, cx: &mut App) {
     let value: SharedString = value.to_string().into();
     state.update(cx, |state, cx| {
-        state.set_selected_value(&value, window, cx);
+        state.set_selected_value(&value, cx);
     });
 }
 

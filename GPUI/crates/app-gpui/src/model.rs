@@ -256,6 +256,8 @@ pub struct AppModel {
     pub preset_form: PresetFormState,
     /// 侧栏正在重命名的会话
     pub renaming: Option<String>,
+    /// 波特率是否走自定义输入（铅笔按钮切换）；切会话时复位。
+    pub baud_custom: bool,
     /// 设置页展示的默认目录（启动时取一次）
     pub default_dirs: serialtools_core::Dirs,
     /// 历史日志页：日志目录 + 录制目录里的文件
@@ -453,6 +455,7 @@ impl AppModel {
             capturing: None,
             preset_form: PresetFormState::default(),
             renaming: None,
+            baud_custom: false,
             default_dirs,
             history_files: Vec::new(),
             export_dialog: None,
@@ -719,6 +722,7 @@ impl AppModel {
         self.active_id = id.to_string();
         self.page = Page::Session;
         self.capturing = None;
+        self.baud_custom = false;
         self.close_preset_form();
         self.sync_timers(cx);
         self.schedule_persist(cx);
@@ -733,6 +737,7 @@ impl AppModel {
         self.sessions.push(s);
         self.active_id = id;
         self.page = Page::Session;
+        self.baud_custom = false;
         self.schedule_persist(cx);
         cx.notify();
     }
@@ -875,6 +880,7 @@ impl AppModel {
                 .first()
                 .map(|s| s.id.clone())
                 .unwrap_or_default();
+            self.baud_custom = false;
         }
         if self.sessions.is_empty() {
             let s = make_session("接口 1", &self.settings.presets);
@@ -934,6 +940,17 @@ impl AppModel {
             return;
         }
         self.patch_active(cx, |s| s.tab = tab);
+    }
+
+    /// 切换波特率是走下拉还是自定义输入（铅笔按钮）。
+    ///
+    /// 只是界面的输入方式，不落盘：切会话时复位为下拉。
+    pub fn set_baud_custom(&mut self, value: bool, cx: &mut Context<Self>) {
+        if self.baud_custom == value {
+            return;
+        }
+        self.baud_custom = value;
+        cx.notify();
     }
 
     pub fn patch_serial<F>(&mut self, cx: &mut Context<Self>, f: F)

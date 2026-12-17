@@ -152,6 +152,59 @@ pub fn chip(
         .child(label.to_string())
 }
 
+/// 图标按钮（`.icon-btn`）：与下拉框同高的方块按钮，激活态用主题色。
+///
+/// GPUI 的 `svg()` **不继承**父级的 `text_color`（只在自身有颜色时绘制），
+/// 所以图标颜色要自己给，悬停变色靠 `group_hover` 跟随按钮
+/// （分组名用按钮自己的 id，一屏内唯一——同名分组会互相覆盖）。
+pub fn icon_button(
+    id: &'static str,
+    icon: Svg,
+    active: bool,
+    disabled: bool,
+    cx: &App,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let theme = cx.design();
+    let base = if active {
+        theme.accent
+    } else {
+        theme.colors.dim
+    };
+    let hover = if active {
+        theme.accent
+    } else {
+        theme.colors.text
+    };
+    div()
+        .id(id)
+        .group(id)
+        .flex_none()
+        .w(theme.metrics.ctl_h)
+        .h(theme.metrics.ctl_h)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.metrics.radius_ctl)
+        .bg(theme.colors.panel_2)
+        .border_1()
+        .border_color(if active {
+            theme.accent
+        } else {
+            theme.colors.hairline
+        })
+        .cursor(CursorStyle::PointingHand)
+        .when(!disabled, |this| {
+            this.hover(|style| style.bg(theme.colors.hover).text_color(hover))
+                .on_click(handler)
+        })
+        .when(disabled, |this| this.opacity(0.5))
+        .child(
+            icon.text_color(base)
+                .group_hover(id, |style| style.text_color(hover)),
+        )
+}
+
 /// 小号文字按钮（`.btn.sm.ghost`）。
 pub fn text_button(
     id: impl Into<ElementId>,

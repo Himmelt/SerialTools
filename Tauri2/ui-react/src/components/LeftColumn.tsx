@@ -11,7 +11,8 @@ import {
   type ShortcutId,
 } from '../types';
 import { comboFromEvent, comboParts } from '../utils';
-import { Select, Stepper, Switch, type Option } from './ui';
+import { EditIcon, RefreshIcon } from './icons';
+import { IconButton, Select, Stepper, Switch, type Option } from './ui';
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
@@ -22,6 +23,10 @@ const ENCODINGS = [
 
 export function ConnCard() {
   const { active, patchSession, patchParams, ports, refreshPorts, connect, disconnect } = useStore();
+  /* 波特率是否走自定义输入（铅笔按钮）。切换会话时回到下拉选择。 */
+  const [customBaud, setCustomBaud] = useState(false);
+  const sessionId = active?.id;
+  useEffect(() => setCustomBaud(false), [sessionId]);
   if (!active) return null;
   const { tab, params, status } = active;
   const serial = params.serial;
@@ -35,6 +40,11 @@ export function ConnCard() {
   }));
   if (serial.port && !portOptions.some((o) => o.value === serial.port)) {
     portOptions.unshift({ value: serial.port, label: serial.port });
+  }
+  /* 标准波特率之外的自定义值也要出现在下拉里，否则切回下拉模式会显示成空 */
+  const baudOptions: Option[] = BAUDS.map((b) => ({ value: b, label: b }));
+  if (serial.baud && !BAUDS.includes(serial.baud)) {
+    baudOptions.push({ value: serial.baud, label: serial.baud });
   }
 
   return (
@@ -60,20 +70,35 @@ export function ConnCard() {
                 value={serial.port}
                 onChange={(v) => patchParams(active.id, 'serial', { port: v })}
                 options={portOptions}
-                placeholder="未检测到串口"
               />
-              <button type="button" className="btn sm" onClick={refreshPorts}>
-                刷新
-              </button>
+              <IconButton icon={<RefreshIcon />} title="刷新串口列表" onClick={refreshPorts} />
             </div>
           </div>
           <div className="row">
             <span>波特率</span>
-            <Select
-              value={serial.baud}
-              onChange={(v) => patchParams(active.id, 'serial', { baud: v })}
-              options={BAUDS.map((b) => ({ value: b, label: b }))}
-            />
+            <div className="ctl-row">
+              {customBaud ? (
+                <input
+                  className="input"
+                  value={serial.baud}
+                  inputMode="numeric"
+                  placeholder="自定义波特率"
+                  onChange={(e) => patchParams(active.id, 'serial', { baud: e.target.value })}
+                />
+              ) : (
+                <Select
+                  value={serial.baud}
+                  onChange={(v) => patchParams(active.id, 'serial', { baud: v })}
+                  options={baudOptions}
+                />
+              )}
+              <IconButton
+                icon={<EditIcon />}
+                title={customBaud ? '改用下拉选择' : '自定义波特率'}
+                active={customBaud}
+                onClick={() => setCustomBaud((v) => !v)}
+              />
+            </div>
           </div>
           <div className="row two">
             <span>数据位</span>

@@ -278,6 +278,23 @@ body {
 .ctl-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ctl-row > .select-trigger { flex: 1; min-width: 0; }
 .ctl-row > .btn.sm { flex: none; height: var(--ctl-h); }
+.ctl-row > .input { flex: 1; min-width: 0; }
+/* 图标按钮：与下拉框同高同宽，激活态用主题色 */
+.icon-btn {
+  flex: none;
+  width: var(--ctl-h); height: var(--ctl-h);
+  display: inline-grid; place-items: center;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-ctl);
+  background: var(--panel-2);
+  color: var(--dim);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn.on { color: var(--accent); border-color: var(--accent); }
+.icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.icon-btn svg { width: 16px; height: 16px; display: block; }
 .unit { color: var(--dim-2); font-size: 12px; }
 .hint { color: var(--dim); font-size: 12px; line-height: 1.5; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--row-gap) 12px; }
@@ -359,7 +376,11 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .select-trigger[data-state="open"] .chev { transform: rotate(180deg); }
 .select-content {
   z-index: 40;
+  /* 默认与下拉框一样宽；内容更长时按最长内容展开（超出的部分靠 align="end" 向左展开） */
   min-width: var(--radix-select-trigger-width);
+  width: max-content;
+  /* 内容再长也不按可用宽度截断（截断了文字就会折行），宽度由对齐规则决定展开方向 */
+  --radix-select-content-available-width: none !important;
   max-height: 260px;
   background: var(--panel);
   border: 1px solid var(--hairline);
@@ -376,6 +397,7 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   color: var(--text);
   cursor: pointer;
   outline: none;
+  white-space: nowrap;
 }
 .select-item[data-highlighted] { background: var(--hover); }
 .select-item .tick {
@@ -384,6 +406,13 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   color: var(--accent); opacity: 0;
 }
 .select-item[data-state="checked"] .tick { opacity: 1; }
+
+/* 空列表：居中的空状态图标（与 GPUI 的下拉一致） */
+.select-empty {
+  display: flex; justify-content: center;
+  padding: 24px 0;
+  color: var(--dim); opacity: 0.6;
+}
 
 /* 步进框 */
 .stepper {
