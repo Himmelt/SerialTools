@@ -286,30 +286,78 @@ export function RecvCard() {
       <div className="card-h">
         <h4>接收</h4>
       </div>
-      {/* 左列：断帧开关（开关右对齐到本列的右边缘）；右列：编码与两个时间参数 */}
-      <div className="recv-grid">
-        <div className="recv-col">
-          <Switch
-            checked={r.hex}
-            onChange={(v) => set({ hex: v })}
-            label="HEX 显示"
-            title="以十六进制显示收到的数据"
-            align="end"
-          />
-          <Switch
-            checked={r.frameRules.idle.enabled}
-            onChange={(v) => setIdle({ enabled: v })}
-            label="空闲断帧"
-            title={`静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧。三条规则都关闭时，数据会一直续写同一行。`}
-            align="end"
-          />
-          <Switch
-            checked={r.frameRules.interval.enabled}
-            onChange={(v) => setInterval({ enabled: v })}
-            label="间隔断帧"
-            title={`从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}
-            align="end"
-          />
+      {/* 四行：前三行「开关 + 字段」左右成对（各占一半），第四行「自定义断帧」
+          独占整行，开关靠整行右端对齐。 */}
+      <div className="recv-rows">
+        <div className="recv-row">
+          <div className="recv-cell">
+            <Switch
+              checked={r.hex}
+              onChange={(v) => set({ hex: v })}
+              label="HEX 显示"
+              title="以十六进制显示收到的数据"
+              align="end"
+            />
+          </div>
+          <div className="recv-cell" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
+            <div className="row">
+              <span title="接收数据的解码方式（UTF8 / GBK / ASCII）">编码</span>
+              <Select value={r.encoding} onChange={(v) => set({ encoding: v })} options={ENCODINGS} />
+            </div>
+          </div>
+        </div>
+        <div className="recv-row">
+          <div className="recv-cell">
+            <Switch
+              checked={r.frameRules.idle.enabled}
+              onChange={(v) => setIdle({ enabled: v })}
+              label="空闲断帧"
+              title={`静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧。三条规则都关闭时，数据会一直续写同一行。`}
+              align="end"
+            />
+          </div>
+          <div className="recv-cell" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
+            <div className="row">
+              <span title={`空闲断帧：静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧`}>
+                超时
+              </span>
+              <NumberField
+                value={r.frameRules.idle.idleMs}
+                min={1}
+                max={5000}
+                unit="ms"
+                onChange={(n) => setIdle({ idleMs: n })}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="recv-row">
+          <div className="recv-cell">
+            <Switch
+              checked={r.frameRules.interval.enabled}
+              onChange={(v) => setInterval({ enabled: v })}
+              label="间隔断帧"
+              title={`从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}
+              align="end"
+            />
+          </div>
+          <div className="recv-cell" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
+            <div className="row">
+              <span title={`间隔断帧：从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}>
+                间隔
+              </span>
+              <NumberField
+                value={r.frameRules.interval.intervalMs}
+                min={1}
+                max={5000}
+                unit="ms"
+                onChange={(n) => setInterval({ intervalMs: n })}
+              />
+            </div>
+          </div>
+        </div>
+        {/* 第四行：自定义断帧没有配对的字段，独占整行，开关靠整行右端对齐。 */}
+        <div className="recv-row full">
           <Switch
             checked={r.frameRules.custom.enabled}
             onChange={(v) => setCustom({ enabled: v })}
@@ -317,36 +365,6 @@ export function RecvCard() {
             title="按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效"
             align="end"
           />
-        </div>
-        <div className="recv-col" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
-          <div className="row">
-            <span title="接收数据的解码方式（UTF8 / GBK / ASCII）">编码</span>
-            <Select value={r.encoding} onChange={(v) => set({ encoding: v })} options={ENCODINGS} />
-          </div>
-          <div className="row">
-            <span title={`空闲断帧：静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧`}>
-              超时
-            </span>
-            <NumberField
-              value={r.frameRules.idle.idleMs}
-              min={1}
-              max={5000}
-              unit="ms"
-              onChange={(n) => setIdle({ idleMs: n })}
-            />
-          </div>
-          <div className="row">
-            <span title={`间隔断帧：从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}>
-              间隔
-            </span>
-            <NumberField
-              value={r.frameRules.interval.intervalMs}
-              min={1}
-              max={5000}
-              unit="ms"
-              onChange={(n) => setInterval({ intervalMs: n })}
-            />
-          </div>
         </div>
       </div>
       {r.frameRules.custom.enabled && (

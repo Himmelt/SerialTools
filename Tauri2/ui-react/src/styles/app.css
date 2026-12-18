@@ -289,10 +289,13 @@ body {
 .hint { color: var(--dim); font-size: 12px; line-height: 1.5; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--row-gap) 12px; }
 
-/* 接收卡：左列断帧开关、右列编码与时间参数（左右两栏并排，各占一半）
-   列宽固定 1fr 1fr：右栏的控件正好占满右半，标签位置固定 */
-.recv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--row-gap) 14px; align-items: start; }
-.recv-col { display: flex; flex-direction: column; gap: var(--row-gap); min-width: 0; }
+/* 接收卡：四行。
+   前三行「开关 + 字段」左右成对（各占一半，行的两半正好对齐）；
+   第四行「自定义断帧」没有配对的字段，独占整行，开关靠整行右端对齐。 */
+.recv-rows { display: flex; flex-direction: column; gap: var(--row-gap); }
+.recv-row { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; align-items: center; }
+.recv-row.full { grid-template-columns: 1fr; }
+.recv-cell { min-width: 0; }
 
 /* 数字输入框：没有左右 ± 按钮，单位显示在框内右侧 */
 .numfield { position: relative; min-width: 0; }

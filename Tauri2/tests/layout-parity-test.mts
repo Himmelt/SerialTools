@@ -305,4 +305,18 @@ check('串口下拉：口名单独显示，友好名作为灰色说明跟在后�
   );
 });
 
+check('接收卡：四行排布，前三行左右成对，自定义断帧独占整行', () => {
+  // Tauri2：三行成对 + 一行整行
+  const paired = (leftColTsx.match(/className="recv-row"/g) ?? []).length;
+  const wide = (leftColTsx.match(/className="recv-row full"/g) ?? []).length;
+  assert.equal(paired, 3, 'Tauri2 接收卡不是三行左右成对');
+  assert.equal(wide, 1, 'Tauri2 接收卡没有「自定义断帧独占整行」');
+  assert.ok(css.includes('.recv-rows'), 'Tauri2 缺 .recv-rows 规则');
+  assert.ok(css.includes('.recv-row.full'), 'Tauri2 缺「独占整行」的规则');
+  assert.ok(!css.includes('.recv-grid'), 'Tauri2 仍在用旧的 .recv-grid 两栏布局');
+  // GPUI：同样的四行
+  assert.ok(leftColRs.includes('recv_pair_row'), 'GPUI 缺「左右成对」的行');
+  assert.ok(leftColRs.includes('recv_wide_row'), 'GPUI 缺「独占整行」的行');
+});
+
 console.log(`\n全部通过：${passed} 项`);
