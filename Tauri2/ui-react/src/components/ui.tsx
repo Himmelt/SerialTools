@@ -168,17 +168,71 @@ export function Stepper({
   );
 }
 
+/**
+ * 数字输入框：没有左右 ± 按钮，单位显示在框内右侧。
+ *
+ * 上下方向键仍可增减（键盘操作不受按钮影响）。
+ */
+export function NumberField({
+  value,
+  min = 0,
+  max = 1e9,
+  step = 1,
+  unit,
+  onChange,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  onChange: (n: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const clamp = (n: number) => Math.min(max, Math.max(min, Math.round(n)));
+  return (
+    <div className="numfield">
+      <input
+        className="input"
+        value={text}
+        inputMode="numeric"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          const n = Number(text);
+          onChange(Number.isFinite(n) && text.trim() !== '' ? clamp(n) : value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            onChange(clamp(value + step));
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            onChange(clamp(value - step));
+          }
+        }}
+      />
+      {unit && <span className="numfield-unit">{unit}</span>}
+    </div>
+  );
+}
+
 export function Switch({
   checked,
   onChange,
   label,
+  title,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
+  /** 悬浮气泡说明 */
+  title?: string;
 }) {
   return (
-    <div className="sw">
+    <div className="sw" title={title}>
       <span className="lbl" onClick={() => onChange(!checked)}>
         {label}
       </span>

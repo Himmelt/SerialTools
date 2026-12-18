@@ -11,7 +11,9 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
 
-use crate::components::{switch_row, switch_row_disabled, Card, StButton};
+use crate::components::{
+    switch_row, switch_row_cfg, switch_row_disabled, Card, StButton, SwitchRow,
+};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -364,58 +366,57 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         chips
     };
 
-    let mut body = div()
-        .id("recv-body")
+    // 左列：断帧开关（标签定宽，四个开关对齐）
+    let sw_lbl = widgets::label_width(&["HEX 显示", "空闲断帧", "间隔断帧", "自定义断帧"]);
+    let left = div()
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .child(
-            div()
-                .flex()
-                .gap(px(12.))
-                .child(div().flex_1().child(switch_row(
-                    "recv-hex",
-                    "HEX 显示",
-                    recv.hex,
-                    cx,
-                    move |v, _, cx| {
-                        m_hex.update(cx, |m, cx| m.patch_recv(cx, |r| r.hex = v));
-                    },
-                )))
-                .child(div().flex_1().child(switch_row(
-                    "recv-idle-enabled",
-                    "空闲断帧",
-                    idle.enabled,
-                    cx,
-                    move |v, _, cx| {
-                        m_idle.update(cx, |m, cx| {
-                            m.patch_recv(cx, |r| r.frame_rules.idle.enabled = v)
-                        });
-                    },
-                ))),
-        )
-        .child(field_row("编码", lbl, cx, inputs.encoding.clone()))
-        .child(number_field(
-            "空闲超时",
-            lbl,
-            &inputs.idle_ms,
-            Some("ms"),
+        .gap(px(8.))
+        .child(switch_row_cfg(
+            SwitchRow {
+                id: "recv-hex".into(),
+                label: "HEX 显示".into(),
+                checked: recv.hex,
+                disabled: false,
+                label_width: Some(sw_lbl),
+                tip: Some("以十六进制显示收到的数据".into()),
+            },
             cx,
+            move |v, _, cx| {
+                m_hex.update(cx, |m, cx| m.patch_recv(cx, |r| r.hex = v));
+            },
         ))
-        .child({
-            if idle.enabled {
-                hint(
-                    &format!("静默超过 {} ms 收帧；持续数据流不会切", idle.idle_ms),
-                    cx,
-                )
-            } else {
-                hint("每个字节重新计时，只有停顿时才收帧", cx)
-            }
-        })
-        .child(switch_row(
-            "recv-interval-enabled",
-            "间隔断帧",
-            interval.enabled,
+        .child(switch_row_cfg(
+            SwitchRow {
+                id: "recv-idle-enabled".into(),
+                label: "空闲断帧".into(),
+                checked: idle.enabled,
+                disabled: false,
+                label_width: Some(sw_lbl),
+                tip: Some(format!(
+                    "静默超过 {} ms 收一帧；持续数据流不会切帧。三条规则都关闭时，数据会一直续写同一行。",
+                    idle.idle_ms
+                )),
+            },
+            cx,
+            move |v, _, cx| {
+                m_idle.update(cx, |m, cx| {
+                    m.patch_recv(cx, |r| r.frame_rules.idle.enabled = v)
+                });
+            },
+        ))
+        .child(switch_row_cfg(
+            SwitchRow {
+                id: "recv-interval-enabled".into(),
+                label: "间隔断帧".into(),
+                checked: interval.enabled,
+                disabled: false,
+                label_width: Some(sw_lbl),
+                tip: Some(format!(
+                    "从帧首字节起每 {} ms 强制收一帧（持续流也会切）",
+                    interval.interval_ms
+                )),
+            },
             cx,
             move |v, _, cx| {
                 m_interval.update(cx, |m, cx| {
@@ -423,39 +424,49 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 });
             },
         ))
+        .child(switch_row_cfg(
+            SwitchRow {
+                id: "recv-custom-enabled".into(),
+                label: "自定义断帧".into(),
+                checked: custom.enabled,
+                disabled: false,
+                label_width: Some(sw_lbl),
+                tip: Some(
+                    "按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效".into(),
+                ),
+            },
+            cx,
+            move |v, _, cx| {
+                m_custom_enabled.update(cx, |m, cx| {
+                    m.patch_recv(cx, |r| r.frame_rules.custom.enabled = v)
+                });
+            },
+        ));
+
+    // 右列：编码与两个时间参数（标签两字，给控件留出宽度）
+    let rlbl = widgets::label_width(&["编码", "超时", "间隔"]);
+    let right = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(field_row("编码", rlbl, cx, inputs.encoding.clone()))
+        .child(number_field("超时", rlbl, &inputs.idle_ms, Some("ms"), cx))
         .child(number_field(
-            "间隔窗口",
-            lbl,
+            "间隔",
+            rlbl,
             &inputs.interval_ms,
             Some("ms"),
             cx,
-        ))
-        .child({
-            if interval.enabled {
-                hint(
-                    &format!(
-                        "从帧首字节起每 {} ms 强制收帧（持续流也会切）",
-                        interval.interval_ms
-                    ),
-                    cx,
-                )
-            } else {
-                hint("固定时间窗口，到点必收帧", cx)
-            }
-        });
+        ));
 
-    let m_custom = m_custom_enabled;
-    body = body.child(switch_row(
-        "recv-custom-enabled",
-        "自定义断帧",
-        custom.enabled,
-        cx,
-        move |v, _, cx| {
-            m_custom.update(cx, |m, cx| {
-                m.patch_recv(cx, |r| r.frame_rules.custom.enabled = v)
-            });
-        },
-    ));
+    let mut body = div().id("recv-body").flex().flex_col().gap(px(6.)).child(
+        div()
+            .flex()
+            .justify_between()
+            .gap(px(14.))
+            .child(left.flex_none())
+            .child(right.flex_none()),
+    );
 
     if custom.enabled {
         body = body
@@ -478,13 +489,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     .gap(px(8.))
                     .child(widgets::field_label("边界字节", lbl, cx))
                     .child(include_chips),
-            )
-            .child(hint(
-                "按十六进制字节匹配；再次遇到帧头即切帧。三条规则同时启用时先命中者生效。",
-                cx,
-            ));
-    } else if !idle.enabled && !interval.enabled {
-        body = body.child(hint("三条规则都关闭时，接收数据续写同一行。", cx));
+            );
     }
 
     Card::new()

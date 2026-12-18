@@ -11,6 +11,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::HintExt as _;
 use crate::theme::DesignTheme as _;
 
 /// 「标签 + 开关」一行（`.sw`）。
@@ -35,23 +36,72 @@ pub fn switch_row_disabled(
     cx: &App,
     on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
+    switch_row_cfg(
+        SwitchRow {
+            id: id.into(),
+            label: label.into(),
+            checked,
+            disabled,
+            label_width: None,
+            tip: None,
+        },
+        cx,
+        on_change,
+    )
+}
+
+/// 一行「标签 + 开关」的配置。
+pub struct SwitchRow {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub checked: bool,
+    pub disabled: bool,
+    /// 标签列宽：`Some` 时标签定宽、开关紧跟其后（同列的开关才能对齐）。
+    pub label_width: Option<f32>,
+    /// 悬浮气泡里的说明文字。
+    pub tip: Option<String>,
+}
+
+/// 「标签 + 开关」一行（可定宽标签 + 悬浮气泡）。
+pub fn switch_row_cfg(
+    row: SwitchRow,
+    cx: &App,
+    on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
     let theme = cx.design();
-    let id: ElementId = id.into();
-    let label: SharedString = label.into();
+    let id = row.id;
+    let label = row.label;
+    let checked = row.checked;
+    let disabled = row.disabled;
     let label_id = ElementId::NamedChild(Arc::new(id.clone()), "label".into());
     let on_label = on_change.clone();
     // 可视标签在 Switch 外面（为了两端对齐），开关自身没有可见文字，
     // 必须显式补上无障碍名称，否则读屏软件只能读到一个匿名开关。
     let accessible = label.clone();
 
-    div()
+    let mut out = div()
         .flex()
         .items_center()
-        .justify_between()
         .gap(px(8.))
         .when(!disabled, |this| this.cursor(CursorStyle::PointingHand))
-        .when(disabled, |this| this.opacity(0.55))
-        .child(
+        .when(disabled, |this| this.opacity(0.55));
+    // 标签定宽时开关紧跟其后（不用两端对齐），否则开关被推到行的最右边
+    out = match row.label_width {
+        Some(w) => out.justify_start().child(
+            div()
+                .id(label_id)
+                .w(px(w))
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(px(12.5))
+                .text_color(theme.colors.text)
+                .when(!disabled, |this| {
+                    this.cursor(CursorStyle::PointingHand)
+                        .on_click(move |_, window, cx| on_label(!checked, window, cx))
+                })
+                .child(label),
+        ),
+        None => out.justify_between().child(
             div()
                 .id(label_id)
                 .text_size(px(12.5))
@@ -61,13 +111,21 @@ pub fn switch_row_disabled(
                         .on_click(move |_, window, cx| on_label(!checked, window, cx))
                 })
                 .child(label),
-        )
-        .child(
-            Switch::new(id)
-                .checked(checked)
-                .disabled(disabled)
-                .color(theme.accent)
-                .accessibility_label(accessible)
-                .on_change(move |value, window, cx| on_change(*value, window, cx)),
-        )
+        ),
+    };
+
+    let tip_id = ElementId::NamedChild(Arc::new(id.clone()), "tip".into());
+    let out = out.child(
+        Switch::new(id)
+            .checked(checked)
+            .disabled(disabled)
+            .color(theme.accent)
+            .accessibility_label(accessible)
+            .on_change(move |value, window, cx| on_change(*value, window, cx)),
+    );
+
+    match row.tip {
+        Some(tip) => out.id(tip_id).hint(tip).into_any_element(),
+        None => out.into_any_element(),
+    }
 }

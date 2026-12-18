@@ -12,8 +12,8 @@ import {
 } from '../types';
 import { comboFromEvent, comboParts } from '../utils';
 import { EditIcon, RefreshIcon } from './icons';
-import { IconButton, Select, Stepper, Switch, type Option } from './ui';
-import { labelWidth } from '../layout';
+import { IconButton, NumberField, Select, Stepper, Switch, type Option } from './ui';
+import { labelEm, labelWidth } from '../layout';
 import { localIpFromValue, localIpOptions, localIpValue } from '../net';
 
 /* 各分组的标签列宽（按本组最长标签算，见 layout.ts）：
@@ -23,6 +23,10 @@ const SERIAL_LBL2 = labelWidth(['校验', '流控']);
 const NET_LBL = labelWidth(['模式', '监听地址', '远端 IP', '端口', '本地 IP', '本地端口']);
 const RECV_LBL = labelWidth(['编码', '空闲超时', '间隔窗口', '起始标记', '结束标记', '边界字节']);
 const SEND_LBL = labelWidth(['结尾', '循环间隔']);
+/* 接收卡右列的标签宽度：两字标签，给控件留出足够宽度 */
+const RECV_RLBL = labelWidth(['编码', '超时', '间隔']);
+/* 接收卡左列的开关标签宽度：定宽才能让四个开关对齐 */
+const SW_LBL = `calc(${labelEm(['HEX 显示', '空闲断帧', '间隔断帧', '自定义断帧'])}em)`;
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
@@ -271,66 +275,73 @@ export function RecvCard() {
     setFrame({ custom: { ...r.frameRules.custom, ...patch } });
 
   return (
-    <section className="card" style={{ '--lbl-w': RECV_LBL } as CSSProperties}>
+    <section className="card" style={{ '--sw-lbl': SW_LBL } as CSSProperties}>
       <div className="card-h">
         <h4>接收</h4>
       </div>
-      <div className="grid2">
-        <Switch checked={r.hex} onChange={(v) => set({ hex: v })} label="HEX 显示" />
-        <Switch
-          checked={r.frameRules.idle.enabled}
-          onChange={(v) => setIdle({ enabled: v })}
-          label="空闲断帧"
-        />
-      </div>
-      <div className="row">
-        <span>编码</span>
-        <Select value={r.encoding} onChange={(v) => set({ encoding: v })} options={ENCODINGS} />
-      </div>
-      <div className="row">
-        <span>空闲超时</span>
-        <Stepper
-          value={r.frameRules.idle.idleMs}
-          min={1}
-          max={5000}
-          onChange={(n) => setIdle({ idleMs: n })}
-        />
-        <span className="unit">ms</span>
-      </div>
-      <div className="hint">
-        {r.frameRules.idle.enabled
-          ? `静默超过 ${r.frameRules.idle.idleMs} ms 收帧；持续数据流不会切`
-          : '每个字节重新计时，只有停顿时才收帧'}
-      </div>
-      <Switch
-        checked={r.frameRules.interval.enabled}
-        onChange={(v) => setInterval({ enabled: v })}
-        label="间隔断帧"
-      />
-      <div className="row">
-        <span>间隔窗口</span>
-        <Stepper
-          value={r.frameRules.interval.intervalMs}
-          min={1}
-          max={5000}
-          onChange={(n) => setInterval({ intervalMs: n })}
-        />
-        <span className="unit">ms</span>
-      </div>
-      <div className="hint">
-        {r.frameRules.interval.enabled
-          ? `从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收帧（持续流也会切）`
-          : '固定时间窗口，到点必收帧'}
-      </div>
-      <Switch
-        checked={r.frameRules.custom.enabled}
-        onChange={(v) => setCustom({ enabled: v })}
-        label="自定义断帧"
-      />
-      {r.frameRules.custom.enabled && (
-        <div className="pane">
+      {/* 左列：断帧开关；右列：编码与两个时间参数 */}
+      <div className="recv-grid">
+        <div className="recv-col recv-sw">
+          <Switch
+            checked={r.hex}
+            onChange={(v) => set({ hex: v })}
+            label="HEX 显示"
+            title="以十六进制显示收到的数据"
+          />
+          <Switch
+            checked={r.frameRules.idle.enabled}
+            onChange={(v) => setIdle({ enabled: v })}
+            label="空闲断帧"
+            title={`静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧。三条规则都关闭时，数据会一直续写同一行。`}
+          />
+          <Switch
+            checked={r.frameRules.interval.enabled}
+            onChange={(v) => setInterval({ enabled: v })}
+            label="间隔断帧"
+            title={`从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}
+          />
+          <Switch
+            checked={r.frameRules.custom.enabled}
+            onChange={(v) => setCustom({ enabled: v })}
+            label="自定义断帧"
+            title="按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效"
+          />
+        </div>
+        <div className="recv-col" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
           <div className="row">
-            <span>起始标记</span>
+            <span title="接收数据的解码方式（UTF-8 / GBK / ASCII）">编码</span>
+            <Select value={r.encoding} onChange={(v) => set({ encoding: v })} options={ENCODINGS} />
+          </div>
+          <div className="row">
+            <span title={`空闲断帧：静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧`}>
+              超时
+            </span>
+            <NumberField
+              value={r.frameRules.idle.idleMs}
+              min={1}
+              max={5000}
+              unit="ms"
+              onChange={(n) => setIdle({ idleMs: n })}
+            />
+          </div>
+          <div className="row">
+            <span title={`间隔断帧：从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}>
+              间隔
+            </span>
+            <NumberField
+              value={r.frameRules.interval.intervalMs}
+              min={1}
+              max={5000}
+              unit="ms"
+              onChange={(n) => setInterval({ intervalMs: n })}
+            />
+          </div>
+        </div>
+      </div>
+      {r.frameRules.custom.enabled && (
+        <div className="pane" style={{ '--lbl-w': RECV_LBL } as CSSProperties}>
+          <div className="row">
+            <span title="十六进制字节标记，匹配到即认为是一帧的开始">起始标记</span>
             <input
               className="input"
               value={r.frameRules.custom.startHex}
@@ -339,7 +350,7 @@ export function RecvCard() {
             />
           </div>
           <div className="row">
-            <span>结束标记</span>
+            <span title="十六进制字节标记，匹配到即认为是一帧结束">结束标记</span>
             <input
               className="input"
               value={r.frameRules.custom.endHex}
@@ -348,7 +359,7 @@ export function RecvCard() {
             />
           </div>
           <div className="row">
-            <span>边界字节</span>
+            <span title="帧头帧尾的字节是否保留在日志里">边界字节</span>
             <div className="chips">
               {(['both', 'none', 'start', 'end'] as const).map((v) => (
                 <button
@@ -362,11 +373,7 @@ export function RecvCard() {
               ))}
             </div>
           </div>
-          <div className="hint">按十六进制字节匹配；再次遇到帧头即切帧。三条规则同时启用时先命中者生效。</div>
         </div>
-      )}
-      {!r.frameRules.idle.enabled && !r.frameRules.interval.enabled && !r.frameRules.custom.enabled && (
-        <div className="hint">三条规则都关闭时，接收数据续写同一行。</div>
       )}
     </section>
   );
@@ -403,8 +410,14 @@ export function SendCard() {
       </div>
       <div className="row">
         <span>循环间隔</span>
-        <Stepper value={s.loopMs} min={10} max={60000} step={50} onChange={(n) => set({ loopMs: n })} />
-        <span className="unit">ms</span>
+        <NumberField
+          value={s.loopMs}
+          min={10}
+          max={60000}
+          step={50}
+          unit="ms"
+          onChange={(n) => set({ loopMs: n })}
+        />
       </div>
       <div className="hint">
         HEX 发送同样追加结尾字节（\r\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。

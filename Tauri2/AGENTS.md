@@ -185,6 +185,17 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   - 过滤掉 0.0.0.0 / ::、广播地址、IPv6 链路本地（fe80::/10，带 zone id 解析不了）
     与 169.254.0.0/16 自动地址。
   - 与 GPUI 的 `serialtools_core::local_ips()` 等价，改一边要同步另一边。
+- **接收卡分左右两栏**：左栏是四个断帧开关（HEX 显示 / 空闲断帧 / 间隔断帧 / 自定义断帧），
+  右栏是编码与两个时间参数（编码 / 超时 / 间隔）。
+  - CSS 用 `.recv-grid`（两栏 `auto` 宽、各贴左右边）+ `.recv-sw`（左栏开关标签定宽，
+    四个开关才能对齐）。
+  - 右栏标签只有两字：四字标签（空闲超时 / 间隔窗口）会把数值框挤到没法用。
+  - **说明文字一律不写在界面上**：改用悬浮气泡（原生 `title=` 属性）。
+    带数值含义的说明写在气泡里，数值随设置变化。
+  - 与 GPUI 的 `recv_card` 两栏布局等价，改一边要同步另一边。
+- **时间输入框用 `NumberField`**（单位在框内右侧，没有左右 ± 按钮）：
+  接收卡的超时 / 间隔、发送卡的循环间隔都用它；上下方向键仍可增减。
+  端口类输入仍用 `Stepper`（要 ± 按钮）。
 - **持久化集中在 `session.ts`**：`makeSession` / `snapshotSessions` / `restoreSessions`。
   新增持久化字段时，同时更新 `types.ts` 的 `Session` 与 `Settings.sessions`，
   并补 `tests/session-persist-test.mts` 用例。

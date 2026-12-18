@@ -274,7 +274,10 @@ pub fn text_button_with(
         .child(label.to_string())
 }
 
-/// 带标签的数字输入一行：使用 gpui-kit 的 `NumberInput`（`−` / 输入 / `+` 一体），
+/// 带标签的数字输入一行：使用 gpui-kit 的 `NumberInput`。
+///
+/// **不要左右 ± 按钮**：单位（ms）放进输入框内部，数字居中；
+/// 去掉按钮后上下方向键仍可增减（`NumberInput::stepper(false)` 的既定行为）。
 /// 步进上下限与失焦 clamp 由 `InputState` 配置决定。
 pub fn number_field(
     label: &str,
@@ -284,32 +287,35 @@ pub fn number_field(
     cx: &App,
 ) -> Div {
     let theme = cx.design();
+    let suffix = unit.map(|u| {
+        div()
+            .text_size(px(11.5))
+            .text_color(theme.colors.dim_2)
+            .child(u.to_string())
+            .into_any_element()
+    });
+    let mut input = gpui_kit::component::input::NumberInput::new(state)
+        .small()
+        .h(theme.metrics.ctl_h)
+        .w_full()
+        .rounded(theme.metrics.radius_ctl)
+        .bg(theme.colors.panel_2)
+        .text_size(px(font::SIZE))
+        .stepper(false);
+    if let Some(suffix) = suffix {
+        input = input.suffix(suffix);
+    }
     div()
         .flex()
         .items_center()
         .gap(px(FIELD_LABEL_GAP))
         .child(field_label(label, width, cx))
         .child(
-            div().flex_1().min_w(px(0.)).child(
-                gpui_kit::component::input::NumberInput::new(state)
-                    .small()
-                    .h(theme.metrics.ctl_h)
-                    .w_full()
-                    .rounded(theme.metrics.radius_ctl)
-                    .bg(theme.colors.panel_2)
-                    .text_size(px(font::SIZE))
-                    .accessibility_label(label.to_string()),
-            ),
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(input.accessibility_label(label.to_string())),
         )
-        .when_some(unit.map(|u| u.to_string()), |this, unit| {
-            this.child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(theme.colors.dim_2)
-                    .child(unit),
-            )
-        })
 }
 
 /// 带标签的输入框一行：直接输入文本的场景用（端口、网络地址等）。

@@ -16,12 +16,17 @@ function textEm(text: string): number {
   return w;
 }
 
-/** 生成标签列宽度，形如 `calc(3em + 8px)`。 */
-export function labelWidth(labels: string[]): string {
+/** 本组最长标签的宽度（单位：em），不含间距。 */
+export function labelEm(labels: string[]): number {
   let max = 0;
   for (const label of labels) {
     const w = textEm(label);
     if (w > max) max = w;
   }
-  return `calc(${Number(max.toFixed(2))}em + 8px)`;
+  return Number(max.toFixed(2));
+}
+
+/** 生成标签列宽度，形如 `calc(3em + 8px)`。 */
+export function labelWidth(labels: string[]): string {
+  return `calc(${labelEm(labels)}em + 8px)`;
 }
