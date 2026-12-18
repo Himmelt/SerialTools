@@ -185,6 +185,19 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
   - 过滤掉 0.0.0.0 / ::、广播地址、IPv6 链路本地（fe80::/10，带 zone id，`IpAddr` 解析不了）
     与 169.254.0.0/16 自动地址。
   - 与 Tauri2 的 `list_local_ips` 命令 + `ui-react/src/net.ts` 等价，改一边要同步另一边。
+- **串口列表要带设备描述**（`crates/core/src/serial.rs` 的 `list_ports`）：
+  - `serialport` 只认得出 **USB** 串口（给 VID/PID 与产品名）；虚拟串口、
+    FTDI 的 `FTDIBUS` 口这类设备它一律报 `Unknown`，描述会是空的。
+  - 设备友好名称用 SetupAPI 查（`crates/core/src/win_ports.rs`）：枚举 Ports（COM & LPT）类，
+    取 `SPDRP_FRIENDLYNAME`（设备管理器里那一串，如「HHD Software Bridged Serial Port (COM1)」），
+    去掉尾部「 (COMx)」后与口名对应。
+  - 友好名称里带口名，**显示前必须去掉尾部「 (COMx)」**，
+    否则会变成「COM4 (USB-SERIAL CH340 (COM4))」这种重复。
+  - **展开的列表里**是「COM1」+ 灰色友好名，**选中后触发框里只有「COM1」**：
+    灰色说明是 `SelectOption` 的 `desc` 字段（`.desc()` 追加，空串自动丢弃），
+    只在菜单里渲染成 `--dim` 色，触发框仍只显示 `label`。
+  - 与 Tauri2 的 `src-tauri/src/win_ports.rs` **逐字一致**（两个文件是同一份拷贝，
+    `Tauri2/tests/layout-parity-test.mts` 盯着），改一边要同步另一边。
 - **接收卡分左右两栏**：左栏是四个断帧开关（HEX 显示 / 空闲断帧 / 间隔断帧 / 自定义断帧），
   右栏是编码与两个时间参数（编码 / 超时 / 间隔）。
   - 两栏**各占一半**（`flex_1` + `min_w(0)`）：右栏的标签位置固定，控件正好占满右半。

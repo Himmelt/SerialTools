@@ -82,12 +82,9 @@ pub fn port_options(list: &[serialtools_core::PortItem], current: &str) -> Vec<S
     let mut out: Vec<SelectOption> = list
         .iter()
         .map(|p| {
-            let label = if p.desc.trim().is_empty() {
-                p.name.clone()
-            } else {
-                format!("{} ({})", p.name, p.desc)
-            };
-            SelectOption::new(p.name.clone(), label)
+            // 口名当主文字，设备友好名作为灰色说明跟在后面：
+            // 列表里是「COM1  HHD Software Bridged Serial Port」，选中后触发框里只有「COM1」。
+            SelectOption::new(p.name.clone(), p.name.clone()).desc(p.desc.clone())
         })
         .collect();
     if !current.trim().is_empty() && !out.iter().any(|o| o.value.as_ref() == current) {
@@ -267,7 +264,9 @@ mod tests {
         }];
         let options = port_options(&list, "COM1");
         assert_eq!(options.len(), 1);
-        assert_eq!(&*options[0].label, "COM1 (USB-SERIAL)");
+        // 主文字只有口名，友好名是灰色说明
+        assert_eq!(&*options[0].label, "COM1");
+        assert_eq!(options[0].desc.as_deref(), Some("USB-SERIAL"));
     }
 
     #[test]

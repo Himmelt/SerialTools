@@ -21,6 +21,7 @@ const store = read('Tauri2/ui-react/src/store.tsx');
 const leftColTsx = read('Tauri2/ui-react/src/components/LeftColumn.tsx');
 const cardRs = read('GPUI/crates/app-gpui/src/components/card.rs');
 const switchRs = read('GPUI/crates/app-gpui/src/components/switch.rs');
+const selectRs = read('GPUI/crates/app-gpui/src/components/select.rs');
 const sidebarRs = read('GPUI/crates/app-gpui/src/views/sidebar.rs');
 const leftColRs = read('GPUI/crates/app-gpui/src/views/left_column.rs');
 const settingsRs = read('GPUI/crates/app-gpui/src/views/settings_page.rs');
@@ -266,6 +267,41 @@ check('编码下拉：两端的显示名一致（UTF8 / GBK / ASCII）', () => {
   assert.ok(
     inputsRs.includes('SelectOption::new("utf-8", "UTF8")'),
     'GPUI 编码下拉没有用 UTF8',
+  );
+});
+
+check('串口描述：两端的友好名称查询实现逐字一致', () => {
+  const tauriPorts = read('Tauri2/src-tauri/src/win_ports.rs');
+  const gpuiPorts = read('GPUI/crates/core/src/win_ports.rs');
+  assert.equal(
+    gpuiPorts,
+    tauriPorts,
+    '两端的 win_ports.rs 不一致（串口描述会有一端缺描述）',
+  );
+  // 友好名称里带口名，显示前要去掉尾部「 (COMx)」，否则会重复
+  assert.ok(
+    tauriPorts.includes('fn strip_port_suffix'),
+    '缺少去掉尾部「 (COMx)」的处理',
+  );
+});
+
+check('串口下拉：口名单独显示，友好名作为灰色说明跟在后面', () => {
+  const uiTsx = read('Tauri2/ui-react/src/components/ui.tsx');
+  // Tauri2：主文本放在 ItemText 里（Radix 只把它复制进触发框），灰色说明放在外面
+  assert.ok(
+    uiTsx.includes('<SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>'),
+    'Tauri2 下拉项的主文本不在 ItemText 里',
+  );
+  assert.ok(uiTsx.includes('opt-sub'), 'Tauri2 下拉项没有灰色说明');
+  assert.ok(css.includes('.select-item .opt-sub'), 'Tauri2 的灰色说明没有样式');
+  // GPUI：选项带 desc，触发框只显示 label
+  assert.ok(
+    selectRs.includes('pub desc: Option<SharedString>'),
+    'GPUI 的下拉选项没有灰色说明字段',
+  );
+  assert.ok(
+    inputsRs.includes('SelectOption::new(p.name.clone(), p.name.clone()).desc('),
+    'GPUI 的串口选项没有用「口名 + 灰色说明」',
   );
 });
 

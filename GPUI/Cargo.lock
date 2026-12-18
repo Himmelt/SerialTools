@@ -6193,6 +6193,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "socket2",
+ "windows 0.62.2",
 ]
 
 [[package]]

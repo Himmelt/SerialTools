@@ -68,9 +68,12 @@ export function ConnCard() {
   const net = params.net;
   const isUdp = tab === 'net' && net.mode === 'udp';
 
+  /* 口名当主文本，设备友好名作为灰色说明跟在后面：
+     列表里是「COM1  HHD Software Bridged Serial Port」，选中后触发框里只有「COM1」。 */
   const portOptions = ports.map((p): Option => ({
     value: p.name,
-    label: p.desc ? `${p.name} (${p.desc})` : p.name,
+    label: p.name,
+    desc: p.desc || undefined,
     title: p.detail,
   }));
   if (serial.port && !portOptions.some((o) => o.value === serial.port)) {

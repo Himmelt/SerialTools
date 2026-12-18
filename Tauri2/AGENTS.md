@@ -210,6 +210,19 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   - 过滤掉 0.0.0.0 / ::、广播地址、IPv6 链路本地（fe80::/10，带 zone id 解析不了）
     与 169.254.0.0/16 自动地址。
   - 与 GPUI 的 `serialtools_core::local_ips()` 等价，改一边要同步另一边。
+- **串口列表要带设备描述**（`src-tauri/src/serial.rs` 的 `list_ports`）：
+  - `serialport` 只认得出 **USB** 串口（给 VID/PID 与产品名）；虚拟串口、
+    FTDI 的 `FTDIBUS` 口这类设备它一律报 `Unknown`，描述会是空的。
+  - 设备友好名称用 SetupAPI 查（`src-tauri/src/win_ports.rs`）：枚举 Ports（COM & LPT）类，
+    取 `SPDRP_FRIENDLYNAME`（设备管理器里那一串，如「HHD Software Bridged Serial Port (COM1)」），
+    去掉尾部「 (COMx)」后与口名对应。
+  - 友好名称里带口名，**显示前必须去掉尾部「 (COMx)」**，
+    否则会变成「COM4 (USB-SERIAL CH340 (COM4))」这种重复。
+  - **展开的列表里**是「COM1」+ 灰色友好名，**选中后触发框里只有「COM1」**：
+    灰色说明放在 `SelectPrimitive.ItemText` 外面（Radix 只把 `ItemText` 的内容复制进触发框），
+    样式是 `.select-item .opt-sub`（`--dim`）。
+  - 与 GPUI 的 `crates/core/src/win_ports.rs` **逐字一致**（两个文件是同一份拷贝，
+    `tests/layout-parity-test.mts` 盯着），改一边要同步另一边。
 - **接收卡分左右两栏**：左栏是四个断帧开关（HEX 显示 / 空闲断帧 / 间隔断帧 / 自定义断帧），
   右栏是编码与两个时间参数（编码 / 超时 / 间隔）。
   - CSS 用 `.recv-grid`（两栏**各占一半**：`grid-template-columns: 1fr 1fr`）：

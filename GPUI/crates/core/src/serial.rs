@@ -26,6 +26,9 @@ fn usb_chip_name(vid: u16, pid: u16) -> Option<&'static str> {
 /// 枚举可用串口，识别常见 USB 转串口芯片。
 pub(crate) fn list_ports() -> Result<Vec<PortItem>, String> {
     let ports = serialport::available_ports().map_err(|e| e.to_string())?;
+    // 设备友好名称：虚拟串口、FTDI 的 FTDIBUS 口这类 serialport 认不出的设备靠它补描述；
+    // USB 口也能用它去掉尾部重复的「 (COMx)」。
+    let friendly = crate::win_ports::friendly_names();
     Ok(ports
         .into_iter()
         .map(|p| {
@@ -39,16 +42,24 @@ pub(crate) fn list_ports() -> Result<Vec<PortItem>, String> {
                     if let Some(sn) = &u.serial_number {
                         detail.push_str(&format!(" · SN {sn}"));
                     }
-                    // 优先用系统报的产品名（Windows 一般是 USB-SERIAL CH340 这类），
+                    // 优先用系统的设备友好名称（Windows 一般是 USB-SERIAL CH340 这类），
                     // 其次查常见芯片对照表，最后才笼统标 USB 串口。
-                    u.product
-                        .clone()
+                    friendly
+                        .get(&p.port_name)
+                        .cloned()
+                        .or_else(|| {
+                            u.product
+                                .clone()
+                                .map(|s| crate::win_ports::strip_port_suffix(&s))
+                        })
                         .or_else(|| usb_chip_name(u.vid, u.pid).map(str::to_string))
                         .unwrap_or_else(|| "USB 串口".into())
                 }
                 serialport::SerialPortType::PciPort => "PCI".into(),
                 serialport::SerialPortType::BluetoothPort => "Bluetooth".into(),
-                _ => String::new(),
+                // 认不出的设备（虚拟串口、FTDI 的 FTDIBUS 口…）：
+                // 用系统里的友好名称补上，取不到就留空。
+                _ => friendly.get(&p.port_name).cloned().unwrap_or_default(),
             };
             PortItem {
                 name: p.port_name,

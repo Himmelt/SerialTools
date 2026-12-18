@@ -32,6 +32,7 @@ mod logfile;
 mod net;
 mod serial;
 mod state;
+mod win_ports;
 
 #[cfg(test)]
 mod tests;

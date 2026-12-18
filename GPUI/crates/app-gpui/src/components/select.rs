@@ -54,8 +54,11 @@ const MENU_CHROME: f32 = ITEM_PAD * 2. + ITEM_GAP + TICK_W + MENU_PAD * 2.;
 pub struct SelectOption {
     /// 取值（`SelectEvent::Confirm` 回报的就是它）
     pub value: SharedString,
-    /// 显示文字
+    /// 显示文字（选中后触发框里显示的就是它）
     pub label: SharedString,
+    /// 列表里跟在主文字后面的灰色说明（串口的设备友好名）。
+    /// 只出现在展开的列表里，选中后触发框只显示 `label`。
+    pub desc: Option<SharedString>,
 }
 
 impl SelectOption {
@@ -63,6 +66,7 @@ impl SelectOption {
         Self {
             value: value.into(),
             label: label.into(),
+            desc: None,
         }
     }
 
@@ -72,7 +76,17 @@ impl SelectOption {
         Self {
             label: value.clone(),
             value,
+            desc: None,
         }
+    }
+
+    /// 追加灰色说明：列表里跟在主文字后面（选中后触发框里不显示）。
+    pub fn desc(mut self, desc: impl Into<SharedString>) -> Self {
+        let desc = desc.into();
+        if !desc.trim().is_empty() {
+            self.desc = Some(desc);
+        }
+        self
     }
 }
 
@@ -188,15 +202,23 @@ impl StSelectState {
     fn measure_label_width(&self, window: &Window) -> Pixels {
         let style = window.text_style();
         let font_size = px(ITEM_FONT);
+        let measure = |text: &str| -> Pixels {
+            // `shape_line` 不接受换行，端口描述里偶尔会带换行
+            let text: SharedString = text.replace('\n', " ").into();
+            let run = style.to_run(text.len());
+            window
+                .text_system()
+                .shape_line(text, font_size, &[run], None)
+                .width()
+        };
         let mut width = px(0.);
         for option in &self.options {
-            // `shape_line` 不接受换行，端口描述里偶尔会带换行
-            let label: SharedString = option.label.replace('\n', " ").into();
-            let run = style.to_run(label.len());
-            let shaped = window
-                .text_system()
-                .shape_line(label, font_size, &[run], None);
-            width = width.max(shaped.width());
+            // 灰色说明也占宽度：列表里它跟在主文字后面
+            let mut w = measure(&option.label);
+            if let Some(desc) = &option.desc {
+                w += px(ITEM_GAP) + measure(desc);
+            }
+            width = width.max(w);
         }
         width
     }
@@ -507,7 +529,26 @@ impl StSelectState {
                     .when(is_highlight, |this| this.bg(theme.colors.hover))
                     .hover(|this| this.bg(theme.colors.hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.confirm(value.clone(), cx)))
-                    .child(div().flex_1().min_w(px(0.)).child(option.label.clone()))
+                    // 主文字 + 灰色说明（说明只在列表里出现，触发框只显示主文字）
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(ITEM_GAP))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().flex_none().child(option.label.clone()))
+                            .when_some(option.desc.clone(), |this, desc| {
+                                this.child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .flex_1()
+                                        .truncate()
+                                        .text_color(theme.colors.dim)
+                                        .child(desc),
+                                )
+                            }),
+                    )
                     .child(
                         icons::checkmark(12.)
                             .flex_none()
@@ -528,10 +569,18 @@ mod tests {
     use gpui_kit::px;
 
     #[test]
-    fn option_keeps_value_and_label_apart() {
-        let option = SelectOption::new("COM3", "COM3 (USB-SERIAL)");
+    fn option_keeps_value_label_and_desc_apart() {
+        let option = SelectOption::new("COM3", "COM3").desc("USB-SERIAL");
         assert_eq!(&*option.value, "COM3");
-        assert_eq!(&*option.label, "COM3 (USB-SERIAL)");
+        // 主文字与灰色说明分开：触发框只显示主文字
+        assert_eq!(&*option.label, "COM3");
+        assert_eq!(option.desc.as_deref(), Some("USB-SERIAL"));
+    }
+
+    #[test]
+    fn empty_desc_is_dropped() {
+        let option = SelectOption::new("COM3", "COM3").desc("  ");
+        assert!(option.desc.is_none());
     }
 
     #[test]

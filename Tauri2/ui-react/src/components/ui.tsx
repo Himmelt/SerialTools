@@ -6,6 +6,11 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 export interface Option {
   value: string;
   label: string;
+  /**
+   * 列表里跟在主文本后面的灰色说明（串口的设备友好名）。
+   * 只出现在展开的列表里；选中后触发框里只显示 label。
+   */
+  desc?: string;
   /** 悬停提示，例如 VID/PID、厂商、序列号 */
   title?: string;
 }
@@ -78,7 +83,10 @@ export function Select({
                   className="select-item"
                   title={o.title}
                 >
+                  {/* 主文本放进 ItemText：Radix 只把它的内容复制进触发框，
+                      灰色说明放在外面，于是选中后触发框里只剩主文本。 */}
                   <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
+                  {o.desc ? <span className="opt-sub">{o.desc}</span> : null}
                   <SelectPrimitive.ItemIndicator className="tick">
                     <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
                       <path

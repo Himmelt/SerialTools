@@ -403,6 +403,14 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   white-space: nowrap;
 }
 .select-item[data-highlighted] { background: var(--hover); }
+/* 列表里跟在主文本后面的灰色说明（串口的设备友好名）。
+   它不在 ItemText 里，所以选中后触发框只显示主文本（COM1）。 */
+.select-item .opt-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
 .select-item .tick {
   margin-left: auto; flex: none;
   display: inline-flex; align-items: center;

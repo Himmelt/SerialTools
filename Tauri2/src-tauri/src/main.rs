@@ -16,6 +16,7 @@ mod serial;
 mod state;
 #[cfg(windows)]
 mod webview2;
+mod win_ports;
 mod window;
 
 #[cfg(test)]
