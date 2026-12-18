@@ -73,9 +73,8 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
     }
 
     Card::new()
-        .flush()
         .grow()
-        // `.rhead`：12 / 14 内边距，标题与操作分开
+        // 标准卡片头：标题在左上角，操作在右上角
         .child(
             div()
                 .flex()
@@ -83,20 +82,16 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                 .justify_between()
                 .gap(px(10.))
                 .flex_none()
-                .px(px(14.))
-                .py(px(12.))
                 .child(header),
         )
         .child(
-            // `.rbody`：左右 14、底部 14，行距 8
+            // 内容区：内边距由卡片统一给，这里不再自己加
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.))
                 .gap(px(8.))
-                .px(px(14.))
-                .pb(px(14.))
                 .when(form_open, |this| this.child(preset_form(model, inputs, cx)))
                 .child(
                     div()
@@ -409,7 +404,6 @@ pub fn render_history(model: &Entity<AppModel>, cx: &App) -> AnyElement {
     }
 
     Card::new()
-        .flush()
         .grow()
         .child(
             div()
@@ -418,8 +412,6 @@ pub fn render_history(model: &Entity<AppModel>, cx: &App) -> AnyElement {
                 .justify_between()
                 .gap(px(10.))
                 .flex_none()
-                .px(px(14.))
-                .py(px(12.))
                 .child(widgets::card_title("历史发送", cx))
                 .child(widgets::text_button(
                     "history-clear",
@@ -437,8 +429,6 @@ pub fn render_history(model: &Entity<AppModel>, cx: &App) -> AnyElement {
                 .flex_1()
                 .min_h(px(0.))
                 .gap(px(8.))
-                .px(px(14.))
-                .pb(px(14.))
                 .child(
                     div()
                         .id("history-scroll")

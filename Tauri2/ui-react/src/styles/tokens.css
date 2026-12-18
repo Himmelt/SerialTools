@@ -13,6 +13,8 @@
   --radius: 14px;
   --radius-ctl: 10px;
   --radius-sm: 8px;
+  /* 卡片内边距：所有卡片统一（GPUI 的 Card::PADDING 一致） */
+  --card-pad: 8px;
 
   /* 密度与细节（默认取石墨高对比） */
   --ctl-h: 28px;

@@ -59,8 +59,8 @@ export function Sidebar() {
 
   return (
     <aside className="side">
-      <div className="side-top">
-        <span className="cap">接口</span>
+      <div className="card-h">
+        <h4>接口</h4>
       </div>
 
       <div className="sess-list">

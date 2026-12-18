@@ -15,9 +15,17 @@ use serialtools_core::types::{ConnStatus, Tab};
 use crate::components::{text_input, Card, HintExt};
 use crate::icons;
 use crate::model::{AppModel, Page};
-use crate::theme::font;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
+use crate::views::widgets;
+
+/// 会话行高（与 Tauri2 的 `.sess { height: 30px }` 一致）。
+///
+/// 侧栏里的会话行、新增按钮、历史 / 设置行、收起态图标行都用它。
+pub(crate) const ROW_H: f32 = 30.;
+
+/// 列表行距（与 Tauri2 的 `.sess-list { gap: 2px }` 一致）。
+pub(crate) const LIST_GAP: f32 = 2.;
 
 /// 会话类型图标（与 Tauri2 的 `PlugIcon` / `GlobeIcon` 同一份 SVG）。
 ///
@@ -57,13 +65,7 @@ pub fn render_sidebar(
     let on_settings = app.page() == Page::Config;
     let on_history = app.page() == Page::History;
 
-    let mut list = div()
-        .id("sess-list")
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .px(px(8.))
-        .py(px(4.));
+    let mut list = div().id("sess-list").flex().flex_col().gap(px(LIST_GAP));
 
     for (id, name, tab, status, active) in sessions {
         if collapsed {
@@ -89,7 +91,7 @@ pub fn render_sidebar(
                 .items_center()
                 .justify_center()
                 .gap(px(7.))
-                .h(px(30.))
+                .h(px(ROW_H))
                 .px(px(8.))
                 .rounded(theme.metrics.radius_sm)
                 .border_1()
@@ -119,8 +121,7 @@ pub fn render_sidebar(
         .flex()
         .flex_col()
         .flex_none()
-        .gap(px(2.))
-        .p(px(8.))
+        .gap(px(LIST_GAP))
         .border_t_1()
         .border_color(theme.colors.hairline)
         .child({
@@ -132,7 +133,7 @@ pub fn render_sidebar(
                 .items_center()
                 .when(collapsed, |this| this.justify_center())
                 .gap(px(8.))
-                .h(px(30.))
+                .h(px(ROW_H))
                 .px(px(8.))
                 .rounded(theme.metrics.radius_sm)
                 .text_size(px(12.5))
@@ -170,7 +171,7 @@ pub fn render_sidebar(
                 .items_center()
                 .when(collapsed, |this| this.justify_center())
                 .gap(px(8.))
-                .h(px(30.))
+                .h(px(ROW_H))
                 .px(px(8.))
                 .rounded(theme.metrics.radius_sm)
                 .text_size(px(12.5))
@@ -201,29 +202,19 @@ pub fn render_sidebar(
         });
 
     Card::new()
-        .flush()
         .grow()
-        .child(if collapsed {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .pt(px(8.))
-                .text_size(px(10.5))
-                .text_color(theme.colors.dim)
-                .child("接口")
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(12.))
-                .text_size(px(font::CAPTION_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.dim)
-                .child("接口")
+        // 标题在卡片左上角（收起态只留图标，标题一起隐藏，与 Tauri2 一致）
+        .when(!collapsed, |this| {
+            this.child(widgets::card_title("接口", cx))
         })
-        .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(list))
+        .child(
+            div()
+                .id("sess-list-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .child(list),
+        )
         .child(bottom)
         .into_any_element()
 }
@@ -257,7 +248,7 @@ fn session_row(
         .flex()
         .items_center()
         .gap(px(8.))
-        .h(px(30.))
+        .h(px(ROW_H))
         .px(px(8.))
         .rounded(theme.metrics.radius_sm)
         .cursor(CursorStyle::PointingHand)
@@ -364,7 +355,7 @@ fn collapsed_row(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(28.))
+        .h(px(ROW_H))
         .rounded(theme.metrics.radius_sm)
         .cursor(CursorStyle::PointingHand)
         .when(active, |this| this.bg(theme.colors.ctl))
@@ -422,7 +413,7 @@ fn rename_row(
         .flex()
         .items_center()
         .gap(px(8.))
-        .h(px(30.))
+        .h(px(ROW_H))
         .px(px(8.))
         .rounded(theme.metrics.radius_sm)
         .bg(theme.colors.panel_2)

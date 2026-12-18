@@ -33,7 +33,8 @@ pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &Ap
         .flex()
         .flex_col()
         .h_full()
-        .gap(px(8.))
+        // 卡片之间的间距跟随「分栏间距」设置（与 Tauri2 的 .left > .page{gap} 一致）
+        .gap(cx.design().metrics.pane_gap)
         .overflow_y_scroll()
         .child(conn_card(model, inputs, &id, tab, status, connecting, cx))
         .child(recv_card(model, inputs, cx))
@@ -511,6 +512,8 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     let sw_lbl = widgets::switch_label_width(&["HEX 发送", "定时发送"]);
 
     Card::new()
+        // 发送卡撑满左栏剩余高度（与 Tauri2 的 `.card.grow` 一致）
+        .grow()
         .child(card_header("发送", None, cx))
         .child(
             div()

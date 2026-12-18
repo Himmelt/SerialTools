@@ -1,0 +1,153 @@
+/**
+ * 两端布局一致性检查：逐项比对 Tauri2 的 CSS 与 GPUI 的 Rust 常量。
+ *
+ * 背景：卡片统一之后，两端必须给出同样的尺寸，否则同一份设计稿在两个实现里
+ * 长得不一样。关键尺寸都写成「令牌 / 常量」，这里用测试守住它们的一致性。
+ *
+ * 运行：node --experimental-strip-types tests/layout-parity-test.mts
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = join(here, '..', '..');
+const read = (p: string) => readFileSync(join(repo, p), 'utf8');
+
+const css = read('Tauri2/ui-react/src/styles/app.css');
+const tokens = read('Tauri2/ui-react/src/styles/tokens.css');
+const store = read('Tauri2/ui-react/src/store.tsx');
+const leftColTsx = read('Tauri2/ui-react/src/components/LeftColumn.tsx');
+const cardRs = read('GPUI/crates/app-gpui/src/components/card.rs');
+const sidebarRs = read('GPUI/crates/app-gpui/src/views/sidebar.rs');
+const leftColRs = read('GPUI/crates/app-gpui/src/views/left_column.rs');
+
+/** 取某个选择器规则块的内容（只认真正是规则头的那个匹配）。 */
+function block(text: string, selector: string): string {
+  let idx = -1;
+  let from = 0;
+  while (idx < 0) {
+    const i = text.indexOf(selector, from);
+    if (i < 0) break;
+    // 后面紧跟「{」才是规则头，避免 `.sess` 命中 `.sess-list`
+    if (text.slice(i + selector.length).trimStart().startsWith('{')) {
+      idx = i;
+      break;
+    }
+    from = i + selector.length;
+  }
+  assert.ok(idx >= 0, `找不到规则：${selector}`);
+  const open = text.indexOf('{', idx);
+  const close = text.indexOf('}', open);
+  assert.ok(open > 0 && close > open, `规则不完整：${selector}`);
+  return text.slice(open + 1, close);
+}
+
+/** 取规则块里的某个属性值。 */
+function decl(text: string, prop: string): string {
+  const m = text.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`));
+  assert.ok(m, `找不到属性：${prop}`);
+  return m[1].trim();
+}
+
+/** 取 CSS 变量的值。 */
+function cssVar(text: string, name: string): string {
+  const m = text.match(new RegExp(`${name}\\s*:\\s*([^;]+);`));
+  assert.ok(m, `找不到变量：${name}`);
+  return m[1].trim();
+}
+
+/** 取 Rust 常量的数值。 */
+function rustConst(text: string, name: string): number {
+  const m = text.match(new RegExp(`const\\s+${name}\\s*:\\s*f32\\s*=\\s*([0-9.]+)`));
+  assert.ok(m, `找不到常量：${name}`);
+  return Number(m[1]);
+}
+
+/** 把 "8px" / "8" 变成 8。 */
+const px = (v: string) => Number.parseFloat(v);
+
+let passed = 0;
+function check(name: string, fn: () => void) {
+  fn();
+  passed++;
+  console.log(`  ok  ${name}`);
+}
+
+check('卡片内边距：两端都是 8px', () => {
+  assert.equal(cssVar(tokens, '--card-pad'), '8px');
+  assert.equal(rustConst(cardRs, 'CARD_PADDING'), 8);
+});
+
+check('卡片内边距：两端都走自己的令牌', () => {
+  assert.equal(decl(block(css, '.card, .side'), 'padding'), 'var(--card-pad)');
+  assert.ok(cardRs.includes('px(CARD_PADDING)'), 'GPUI 卡片没用 CARD_PADDING');
+});
+
+check('卡片行距：两端都跟随 row-gap', () => {
+  assert.equal(decl(block(css, '.card, .side'), 'gap'), 'var(--row-gap)');
+  assert.ok(cardRs.includes('theme.metrics.row_gap'), 'GPUI 卡片没用 metrics.row_gap');
+});
+
+check('同区卡片间距：两端都跟随分栏间距', () => {
+  assert.equal(
+    decl(block(css, '.layout > .left > .page'), 'gap'),
+    'var(--gap-pane)',
+  );
+  assert.ok(
+    leftColRs.includes('metrics.pane_gap'),
+    'GPUI 左栏卡片间距没跟随 pane_gap',
+  );
+});
+
+check('会话行高：两端都是 30px', () => {
+  assert.equal(decl(block(css, '.sess'), 'height'), '30px');
+  assert.equal(rustConst(sidebarRs, 'ROW_H'), 30);
+});
+
+check('列表行距：两端都是 2px', () => {
+  assert.equal(decl(block(css, '.sess-list'), 'gap'), '2px');
+  assert.equal(rustConst(sidebarRs, 'LIST_GAP'), 2);
+});
+
+check('侧栏列表与底部：不再自带内边距', () => {
+  assert.equal(decl(block(css, '.sess-list'), 'padding'), '0');
+  assert.equal(decl(block(css, '.side-bottom'), 'padding'), '0');
+  assert.equal(decl(block(css, '.side-bottom'), 'gap'), '2px');
+});
+
+check('右栏卡片：内容区不再自带内边距', () => {
+  assert.equal(decl(block(css, '.rbody'), 'padding'), '0');
+  // 头部并入标准卡片头后，旧的 .rhead 规则应整条消失
+  assert.ok(!css.includes('.rhead {'), '右栏仍在用 .rhead 的独立内边距');
+});
+
+check('卡片描边：关闭时两端都保留 1px 占位', () => {
+  assert.ok(store.includes('1px solid transparent'), 'Tauri2 描边关闭时没保留 1px');
+  assert.ok(cardRs.includes('border_1()'), 'GPUI 卡片没固定 1px 描边');
+  assert.ok(
+    cardRs.includes('Hsla::transparent_black()'),
+    'GPUI 描边关闭时不是透明边框',
+  );
+});
+
+check('左栏发送卡：两端都撑满剩余高度', () => {
+  assert.ok(css.includes('.card.grow { flex: 1; }'), 'Tauri2 缺 .card.grow 规则');
+  assert.ok(leftColTsx.includes('className="card grow"'), 'Tauri2 发送卡没走 .grow');
+  const sendCard = leftColRs.slice(leftColRs.indexOf('fn send_card'));
+  // 先去掉行注释，免得注释行挡在 Card::new() 与 .grow() 之间
+  const sendCode = sendCard.replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(
+    /Card::new\(\)\s*\.grow\(\)/.test(sendCode),
+    'GPUI 发送卡没有 .grow()',
+  );
+});
+
+check('面板与卡片分清：日志区不是卡片', () => {
+  // .logs 有卡片外观但不参与卡片内边距，两端一致（GPUI 的日志本体同样自带外观）
+  assert.equal(decl(block(css, '.logs'), 'padding'), '8px');
+  assert.ok(css.includes('.card, .side {'), '卡片规则应同时覆盖 .card 与 .side');
+});
+
+console.log(`\n全部通过：${passed} 项`);

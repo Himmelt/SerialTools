@@ -138,6 +138,24 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
     与触发器的按下回调谁先谁后都不确定，靠「记录关菜单时的鼠标位置」判断
     这一次按下是不是就是关掉菜单的那一下，避免点一下又弹开。
   - 与 Tauri2 的 `align="end"` + floating-ui `flip` 等价，改一边要同步另一边。
+- **卡片只有一种**（`components::card.rs`）：
+  - 卡片 = 外框（底色 / 圆角 / 描边 / 阴影）+ 左上角一个标题 + 标题下的内容。
+    **内容卡片不管**：表单、列表、条目都各排各的。
+  - 标题统一用 `widgets::card_title`（11px / SEMIBOLD / 大写 / 次要色）。
+  - 内边距统一 **8px**（`CARD_PADDING` ≡ Tauri2 的 `--card-pad`），
+    卡内行距统一 `metrics.row_gap`，**没有「零内边距卡片」这个变体**：
+    需要贴边的列表就用 `Card` 的内边距 + 自己排版，不要另起一个 padding 变体。
+  - 描边**始终占 1px**：关闭「卡片描边」时画透明边框
+    （与 Tauri2 的 `--card-border: 1px solid transparent` 一致，内容不会差 1px）。
+  - 与 Tauri2 的 `.card, .side` 等价，改一边要同步另一边；
+    两端的尺寸一致性由 `Tauri2/tests/layout-parity-test.mts` 守着。
+- **区域容器只是壳子**：四栏（侧栏 / 配置区 / 收发区 / 右栏）没有内边距、
+  没有外观，里面放卡片或面板。间距由卡片和面板决定。
+  - 收发区的日志区与发送框是**面板**，不是卡片（不套卡片外观）。
+- **侧栏是普通卡片**：标题「接口」用 `card_title`，下面依次是会话列表、
+  新增按钮、历史 / 设置。列表容器**不再自带内边距**（卡片已经给了 8px），
+  行距 `LIST_GAP` = 2px，会话行高 `ROW_H` = 30px。
+  - 收起态只留图标，标题一起隐藏。
 - **表单标签列宽按本组最长标签算**（`widgets::label_width`）：
   标签列宽 = 最长标签宽度 + 8px 间距，宽度由**每一组**自己给，
   `field_row` / `field_label` / `number_field` / `input_field` 都带 `width` 参数。

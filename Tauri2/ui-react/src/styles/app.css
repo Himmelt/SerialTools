@@ -160,12 +160,15 @@ body {
 /* 纵向分栏间距跟随「分栏间距」设置：日志/发送框、预设/历史之间都用它 */
 .col { display: flex; flex-direction: column; gap: var(--gap-pane); min-width: 0; min-height: 0; }
 
-.card {
+/* 卡片：统一外观 + 统一内边距 8px。
+   卡片左上角是标题（.card-h），标题下的内容由卡片自己不管；
+   侧栏（.side）与右栏（.rcard）也是同一种卡片，只是内部结构不同。 */
+.card, .side {
   background: var(--panel);
   border: var(--card-border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-card);
-  padding: 14px;
+  padding: var(--card-pad);
   display: flex; flex-direction: column; gap: var(--row-gap);
   min-height: 0;
 }
@@ -173,40 +176,25 @@ body {
 .card-h { display: flex; align-items: center; gap: 8px; }
 .card-h h4 {
   margin: 0; flex: 1;
-  font-size: 11px; letter-spacing: 0.7px; text-transform: uppercase;
+  font-size: 11px; text-transform: uppercase;
   color: var(--dim); font-weight: 600;
+  /* 展开动画中容器由窄变宽，禁止标题被挤成两行 */
+  white-space: nowrap;
 }
 
 /* ---------------- 左侧会话侧栏 ---------------- */
-.side {
-  background: var(--panel);
-  border: var(--card-border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-card);
-  display: flex; flex-direction: column;
-  min-height: 0; overflow: hidden;
-}
-.side-top {
-  display: flex; align-items: center;
-  /* 固定高度：收起/展开时标题出现或消失都不改变下方列表的纵向位置 */
-  height: 34px; padding: 0 8px; flex: none;
-}
-.cap {
-  font-size: 11px; letter-spacing: 0.7px; text-transform: uppercase;
-  color: var(--dim); font-weight: 600; padding-left: 4px;
-  /* 展开动画中容器由窄变宽，禁止标题被挤成两行 */
-  white-space: nowrap; flex: none;
-}
+/* 侧栏本身就是一张卡片：标题 + 会话列表 + 底部（历史 / 设置） */
+.side { overflow: hidden; }
 .sess-list {
   flex: 1; min-height: 0;
   /* 展开动画中容器由窄变宽，内容会短暂超出宽度；只保留纵向滚动，避免闪出横向滚动条 */
   overflow-y: auto; overflow-x: hidden;
-  padding: 2px 8px 8px;
-  display: flex; flex-direction: column; gap: 4px;
+  padding: 0;
+  display: flex; flex-direction: column; gap: 2px;
 }
 .sess {
   display: flex; align-items: center; gap: 8px;
-  height: 34px; padding: 0 8px;
+  height: 30px; padding: 0 8px;
   border: 0; border-radius: var(--radius-ctl);
   background: transparent; color: var(--text);
   cursor: pointer; text-align: left; width: 100%;
@@ -253,15 +241,14 @@ body {
 .sess.add .ico { background: transparent; }
 .sess.add:hover { color: var(--text); border-color: var(--accent); background: var(--hover); }
 
-.side-bottom { padding: 8px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 4px; }
+.side-bottom { padding: 0; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 2px; }
 
-.layout[data-side="collapsed"] .side .cap,
+/* 收起态：只留图标，标题一起隐藏 */
+.layout[data-side="collapsed"] .side .card-h,
 .layout[data-side="collapsed"] .side .name,
 .layout[data-side="collapsed"] .side .dot,
 .layout[data-side="collapsed"] .side .x { display: none; }
 .layout[data-side="collapsed"] .side .sess { justify-content: center; padding: 0; }
-.layout[data-side="collapsed"] .side .sess-list,
-.layout[data-side="collapsed"] .side .side-bottom { padding-left: 6px; padding-right: 6px; }
 
 /* ---------------- 表单行与控件 ---------------- */
 .page { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; flex: 1; }
@@ -616,19 +603,9 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .sendopts { display: flex; align-items: center; justify-content: flex-end; gap: 10px; color: var(--dim); font-size: 12px; }
 
 /* ---------------- 右栏：预设 / 历史 ---------------- */
-.rcard { padding: 0; overflow: hidden; }
-.rhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px; flex: none; }
-.rhead .ico {
-  width: 22px; height: 22px; flex: none;
-  display: grid; place-items: center;
-  border-radius: 6px; background: var(--accent); color: var(--on-accent); font-size: 12px;
-}
-.rhead h4 {
-  margin: 0; flex: 1; text-align: left;
-  font-size: 11px; letter-spacing: 0.7px; text-transform: uppercase;
-  color: var(--dim); font-weight: 600;
-}
-.rbody { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+/* 和其它卡片同构：标准卡片头（标题 + 右上角操作）+ 内容区 */
+.rcard { overflow: hidden; }
+.rbody { padding: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
 .rbody .list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 
 .list { display: flex; flex-direction: column; gap: 6px; }
@@ -661,7 +638,8 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 
 /* ---------------- 配置页（占满右侧整块区域） ---------------- */
 .cfg-page { overflow: hidden; }
-.cfg-card { flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 18px 20px; gap: 16px; }
+/* 也是同一种卡片：内边距与行距跟 .card 一致 */
+.cfg-card { flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .card-sub { color: var(--dim); font-size: 12px; }
 .cfg { display: flex; flex-direction: column; gap: 18px; }
 .cfg-grid {

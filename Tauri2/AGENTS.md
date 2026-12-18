@@ -166,6 +166,23 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   `core/src/types.rs` / `frame.rs` / `lines.rs`。
 - **纯逻辑与 UI 分离**：不依赖 React 的逻辑抽成独立模块（如 `session.ts`），
   便于 Node 直接单测。
+- **卡片只有一种**（`app.css` 的 `.card, .side`）：
+  - 卡片 = 外框（底色 / 圆角 / 描边 / 阴影）+ 左上角一个标题（`.card-h h4`）
+    + 标题下的内容。**内容卡片不管**：表单、列表、条目都各排各的。
+  - 内边距统一 **8px**（令牌 `--card-pad` ≡ GPUI 的 `CARD_PADDING`），
+    卡内行距统一 `var(--row-gap)`，**没有「零内边距卡片」这个变体**：
+    需要贴边的列表就用卡片内边距 + 自己排版，不要另起一个 padding 变体。
+  - 描边**始终占 1px**：关闭「卡片描边」时 `--card-border` 仍是
+    `1px solid transparent`（内容不会差 1px）。
+  - 侧栏（`.side`）也是同一种卡片：标题「接口」+ 会话列表 + 新增按钮 + 历史 / 设置；
+    列表容器**不再自带内边距**，行距 2px，会话行高 30px；收起态只留图标、标题一起隐藏。
+  - 右栏两张卡（预设 / 历史）用标准 `.card-h`（标题 + 右上角操作按钮），
+    旧的 `.rhead` / `.rbody` 自带内边距那套已删除。
+  - 与 GPUI 的 `components::card.rs` 等价，改一边要同步另一边；
+    两端的尺寸一致性由 `tests/layout-parity-test.mts` 守着。
+- **区域容器只是壳子**：四栏（侧栏 / 配置区 / 收发区 / 右栏）没有内边距、
+  没有外观，里面放卡片或面板。间距由卡片和面板决定。
+  - 收发区的日志区（`.logs`）与发送框是**面板**，不是卡片（不套卡片外观）。
 - **表单标签列宽按本组最长标签算**（`ui-react/src/layout.ts` 的 `labelWidth`）：
   `.row` / `.row.two` 的标签列宽由所在分组用 `--lbl-w` / `--lbl-w2` 给出
   （长度 = 最长标签宽度 + 8px 间距，`em` 相对 `.row` 的字号）。

@@ -170,17 +170,13 @@ export function RightPanel() {
         ref={topRef}
         style={{ flex: ratio, minHeight: PANE.presetMinH }}
       >
-        <div className="rhead">
-          <span className="ico">☰</span>
+        <div className="card-h">
           <h4>发送预设</h4>
+          <button type="button" className="btn sm ghost" onClick={() => setFormOpen((v) => !v)}>
+            ＋ 新增预设
+          </button>
         </div>
         <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
-          <div className="row">
-            <span />
-            <button type="button" className="btn sm ghost" onClick={() => setFormOpen((v) => !v)}>
-              ＋ 新增预设
-            </button>
-          </div>
           {formOpen && (
             <div className="pane">
               <div className="row">
@@ -247,17 +243,13 @@ export function RightPanel() {
         ref={botRef}
         style={{ flex: 1 - ratio, minHeight: PANE.presetMinH }}
       >
-        <div className="rhead">
-          <span className="ico">↺</span>
+        <div className="card-h">
           <h4>历史发送</h4>
+          <button type="button" className="btn sm ghost" onClick={clearHistory}>
+            清空历史
+          </button>
         </div>
         <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
-          <div className="row">
-            <span />
-            <button type="button" className="btn sm ghost" onClick={clearHistory}>
-              清空历史
-            </button>
-          </div>
           <div className="list">
             {history.length === 0 && (
               <div className="empty">发送过的内容会自动出现在这里（自动去重）</div>
