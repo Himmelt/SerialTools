@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{NetMode, Tab, ThemeMode};
 
-use crate::components::{switch_row, StButton};
+use crate::components::{switch_row_cfg, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
 use crate::model::{AppModel, ConfirmRequest, ExportDialogState, ExportFlag, Page};
 use crate::theme::DesignTheme as _;
@@ -1280,31 +1280,52 @@ impl AppShell {
         if !state.format_hex {
             body = body.child(row("编码", encoding.into_any_element()));
         }
+        // 三个开关共用一个标签宽度，开关彼此对齐
+        let sw_lbl = crate::views::widgets::switch_label_width(&[
+            "包含时间戳",
+            "包含方向标签",
+            "包含系统提示（SYS）",
+        ]);
         body = body
-            .child(switch_row(
-                "export-with-ts",
-                "包含时间戳",
-                state.with_ts,
+            .child(switch_row_cfg(
+                SwitchRow {
+                    id: "export-with-ts".into(),
+                    label: "包含时间戳".into(),
+                    checked: state.with_ts,
+                    disabled: false,
+                    label_width: Some(sw_lbl),
+                    tip: None,
+                },
                 cx,
                 move |v, _, cx| {
                     let _ = v;
                     m_ts.update(cx, |m, cx| m.toggle_export_flag(ExportFlag::Ts, cx));
                 },
             ))
-            .child(switch_row(
-                "export-with-kind",
-                "包含方向标签",
-                state.with_kind,
+            .child(switch_row_cfg(
+                SwitchRow {
+                    id: "export-with-kind".into(),
+                    label: "包含方向标签".into(),
+                    checked: state.with_kind,
+                    disabled: false,
+                    label_width: Some(sw_lbl),
+                    tip: None,
+                },
                 cx,
                 move |v, _, cx| {
                     let _ = v;
                     m_kind.update(cx, |m, cx| m.toggle_export_flag(ExportFlag::Kind, cx));
                 },
             ))
-            .child(switch_row(
-                "export-include-sys",
-                "包含系统提示（SYS）",
-                state.include_sys,
+            .child(switch_row_cfg(
+                SwitchRow {
+                    id: "export-include-sys".into(),
+                    label: "包含系统提示（SYS）".into(),
+                    checked: state.include_sys,
+                    disabled: false,
+                    label_width: Some(sw_lbl),
+                    tip: None,
+                },
                 cx,
                 move |v, _, cx| {
                     let _ = v;

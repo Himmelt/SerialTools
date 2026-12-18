@@ -11,9 +11,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
 
-use crate::components::{
-    switch_row, switch_row_cfg, switch_row_disabled, Card, StButton, SwitchRow,
-};
+use crate::components::{switch_row_cfg, switch_row_disabled, Card, StButton, SwitchRow};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -367,7 +365,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     };
 
     // 左列：断帧开关（标签定宽，四个开关对齐）
-    let sw_lbl = widgets::label_width(&["HEX 显示", "空闲断帧", "间隔断帧", "自定义断帧"]);
+    let sw_lbl = widgets::switch_label_width(&["HEX 显示", "空闲断帧", "间隔断帧", "自定义断帧"]);
     let left = div()
         .flex()
         .flex_col()
@@ -459,13 +457,13 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
             cx,
         ));
 
+    // 左右两栏各占一半：右栏的标签位置固定，控件正好占满右半
     let mut body = div().id("recv-body").flex().flex_col().gap(px(6.)).child(
         div()
             .flex()
-            .justify_between()
             .gap(px(14.))
-            .child(left.flex_none())
-            .child(right.flex_none()),
+            .child(left.flex_1().min_w(px(0.)))
+            .child(right.flex_1().min_w(px(0.))),
     );
 
     if custom.enabled {
@@ -509,6 +507,8 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     let m_timer = model.clone();
     // 发送卡的标签最长 4 字（循环间隔）
     let lbl = widgets::label_width(&["结尾", "循环间隔"]);
+    // 两个开关共用一个标签宽度：开关紧跟标签且彼此对齐
+    let sw_lbl = widgets::switch_label_width(&["HEX 发送", "定时发送"]);
 
     Card::new()
         .child(card_header("发送", None, cx))
@@ -519,10 +519,16 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 .child(
                     div()
                         .flex_1()
-                        .child(switch_row(
-                            "send-hex",
-                            "HEX 发送",
-                            send.hex,
+                        .min_w(px(0.))
+                        .child(switch_row_cfg(
+                            SwitchRow {
+                                id: "send-hex".into(),
+                                label: "HEX 发送".into(),
+                                checked: send.hex,
+                                disabled: false,
+                                label_width: Some(sw_lbl),
+                                tip: None,
+                            },
                             cx,
                             move |v, _, cx| {
                                 m_hex.update(cx, |m, cx| m.patch_send(cx, |s| s.hex = v));
@@ -532,10 +538,16 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 .child(
                     div()
                         .flex_1()
-                        .child(switch_row(
-                            "send-timer",
-                            "定时发送",
-                            send.timer,
+                        .min_w(px(0.))
+                        .child(switch_row_cfg(
+                            SwitchRow {
+                                id: "send-timer".into(),
+                                label: "定时发送".into(),
+                                checked: send.timer,
+                                disabled: false,
+                                label_width: Some(sw_lbl),
+                                tip: None,
+                            },
                             cx,
                             move |v, _, cx| {
                                 m_timer.update(cx, |m, cx| {

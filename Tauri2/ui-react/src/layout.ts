@@ -30,3 +30,13 @@ export function labelEm(labels: string[]): number {
 export function labelWidth(labels: string[]): string {
   return `calc(${labelEm(labels)}em + 8px)`;
 }
+
+/**
+ * 开关标签列宽度：形如 `calc(3em + 10px)`。
+ *
+ * 间距用 10px（与 `.sw` 的 gap 一致）。同一组的开关共用一个宽度，
+ * 开关才会整齐地排在同一个位置。
+ */
+export function swLabelWidth(labels: string[]): string {
+  return `calc(${labelEm(labels)}em + 10px)`;
+}

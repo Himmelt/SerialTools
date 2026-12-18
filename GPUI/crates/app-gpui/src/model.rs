@@ -205,6 +205,44 @@ impl PresetFormState {
     }
 }
 
+/// 重命名输入框的鼠标现场状态。
+///
+/// 用来区分两种「在框外松开左键」：
+/// - 点击输入框外面 → 提交改名
+/// - 从框内按住拖选文本、拖到框外才松开 → 那是文本选择，不提交
+///
+/// 只看抬起的位置分不出来，得记住「按下」发生在哪。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenamePressState {
+    /// 最近一次鼠标按下是否落在输入框内。
+    pressed_inside: bool,
+}
+
+impl RenamePressState {
+    /// 按下发生在框内（可能是拖选文本的起点）。
+    pub fn press_inside(&mut self) {
+        self.pressed_inside = true;
+    }
+
+    /// 按下发生在框外。清掉标记，兜底防止框内松手的事件被吞后标记残留。
+    pub fn press_outside(&mut self) {
+        self.pressed_inside = false;
+    }
+
+    /// 在框内松开左键（普通点击 / 框内拖选）。
+    pub fn release_inside(&mut self) {
+        self.pressed_inside = false;
+    }
+
+    /// 在框外松开左键。
+    ///
+    /// 返回 `true` 表示这次是「从框内拖选文本到外面松手」，不该提交改名。
+    /// 无论结果如何，标记都会被清掉。
+    pub fn take_outside_release(&mut self) -> bool {
+        std::mem::take(&mut self.pressed_inside)
+    }
+}
+
 /// 侧栏会话行拖动排序的现场状态。
 #[derive(Clone, Debug)]
 struct SessionDrag {
@@ -258,6 +296,8 @@ pub struct AppModel {
     pub renaming: Option<String>,
     /// 波特率是否走自定义输入（铅笔按钮切换）；切会话时复位。
     pub baud_custom: bool,
+    /// 重命名输入框的鼠标现场状态（按下是否发生在框内）。
+    pub rename_press: RenamePressState,
     /// 本机网卡地址缓存（「本地 IP」下拉的候选）；切到网络页时刷新。
     pub local_ips: Vec<String>,
     /// 设置页展示的默认目录（启动时取一次）
@@ -458,6 +498,7 @@ impl AppModel {
             preset_form: PresetFormState::default(),
             renaming: None,
             baud_custom: false,
+            rename_press: RenamePressState::default(),
             local_ips: serialtools_core::local_ips(),
             default_dirs,
             history_files: Vec::new(),
@@ -1065,6 +1106,29 @@ impl AppModel {
         if self.renaming.as_deref() == Some(id) {
             self.renaming = None;
         }
+    }
+
+    /// 记录重命名输入框内的鼠标按下。
+    ///
+    /// 用来区分「点击输入框外面」（要提交改名）与「从框内拖选文本到外面松手」
+    /// （不算点击外面，不提交）。
+    pub fn rename_press_inside(&mut self) {
+        self.rename_press.press_inside();
+    }
+
+    /// 记录鼠标按下发生在输入框外（清掉可能残留的标记）。
+    pub fn rename_press_outside(&mut self) {
+        self.rename_press.press_outside();
+    }
+
+    /// 记录在输入框内松开左键。
+    pub fn rename_release_inside(&mut self) {
+        self.rename_press.release_inside();
+    }
+
+    /// 在框外松开左键：返回 `true` 表示是「框内拖选文本到外面松手」，不该提交改名。
+    pub fn take_rename_pressed_inside(&mut self) -> bool {
+        self.rename_press.take_outside_release()
     }
 
     // ── 串口枚举 ────────────────────────────────────────────────────────
@@ -2259,10 +2323,57 @@ fn record_history(s: &mut Session, item: &SendItem) {
 mod tests {
     use super::{
         apply_fill_draft, apply_first_serial_port, cancel_rename_state, export_file_name_at,
-        resolve_dir, ConfirmRequest, PresetFormState,
+        resolve_dir, ConfirmRequest, PresetFormState, RenamePressState,
     };
     use serialtools_core::types::{SendItem, Session, Tab};
     use serialtools_core::PortItem;
+
+    #[test]
+    fn rename_press_drag_outside_does_not_commit() {
+        // 框内按下 → 拖到框外松手：文本选择，不该提交改名
+        let mut st = RenamePressState::default();
+        st.press_inside();
+        assert!(st.take_outside_release(), "框内拖选到外面松手不应提交改名");
+    }
+
+    #[test]
+    fn rename_press_click_outside_commits() {
+        // 框外按下 → 框外松手：点击外面，要提交改名
+        let mut st = RenamePressState::default();
+        st.press_outside();
+        assert!(!st.take_outside_release(), "点击输入框外面应提交改名");
+    }
+
+    #[test]
+    fn rename_press_release_inside_clears_flag() {
+        // 框内按下 → 框内松手（普通点击）→ 之后的框外松手是「点击外面」
+        let mut st = RenamePressState::default();
+        st.press_inside();
+        st.release_inside();
+        assert!(!st.take_outside_release());
+    }
+
+    #[test]
+    fn rename_press_drag_outside_does_not_block_next_click() {
+        // 拖选一次之后标记必须清干净，不能让下一次「点击外面」失效
+        let mut st = RenamePressState::default();
+        st.press_inside();
+        assert!(st.take_outside_release());
+        st.press_outside();
+        assert!(!st.take_outside_release(), "拖选之后仍要能点击外面提交改名");
+    }
+
+    #[test]
+    fn rename_press_outside_press_clears_stale_flag() {
+        // 兜底：框内按下后没在框内松开（事件被吞），框外按下要把残留标记清掉
+        let mut st = RenamePressState::default();
+        st.press_inside();
+        st.press_outside();
+        assert!(
+            !st.take_outside_release(),
+            "残留标记不能让改名再也退不出编辑态"
+        );
+    }
 
     #[test]
     fn escape_cancel_clears_only_renaming_state() {

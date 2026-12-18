@@ -302,13 +302,10 @@ body {
 .hint { color: var(--dim); font-size: 12px; line-height: 1.5; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--row-gap) 12px; }
 
-/* 接收卡：左列断帧开关、右列编码与时间参数（左右两栏并排）
-   列宽按内容自适应（auto），两栏分别贴住左右边，控件不会被挤扁 */
-.recv-grid { display: grid; grid-template-columns: auto auto; justify-content: space-between; gap: var(--row-gap) 14px; align-items: start; }
+/* 接收卡：左列断帧开关、右列编码与时间参数（左右两栏并排，各占一半）
+   列宽固定 1fr 1fr：右栏的控件正好占满右半，标签位置固定 */
+.recv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--row-gap) 14px; align-items: start; }
 .recv-col { display: flex; flex-direction: column; gap: var(--row-gap); min-width: 0; }
-/* 左列：标签定宽 + 开关紧跟其后，四个开关才能对齐 */
-.recv-sw .sw { justify-content: flex-start; gap: 10px; }
-.recv-sw .sw .lbl { width: var(--sw-lbl, 5em); flex: none; white-space: nowrap; }
 
 /* 数字输入框：没有左右 ± 按钮，单位显示在框内右侧 */
 .numfield { position: relative; min-width: 0; }
@@ -455,9 +452,11 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   outline: none; user-select: text;
 }
 
-/* Radix Switch */
-.sw { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sw .lbl { color: var(--text); font-size: 12.5px; }
+/* 开关行统一排布：标签在左、开关紧跟其后（不用两端对齐把开关推到行尾）。
+   标签列宽由所在分组给出（--sw-lbl），同组开关才会排在同一个位置；
+   没给变量的行标签按自然宽度排，开关仍然紧跟其后。 */
+.sw { display: flex; align-items: center; justify-content: flex-start; gap: 10px; }
+.sw .lbl { color: var(--text); font-size: 12.5px; width: var(--sw-lbl, auto); flex: none; white-space: nowrap; }
 .switch {
   width: 34px; height: 20px; flex: none;
   padding: 0; border: 0; border-radius: 999px;
@@ -795,8 +794,6 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .cfg-grid.dense { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px 26px; }
 /* 开关组：窄列，避免 label 与开关被拉得相隔半屏 */
 .sw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 26px; }
-/* 紧凑网格里开关紧跟标签，不要被 space-between 推到格子最右边 */
-.sw-grid .sw { justify-content: flex-start; gap: 10px; }
 .slider {
   flex: 1; min-width: 0; height: 18px;
   -webkit-appearance: none; appearance: none;

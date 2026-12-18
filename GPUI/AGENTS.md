@@ -161,12 +161,21 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
   - 与 Tauri2 的 `list_local_ips` 命令 + `ui-react/src/net.ts` 等价，改一边要同步另一边。
 - **接收卡分左右两栏**：左栏是四个断帧开关（HEX 显示 / 空闲断帧 / 间隔断帧 / 自定义断帧），
   右栏是编码与两个时间参数（编码 / 超时 / 间隔）。
-  - 左栏开关标签**定宽**（`switch_row_cfg` 的 `label_width`），四个开关才能对齐；
-    定宽时开关紧跟标签（不用两端对齐）。
+  - 两栏**各占一半**（`flex_1` + `min_w(0)`）：右栏的标签位置固定，控件正好占满右半。
+  - 左栏开关标签**定宽**（`switch_row_cfg` 的 `label_width`），四个开关才能对齐。
   - 右栏标签只有两字：四字标签（空闲超时 / 间隔窗口）会把数值框挤到没法用。
   - **说明文字一律不写在界面上**：改用悬浮气泡（`components::HintExt` 的 `.hint()`，
     对应 Tauri2 的 `title=`）。带数值含义的说明写在气泡里，数值随设置变化。
-  - 与 Tauri2 的 `.recv-grid` / `.recv-sw` 等价，改一边要同步另一边。
+  - 与 Tauri2 的 `.recv-grid`（`grid-template-columns: 1fr 1fr`）等价，改一边要同步另一边。
+- **开关统一「标签在左、开关紧跟其后」**（不再用两端对齐把开关推到行尾）：
+  `components::switch_row_cfg` 的 `label_width` 只决定标签**定不定宽**，
+  两种情况开关都紧跟标签。
+  - 同组开关共用一个标签宽度（`widgets::switch_label_width`，最长标签 + 10px 间距），
+    开关才会整齐地排在同一个位置：接收卡左栏、发送卡（HEX 发送 / 定时发送）、
+    设置页的「细节」「录制行为」、导出对话框。
+  - 单个开关（连接卡的「UDP发送到最近来源」、预设表单的「按十六进制发送」）
+    用自然宽度排，开关同样紧跟标签。
+  - 与 Tauri2 的 `.sw`（`justify-content: flex-start`）+ `--sw-lbl` 等价，改一边要同步另一边。
 - **时间输入框不要左右 ± 按钮**：`widgets::number_field` 用
   `NumberInput::stepper(false)` + `suffix(单位)`，单位显示在框内右侧，
   上下方向键仍可增减（去掉按钮后的既定行为）。
@@ -207,7 +216,8 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 | 相邻 RX/TX 行的同色底连成一大片，看不出行边界 | 行底色不能直接铺满整行高度；用绝对定位的底色层上下各收 1 px（行本身保持 `py(pad_y)`），这样相邻行之间会留一条细缝 |
 | 日志拖选很卡、偶尔选不中 | **不要**把窗口级选区（`SelectableText` / `TextSelection`）接到日志行上：日志是追加流，行元素每帧都可能被虚拟列表重建，共享句柄的投影文本会随绘制顺序反复翻转（拖动卡顿、复制只拿到最后一行），每行一个独立句柄又会随滚动/裁头让锚点漂移。日志选区改为自绘的终端式选区（见 `views/log_selection.rs`），行内用 `StyledText` 的 `background_color` 上色，详见 `docs/log-editor-handoff.md` |
 | 定时发送时拖到日志底部边缘，进程直接消失（事件日志 `0xc0000409` / BEX64） | 边缘自动滚动里写了 `(cur + step).clamp(max_offset, 0.0)`。`ScrollHandle::max_offset()` 在布局未稳定时会给出**正数**（内容高已量到、视口高还是 0），`f32::clamp` 于是因 `min > max` panic；release 下绘制/事件期 panic 是 fail-fast abort，连 panic 信息都留不下（要开 `SERIALTOOLS_DEBUG_LOG=1` 才抓得到）。夹紧前先把下界压到 0：`let lower = max.min(0.0)` |
-| 点输入框外面，输入框不失焦、编辑状态退不出去 | GPUI 里点击非可聚焦区域**不会**转移焦点，`InputEvent::Blur` 也就不会发（浏览器的 `onBlur` 语义 GPUI 没有）。要「点外面就提交」得自己兜：在输入框外层容器上绑 `on_mouse_up_out`（绑 mouse **up** 而不是 down：先提交会让元素在抬起前被换掉，GPUI 的 click 只在按下与抬起落在同一元素时才触发，这次点击就丢了） |
+| 点输入框外面，输入框不失焦、编辑状态退不出去 | GPUI 里点击非可聚焦区域**不会**转移焦点，`InputEvent::Blur` 也就不会发（浏览器的 `onBlur` 语义 GPUI 没有）。要「点外面就提交」得自己兜：在输入框外层容器上绑 `on_mouse_up_out`（绑 mouse **up** 而不是 down：先提交会让元素在抬起前被换掉，GPUI 的 click 只在按下与抬起落在同一元素时才触发，这次点击就丢了）。**但只看抬起的位置不够**：从框内按住拖选文本、拖到框外松手也是在框外抬起，那是文本选择不是点击外面，误提交会让文本选不中。办法是记住「按下」发生在哪（`model::RenamePressState`）：框内按下置位，框内松手清零，框外按下也清零（兜底，防止框内松手的事件被吞后标记残留，导致再也退不出编辑态），框外松手时按标记决定提不提交 |
+| `on_mouse_up_out` / `on_mouse_down_out` 触发时机搞不清 | 两者都在 **capture 阶段**触发，与「按下起点在哪」无关：`on_mouse_up_out` = 松开时鼠标不在元素内；`on_mouse_down_out` = 按下时鼠标不在元素内。capture 阶段先于 bubble 阶段，且不受后代的 `stop_propagation` 影响 |
 | 拖选某些位置时日志行渲染 panic：`invalid text run` | `StyledText::with_highlights` 要求区间**有序且不重叠**。把选区底色叠到搜索命中/不可见字符标签上时，若把「选区剩余的尾巴」追加到末尾，会得到乱序区间；`compute_runs` 里 `range.start - ix` 下溢 → release 回绕成一个超大 run → `text.get()` 取不到 → panic（同样是 abort）。`overlay_selection` 必须按「已铺到哪」单向推进，并有穷举单测覆盖 |
 | 定时发送时滚动 / 拖选卡顿 | 不要在 `render` 里预先拼选区文本：选区可能覆盖几十万行，每帧拼一遍会打爆内存与帧时间。右键菜单只在渲染时判断「有没有选区」，文本在点击回调里用 `Entity` 现取 |
 | 日志字号设置与 Ctrl+滚轮不生效 | 改用 Editor 渲染后，字号来自组件的 `mono_font_size`（编辑器按主题取字号）；`theme::install` 里必须把它绑到 `settings.log_font_size`，否则设置只改到 `AppTheme`、渲染端读不到 |

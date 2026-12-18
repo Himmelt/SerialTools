@@ -395,6 +395,13 @@ fn collapsed_row(
 /// 绑在 mouse **up** 而不是 mouse down：GPUI 的 click 只在「按下与抬起
 /// 落在同一个元素」时才触发，先提交改名会让行在抬起前被换掉，
 /// 这次点击就丢了（点别的选项卡会切不过去）。
+///
+/// 「点到外面」只看鼠标抬起的位置还不够：**从框内按住拖选文本、拖到框外松手**
+/// 也是在框外抬起，但那是文本选择，不是点击外面。这时不提交，
+/// 靠模型里的「按下是否发生在框内」标记区分（见 `AppModel::take_rename_pressed_inside`）。
+///
+/// 标记的生命周期：框内按下置 true，框内松手清 false，框外按下也清 false
+/// （兜底，避免框内松手的事件被吞掉后标记残留，导致再也退不出编辑态）。
 fn rename_row(
     model: &Entity<AppModel>,
     inputs: &Rc<Inputs>,
@@ -404,6 +411,10 @@ fn rename_row(
 ) -> AnyElement {
     let theme = cx.design();
     let m = model.clone();
+    let m_down = m.clone();
+    let m_downout = m.clone();
+    let m_up = m.clone();
+    let m_out = m.clone();
     let mid = id.to_string();
     let rename = inputs.rename.clone();
     div()
@@ -429,9 +440,27 @@ fn rename_row(
                 .id("sess-rename-input")
                 .flex_1()
                 .min_w(px(0.))
+                // 按下位置记在模型里：在框内按下 → 可能是拖选文本，
+                // 这时即使在框外松手也不算「点击外面」，不提交改名。
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    m_down.update(cx, |m, _| m.rename_press_inside());
+                })
+                // 按下发生在框外：清掉标记。兜底，防止框内松手时事件被吞、
+                // 标记残留成 true，导致之后「点击外面」再也提交不了改名。
+                .on_mouse_down_out(move |_, _, cx| {
+                    m_downout.update(cx, |m, _| m.rename_press_outside());
+                })
+                // 在框内松手：清掉标记（普通点击 / 框内拖选）
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    m_up.update(cx, |m, _| m.rename_release_inside());
+                })
                 .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                    // 从框内拖选文本到外面松手：不是「点击外面」，继续编辑
+                    if m_out.update(cx, |m, _| m.take_rename_pressed_inside()) {
+                        return;
+                    }
                     let value = rename.read(cx).value().to_string();
-                    m.update(cx, |m, cx| m.rename_session(&mid, &value, cx));
+                    m_out.update(cx, |m, cx| m.rename_session(&mid, &value, cx));
                     // 改名结束：输入框不在树上了，把焦点交回窗口
                     // （点别的输入框时焦点已经在那儿，就不要抢）
                     if rename.read(cx).focus_handle(cx).is_focused(window) {

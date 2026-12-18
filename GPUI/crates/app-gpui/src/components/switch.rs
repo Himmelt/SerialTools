@@ -16,6 +16,10 @@ use crate::theme::DesignTheme as _;
 
 /// 「标签 + 开关」一行（`.sw`）。
 ///
+/// 排布统一：**标签在左、开关紧跟其后**（不用两端对齐把开关推到行尾）。
+/// 同组开关用 [`crate::views::widgets::switch_label_width`] 算一个共用的标签宽度，
+/// 开关才会整齐地排在同一个位置。
+///
 /// `on_change` 是受控回调：拿到想要的新值后写回状态并 `cx.notify()`。
 pub fn switch_row(
     id: impl Into<ElementId>,
@@ -56,7 +60,7 @@ pub struct SwitchRow {
     pub label: SharedString,
     pub checked: bool,
     pub disabled: bool,
-    /// 标签列宽：`Some` 时标签定宽、开关紧跟其后（同列的开关才能对齐）。
+    /// 标签列宽：`Some` 时标签定宽（同列的开关才能对齐）；`None` 时按自然宽度排。
     pub label_width: Option<f32>,
     /// 悬浮气泡里的说明文字。
     pub tip: Option<String>,
@@ -82,12 +86,13 @@ pub fn switch_row_cfg(
     let mut out = div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(10.))
         .when(!disabled, |this| this.cursor(CursorStyle::PointingHand))
         .when(disabled, |this| this.opacity(0.55));
-    // 标签定宽时开关紧跟其后（不用两端对齐），否则开关被推到行的最右边
+    // 开关紧跟标签其后（不用两端对齐把开关推到行尾）。
+    // 标签定宽时同一列的开关才会对齐。
     out = match row.label_width {
-        Some(w) => out.justify_start().child(
+        Some(w) => out.child(
             div()
                 .id(label_id)
                 .w(px(w))
@@ -101,9 +106,11 @@ pub fn switch_row_cfg(
                 })
                 .child(label),
         ),
-        None => out.justify_between().child(
+        None => out.child(
             div()
                 .id(label_id)
+                .flex_none()
+                .whitespace_nowrap()
                 .text_size(px(12.5))
                 .text_color(theme.colors.text)
                 .when(!disabled, |this| {

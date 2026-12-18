@@ -55,6 +55,23 @@ pub fn label_width(labels: &[&str]) -> f32 {
         + FIELD_LABEL_GAP
 }
 
+/// 开关标签字号（`.sw .lbl`）：12.5px。
+pub const SWITCH_LABEL_SIZE: f32 = 12.5;
+/// 开关标签与开关之间的固定间距（`.sw` 的 gap）：10px。
+const SWITCH_LABEL_GAP: f32 = 10.;
+
+/// 开关标签列宽度：取本组最长标签的宽度 + 10px 间距。
+///
+/// 开关统一「标签在左、开关紧跟其后」；同组开关共用一个标签宽度，
+/// 开关才会整齐地排在同一个位置。
+pub fn switch_label_width(labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|l| text_width(l, SWITCH_LABEL_SIZE))
+        .fold(0.0f32, f32::max)
+        + SWITCH_LABEL_GAP
+}
+
 /// 表单行标签（`.row > span`）：次要色、12px、不换行，宽度由 [`label_width`] 给出。
 pub fn field_label(text: &str, width: f32, cx: &App) -> Div {
     let theme = cx.design();
@@ -419,7 +436,7 @@ pub fn hint(text: &str, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{label_width, FIELD_LABEL_SIZE};
+    use super::{label_width, switch_label_width, FIELD_LABEL_SIZE, SWITCH_LABEL_SIZE};
 
     #[test]
     fn label_width_takes_longest_label() {
@@ -442,5 +459,22 @@ mod tests {
     #[test]
     fn label_width_of_empty_group() {
         assert_eq!(label_width(&[]), 8.);
+    }
+
+    #[test]
+    fn switch_label_width_takes_longest_label() {
+        // 开关标签 12.5px + 10px 间距
+        assert_eq!(
+            switch_label_width(&["HEX 显示", "空闲断帧", "间隔断帧", "自定义断帧"]),
+            5. * SWITCH_LABEL_SIZE + 10.
+        );
+        // 「HEX 发送」= 3 * 0.55 + 0.55（空格）+ 2 = 4.2 字宽
+        let w = switch_label_width(&["HEX 发送", "定时发送"]);
+        assert!((w - (4.2 * SWITCH_LABEL_SIZE + 10.)).abs() < 0.01, "{w}");
+    }
+
+    #[test]
+    fn switch_label_width_of_empty_group() {
+        assert_eq!(switch_label_width(&[]), 10.);
     }
 }

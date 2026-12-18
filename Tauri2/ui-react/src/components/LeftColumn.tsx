@@ -13,7 +13,7 @@ import {
 import { comboFromEvent, comboParts } from '../utils';
 import { EditIcon, RefreshIcon } from './icons';
 import { IconButton, NumberField, Select, Stepper, Switch, type Option } from './ui';
-import { labelEm, labelWidth } from '../layout';
+import { labelWidth, swLabelWidth } from '../layout';
 import { localIpFromValue, localIpOptions, localIpValue } from '../net';
 
 /* 各分组的标签列宽（按本组最长标签算，见 layout.ts）：
@@ -25,8 +25,12 @@ const RECV_LBL = labelWidth(['编码', '空闲超时', '间隔窗口', '起始�
 const SEND_LBL = labelWidth(['结尾', '循环间隔']);
 /* 接收卡右列的标签宽度：两字标签，给控件留出足够宽度 */
 const RECV_RLBL = labelWidth(['编码', '超时', '间隔']);
-/* 接收卡左列的开关标签宽度：定宽才能让四个开关对齐 */
-const SW_LBL = `calc(${labelEm(['HEX 显示', '空闲断帧', '间隔断帧', '自定义断帧'])}em)`;
+/* 开关标签宽度（见 layout.ts 的 swLabelWidth）：定宽才能让同组的开关对齐。
+   开关统一「标签在左、开关紧跟其后」，不再推到行尾。 */
+const SW_LBL = swLabelWidth(['HEX 显示', '空闲断帧', '间隔断帧', '自定义断帧']);
+const SEND_SW_LBL = swLabelWidth(['HEX 发送', '定时发送']);
+const DENSE_SW_LBL = swLabelWidth(['卡片描边', '卡片阴影', '日志整行淡色底', '胶囊按钮']);
+const RECORD_SW_LBL = swLabelWidth(['手动录制直接保存', '快捷键录制直接保存']);
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
@@ -281,7 +285,7 @@ export function RecvCard() {
       </div>
       {/* 左列：断帧开关；右列：编码与两个时间参数 */}
       <div className="recv-grid">
-        <div className="recv-col recv-sw">
+        <div className="recv-col">
           <Switch
             checked={r.hex}
             onChange={(v) => set({ hex: v })}
@@ -391,7 +395,7 @@ export function SendCard() {
       <div className="card-h">
         <h4>发送</h4>
       </div>
-      <div className="grid2">
+      <div className="grid2" style={{ '--sw-lbl': SEND_SW_LBL } as CSSProperties}>
         <Switch checked={s.hex} onChange={(v) => set({ hex: v })} label="HEX 发送" />
         <Switch checked={s.timer} onChange={(v) => set({ timer: v })} label="定时发送" />
       </div>
@@ -746,7 +750,7 @@ export function ConfigPage() {
 
               <section className="cfg-sec">
                 <h5>细节</h5>
-                <div className="sw-grid">
+                <div className="sw-grid" style={{ '--sw-lbl': DENSE_SW_LBL } as CSSProperties}>
                   <Switch checked={settings.cardBorder} onChange={(v) => set({ cardBorder: v })} label="卡片描边" />
                   <Switch checked={settings.cardShadow} onChange={(v) => set({ cardShadow: v })} label="卡片阴影" />
                   <Switch checked={settings.logTint} onChange={(v) => set({ logTint: v })} label="日志整行淡色底" />
@@ -781,7 +785,7 @@ export function ConfigPage() {
               </section>
               <section className="cfg-sec">
                 <h5>录制行为</h5>
-                <div className="sw-grid">
+                <div className="sw-grid" style={{ '--sw-lbl': RECORD_SW_LBL } as CSSProperties}>
                   <Switch
                     checked={settings.recordDirectManual}
                     onChange={(v) => set({ recordDirectManual: v })}

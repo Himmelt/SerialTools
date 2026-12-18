@@ -19,7 +19,7 @@ use serialtools_core::types::{
     shortcut_label, style_presets, Settings, ShortcutId, StyleId, ThemeMode,
 };
 
-use crate::components::{switch_row, text_input, Card, StButton};
+use crate::components::{switch_row, switch_row_cfg, text_input, Card, StButton, SwitchRow};
 use crate::model::{AppModel, SettingsTab};
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -418,7 +418,7 @@ fn appearance(
         cx,
     ));
 
-    // 细节开关
+    // 细节开关（共用一个标签宽度，四个开关对齐）
     let mut details = div()
         .id("cfg-details")
         .flex()
@@ -431,16 +431,23 @@ fn appearance(
         ("日志整行淡色底", density.log_tint, "tint"),
         ("胶囊按钮", density.pill_buttons, "pill"),
     ];
+    let sw_lbl =
+        widgets::switch_label_width(&["卡片描边", "卡片阴影", "日志整行淡色底", "胶囊按钮"]);
     for (label, value, key) in toggles {
         let m = model.clone();
         details = details.child(
             div()
                 .id(ElementId::Name(format!("cfg-toggle-{key}").into()))
                 .w(px(158.))
-                .child(switch_row(
-                    ElementId::Name(format!("cfg-sw-{key}").into()),
-                    label,
-                    value,
+                .child(switch_row_cfg(
+                    SwitchRow {
+                        id: ElementId::Name(format!("cfg-sw-{key}").into()),
+                        label: label.into(),
+                        checked: value,
+                        disabled: false,
+                        label_width: Some(sw_lbl),
+                        tip: None,
+                    },
                     cx,
                     move |v, _, cx| {
                         m.update(cx, |m, cx| {
@@ -568,6 +575,8 @@ fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> A
 
     let m_manual = model.clone();
     let m_shortcut = model.clone();
+    // 两个开关共用一个标签宽度，开关彼此对齐
+    let record_sw_lbl = widgets::switch_label_width(&["手动录制直接保存", "快捷键录制直接保存"]);
 
     div()
         .id("cfg-storage")
@@ -601,10 +610,15 @@ fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> A
         .child(section(
             "录制行为",
             vec![
-                switch_row(
-                    "cfg-record-manual",
-                    "手动录制直接保存",
-                    settings.record_direct_manual,
+                switch_row_cfg(
+                    SwitchRow {
+                        id: "cfg-record-manual".into(),
+                        label: "手动录制直接保存".into(),
+                        checked: settings.record_direct_manual,
+                        disabled: false,
+                        label_width: Some(record_sw_lbl),
+                        tip: None,
+                    },
                     cx,
                     move |v, _, cx| {
                         m_manual.update(cx, |m, cx| {
@@ -613,10 +627,15 @@ fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> A
                     },
                 )
                 .into_any_element(),
-                switch_row(
-                    "cfg-record-shortcut",
-                    "快捷键录制直接保存",
-                    settings.record_direct_shortcut,
+                switch_row_cfg(
+                    SwitchRow {
+                        id: "cfg-record-shortcut".into(),
+                        label: "快捷键录制直接保存".into(),
+                        checked: settings.record_direct_shortcut,
+                        disabled: false,
+                        label_width: Some(record_sw_lbl),
+                        tip: None,
+                    },
                     cx,
                     move |v, _, cx| {
                         m_shortcut.update(cx, |m, cx| {
