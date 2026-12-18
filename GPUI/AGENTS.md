@@ -208,6 +208,13 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
     对应 Tauri2 的 `title=`）。带数值含义的说明写在气泡里，数值随设置变化。
   - 与 Tauri2 的 `.recv-rows`（`grid-template-columns: 1fr 1fr` + `.recv-row.full`）等价，
     改一边要同步另一边。
+- **「自定义断帧」的配置收在弹窗里**：接收卡第四行只留开关，开关**前面**一个铅笔按钮。
+  - 铅笔按钮走 `components::switch_row_cfg_end_extra`（`extra: AnyElement`）：
+    标签 `flex_1()` 占满剩余空间，「附加按钮 + 开关」这组自然靠行右端；
+    这一行**不用** `justify_between`（否则附加按钮会被顶到中间）。
+  - 弹窗是 `window.rs` 的 `render_custom_framing_dialog`（遮罩 + 卡片，Esc 可关），
+    弹窗里是起始标记 / 结束标记 / 边界字节三项；接收卡正文里不再出现这三项。
+  - 与 Tauri2 的 `Switch` 的 `extra` 插槽 + `FormDialog` 等价，改一边要同步另一边。
 - **开关按所在位置分两种排布**：
   - **右对齐（`components::switch_row_cfg_end`）**：标签靠左、开关推到**本行右端**
     （行 `w_full()` + `justify_between()`；标签按自然宽度，`label_width` 不再生效）。

@@ -12,7 +12,7 @@ import {
 } from '../types';
 import { comboFromEvent, comboParts } from '../utils';
 import { EditIcon, RefreshIcon } from './icons';
-import { IconButton, NumberField, Select, Stepper, Switch, type Option } from './ui';
+import { FormDialog, IconButton, NumberField, Select, Stepper, Switch, type Option } from './ui';
 import { labelWidth, swLabelWidth } from '../layout';
 import { localIpFromValue, localIpOptions, localIpValue } from '../net';
 
@@ -21,7 +21,6 @@ import { localIpFromValue, localIpOptions, localIpValue } from '../net';
 const SERIAL_LBL = labelWidth(['端口', '波特率', '数据位', '停止位']);
 const SERIAL_LBL2 = labelWidth(['校验', '流控']);
 const NET_LBL = labelWidth(['模式', '监听地址', '远端 IP', '端口', '本地 IP', '本地端口']);
-const RECV_LBL = labelWidth(['编码', '空闲超时', '间隔窗口', '起始标记', '结束标记', '边界字节']);
 const SEND_LBL = labelWidth(['结尾', '循环间隔']);
 /* 接收卡右列的标签宽度：两字标签，给控件留出足够宽度 */
 const RECV_RLBL = labelWidth(['编码', '超时', '间隔']);
@@ -265,6 +264,9 @@ export function ConnCard() {
 
 export function RecvCard() {
   const { active, patchSession } = useStore();
+  /* 自定义断帧的配置（起始 / 结束标记、边界字节）收在弹窗里：
+     接收卡里只留一个铅笔按钮。 */
+  const [framingOpen, setFramingOpen] = useState(false);
   if (!active) return null;
   const r = active.recv;
   const set = (patch: Partial<typeof r>) =>
@@ -356,7 +358,8 @@ export function RecvCard() {
             </div>
           </div>
         </div>
-        {/* 第四行：自定义断帧没有配对的字段，独占整行，开关靠整行右端对齐。 */}
+        {/* 第四行：自定义断帧没有配对的字段，独占整行，开关靠整行右端对齐；
+            开关前面的铅笔按钮打开它的配置弹窗。 */}
         <div className="recv-row full">
           <Switch
             checked={r.frameRules.custom.enabled}
@@ -364,47 +367,89 @@ export function RecvCard() {
             label="自定义断帧"
             title="按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效"
             align="end"
+            extra={
+              <IconButton
+                icon={<EditIcon />}
+                title="编辑自定义断帧配置"
+                onClick={() => setFramingOpen(true)}
+              />
+            }
           />
         </div>
       </div>
-      {r.frameRules.custom.enabled && (
-        <div className="pane" style={{ '--lbl-w': RECV_LBL } as CSSProperties}>
-          <div className="row">
-            <span title="十六进制字节标记，匹配到即认为是一帧的开始">起始标记</span>
-            <input
-              className="input"
-              value={r.frameRules.custom.startHex}
-              placeholder="如 AA 55，留空从缓冲开头成帧"
-              onChange={(e) => setCustom({ startHex: e.target.value })}
-            />
-          </div>
-          <div className="row">
-            <span title="十六进制字节标记，匹配到即认为是一帧结束">结束标记</span>
-            <input
-              className="input"
-              value={r.frameRules.custom.endHex}
-              placeholder="如 0D 0A"
-              onChange={(e) => setCustom({ endHex: e.target.value })}
-            />
-          </div>
-          <div className="row">
-            <span title="帧头帧尾的字节是否保留在日志里">边界字节</span>
-            <div className="chips">
-              {(['both', 'none', 'start', 'end'] as const).map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  className={`chip ${r.frameRules.custom.include === v ? 'on' : ''}`}
-                  onClick={() => setCustom({ include: v })}
-                >
-                  {v === 'both' ? '都保留' : v === 'none' ? '都去掉' : v === 'start' ? '留头' : '留尾'}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      <CustomFramingDialog
+        open={framingOpen}
+        onClose={() => setFramingOpen(false)}
+        custom={r.frameRules.custom}
+        onStart={(v) => setCustom({ startHex: v })}
+        onEnd={(v) => setCustom({ endHex: v })}
+        onInclude={(v) => setCustom({ include: v })}
+      />
     </section>
+  );
+}
+
+/* 自定义断帧的标签宽度（起始标记 / 结束标记 / 边界字节）。 */
+const FRAMING_LBL = labelWidth(['起始标记', '结束标记', '边界字节']);
+
+/** 自定义断帧的配置弹窗：起始 / 结束标记与边界字节。 */
+function CustomFramingDialog({
+  open,
+  onClose,
+  custom,
+  onStart,
+  onEnd,
+  onInclude,
+}: {
+  open: boolean;
+  onClose: () => void;
+  custom: { startHex: string; endHex: string; include: 'both' | 'none' | 'start' | 'end' };
+  onStart: (v: string) => void;
+  onEnd: (v: string) => void;
+  onInclude: (v: 'both' | 'none' | 'start' | 'end') => void;
+}) {
+  return (
+    <FormDialog
+      open={open}
+      onClose={onClose}
+      title="自定义断帧"
+      description="按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效。"
+      wide
+    >
+      <div className="row" style={{ '--lbl-w': FRAMING_LBL } as CSSProperties}>
+        <span title="十六进制字节标记，匹配到即认为是一帧的开始">起始标记</span>
+        <input
+          className="input"
+          value={custom.startHex}
+          placeholder="如 AA 55，留空从缓冲开头成帧"
+          onChange={(e) => onStart(e.target.value)}
+        />
+      </div>
+      <div className="row" style={{ '--lbl-w': FRAMING_LBL } as CSSProperties}>
+        <span title="十六进制字节标记，匹配到即认为是一帧结束">结束标记</span>
+        <input
+          className="input"
+          value={custom.endHex}
+          placeholder="如 0D 0A"
+          onChange={(e) => onEnd(e.target.value)}
+        />
+      </div>
+      <div className="row" style={{ '--lbl-w': FRAMING_LBL } as CSSProperties}>
+        <span title="帧头帧尾的字节是否保留在日志里">边界字节</span>
+        <div className="chips">
+          {(['both', 'none', 'start', 'end'] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              className={`chip ${custom.include === v ? 'on' : ''}`}
+              onClick={() => onInclude(v)}
+            >
+              {v === 'both' ? '都保留' : v === 'none' ? '都去掉' : v === 'start' ? '留头' : '留尾'}
+            </button>
+          ))}
+        </div>
+      </div>
+    </FormDialog>
   );
 }
 

@@ -232,6 +232,14 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   - **说明文字一律不写在界面上**：改用悬浮气泡（原生 `title=` 属性）。
     带数值含义的说明写在气泡里，数值随设置变化。
   - 与 GPUI 的 `recv_card` 四行布局等价，改一边要同步另一边。
+- **「自定义断帧」的配置收在弹窗里**：接收卡第四行只留开关，开关**前面**一个铅笔按钮。
+  - 铅笔按钮走 `Switch` 的 `extra` 插槽（渲染成 `.sw-extra`），
+    `.sw.end .sw-extra { margin-left: auto }` 把「铅笔 + 开关」整组推到行右端。
+  - 点铅笔弹出 `components/ui.tsx` 的通用表单弹窗 `FormDialog`
+    （Radix 只允许在 `ui.tsx` 里用，页面组件只提供内容），
+    弹窗里是起始标记 / 结束标记 / 边界字节三项；接收卡正文里不再出现这三项。
+  - 与 GPUI 的 `switch_row_cfg_end_extra` + `render_custom_framing_dialog` 等价，
+    改一边要同步另一边。
 - **开关按所在位置分两种排布**：
   - **右对齐（`.sw.end`，组件上加 `align="end"`）**：标签靠左、开关推到**本行右端**。
     连接 / 接收 / 发送三张卡里的开关一律用这种：行是左右两半分栏时，

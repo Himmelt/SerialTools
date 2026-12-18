@@ -8,6 +8,8 @@
 //! - [`switch_row_cfg_end`]：标签靠左、开关推到行尾，右对齐到**所在栏的右边缘**。
 //!   行是左右两半分栏时（`1fr 1fr`），开关对齐到各自那一半的右边缘，
 //!   不是整张卡片的右边缘。
+//! - [`switch_row_cfg_end_extra`]：同上，但开关前面多一个附加按钮
+//!   （如「自定义断帧」那一行的铅笔），「附加按钮 + 开关」一起靠行右端。
 
 use std::sync::Arc;
 
@@ -76,7 +78,7 @@ pub fn switch_row_cfg(
     cx: &App,
     on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    switch_row_impl(row, SwitchAlign::Near, cx, on_change)
+    switch_row_impl(row, SwitchAlign::Near, None, cx, on_change)
 }
 
 /// 「标签 + 开关」一行，**开关右对齐**到所在栏的右边缘。
@@ -89,13 +91,27 @@ pub fn switch_row_cfg_end(
     cx: &App,
     on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    switch_row_impl(row, SwitchAlign::End, cx, on_change)
+    switch_row_impl(row, SwitchAlign::End, None, cx, on_change)
+}
+
+/// 「标签 + 附加按钮 + 开关」一行，**开关右对齐**到所在栏的右边缘。
+///
+/// 附加按钮（如「自定义断帧」那一行的铅笔）排在开关**前面**，
+/// 和开关一起靠行右端：标签占满剩余空间，把这一组推到右边。
+pub fn switch_row_cfg_end_extra(
+    row: SwitchRow,
+    extra: AnyElement,
+    cx: &App,
+    on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    switch_row_impl(row, SwitchAlign::End, Some(extra), cx, on_change)
 }
 
 /// 开关行的统一实现。
 fn switch_row_impl(
     row: SwitchRow,
     align: SwitchAlign,
+    extra: Option<AnyElement>,
     cx: &App,
     on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
@@ -109,6 +125,8 @@ fn switch_row_impl(
     // 可视标签在 Switch 外面（为了两端对齐），开关自身没有可见文字，
     // 必须显式补上无障碍名称，否则读屏软件只能读到一个匿名开关。
     let accessible = label.clone();
+    // 有附加按钮时标签要占满剩余空间，把「附加按钮 + 开关」推到行右端。
+    let label_grows = extra.is_some();
 
     let mut out = div()
         .flex()
@@ -124,9 +142,12 @@ fn switch_row_impl(
         SwitchAlign::Near => row.label_width,
         SwitchAlign::End => None,
     };
-    out = match align {
-        SwitchAlign::Near => out,
-        SwitchAlign::End => out.w_full().justify_between(),
+    out = match (align, label_grows) {
+        (SwitchAlign::Near, _) => out,
+        // 有附加按钮时标签自己撑开，「附加按钮 + 开关」这组自然靠行右端，
+        // 不用两端对齐（否则附加按钮会被顶到中间）。
+        (SwitchAlign::End, true) => out.w_full(),
+        (SwitchAlign::End, false) => out.w_full().justify_between(),
     };
     out = match label_width {
         Some(w) => out.child(
@@ -134,6 +155,20 @@ fn switch_row_impl(
                 .id(label_id)
                 .w(px(w))
                 .flex_none()
+                .whitespace_nowrap()
+                .text_size(px(12.5))
+                .text_color(theme.colors.text)
+                .when(!disabled, |this| {
+                    this.cursor(CursorStyle::PointingHand)
+                        .on_click(move |_, window, cx| on_label(!checked, window, cx))
+                })
+                .child(label),
+        ),
+        None if label_grows => out.child(
+            div()
+                .id(label_id)
+                .flex_1()
+                .min_w(px(0.))
                 .whitespace_nowrap()
                 .text_size(px(12.5))
                 .text_color(theme.colors.text)
@@ -157,6 +192,11 @@ fn switch_row_impl(
                 .child(label),
         ),
     };
+
+    // 附加按钮排在开关前面（紧挨开关）。
+    if let Some(extra) = extra {
+        out = out.child(div().flex_none().child(extra));
+    }
 
     let tip_id = ElementId::NamedChild(Arc::new(id.clone()), "tip".into());
     let out = out.child(

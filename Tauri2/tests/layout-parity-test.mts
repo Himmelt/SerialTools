@@ -202,7 +202,9 @@ check('左栏三张卡：两端的开关都右对齐到所在栏的右边缘', (
     const aligned = (tsx.match(/align="end"/g) ?? []).length;
     assert.ok(total > 0, `Tauri2 ${name}里没有开关`);
     assert.equal(aligned, total, `Tauri2 ${name}里有开关没右对齐`);
-    const rsTotal = (rs.match(/switch_row_cfg_end\(/g) ?? []).length;
+    // 右对齐变体有两个：普通版与带前置附加按钮的版（自定义断帧那行）
+    const rsTotal = (rs.match(/switch_row_cfg_end(_extra)?\(/g) ?? []).length;
+
     assert.ok(rsTotal > 0, `GPUI ${name}里没有开关`);
     assert.equal(
       rsTotal,
@@ -317,6 +319,43 @@ check('接收卡：四行排布，前三行左右成对，自定义断帧独占�
   // GPUI：同样的四行
   assert.ok(leftColRs.includes('recv_pair_row'), 'GPUI 缺「左右成对」的行');
   assert.ok(leftColRs.includes('recv_wide_row'), 'GPUI 缺「独占整行」的行');
+});
+
+check('自定义断帧：开关前有铅笔按钮，配置收在弹窗里', () => {
+  const uiTsx = read('Tauri2/ui-react/src/components/ui.tsx');
+  const windowRs = read('GPUI/crates/app-gpui/src/window.rs');
+  // Tauri2：Switch 支持前置附加按钮，配置用通用表单弹窗
+  assert.ok(uiTsx.includes('extra?: ReactNode'), 'Tauri2 的 Switch 不支持前置附加按钮');
+  assert.ok(uiTsx.includes('sw-extra'), 'Tauri2 的 Switch 没有 sw-extra 插槽');
+  assert.ok(css.includes('.sw.end .sw-extra'), 'Tauri2 的附加按钮没有跟开关一起靠行右端');
+  assert.ok(uiTsx.includes('export function FormDialog'), 'Tauri2 缺通用表单弹窗');
+  assert.ok(leftColTsx.includes('<CustomFramingDialog'), 'Tauri2 接收卡没有挂自定义断帧弹窗');
+  assert.ok(leftColTsx.includes('title="编辑自定义断帧配置"'), 'Tauri2 自定义断帧那行没有铅笔按钮');
+  // 三项配置不再留在接收卡正文里
+  const cardBody = leftColTsx.slice(leftColTsx.indexOf('export function RecvCard'));
+  const dialogStart = cardBody.indexOf('function CustomFramingDialog');
+  assert.ok(dialogStart > 0, 'Tauri2 缺自定义断帧弹窗组件');
+  const inline = cardBody.slice(0, dialogStart);
+  assert.ok(
+    !inline.includes('r.frameRules.custom.startHex') &&
+      !inline.includes('r.frameRules.custom.endHex') &&
+      !inline.includes('r.frameRules.custom.include'),
+    'Tauri2 接收卡正文里还留着自定义断帧的配置项',
+  );
+  // GPUI：同样的按钮与弹窗
+  assert.ok(switchRs.includes('switch_row_cfg_end_extra'), 'GPUI 缺「带附加按钮的右对齐开关」');
+
+  assert.ok(leftColRs.includes('recv-custom-edit'), 'GPUI 自定义断帧那行没有铅笔按钮');
+  assert.ok(leftColRs.includes('icons::pencil'), 'GPUI 的铅笔按钮没有用铅笔图标');
+  assert.ok(windowRs.includes('render_custom_framing_dialog'), 'GPUI 缺自定义断帧弹窗');
+  assert.ok(windowRs.includes('framing-include'), 'GPUI 的弹窗里没有边界字节选项');
+  const gpuiCard = leftColRs.slice(leftColRs.indexOf('fn recv_card'));
+  assert.ok(
+    !gpuiCard.includes('inputs.custom_start') &&
+      !gpuiCard.includes('inputs.custom_end') &&
+      !gpuiCard.includes('include_chips'),
+    'GPUI 接收卡正文里还留着自定义断帧的配置项',
+  );
 });
 
 console.log(`\n全部通过：${passed} 项`);

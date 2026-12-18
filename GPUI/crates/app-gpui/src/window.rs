@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use serialtools_core::types::{NetMode, Tab, ThemeMode};
+use serialtools_core::types::{FrameInclude, NetMode, Tab, ThemeMode};
 
 use crate::components::{switch_row_cfg, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
@@ -1154,6 +1154,14 @@ impl AppShell {
             window.prevent_default();
             return;
         }
+        if self.model.read(cx).custom_framing_open
+            && ev.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            self.model.update(cx, |m, cx| m.close_custom_framing(cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.model.read(cx).capturing.is_some() {
             if let Some(combo) = util::combo_from_keystroke(&ev.keystroke) {
                 self.model.update(cx, |m, cx| m.capture_shortcut(combo, cx));
@@ -1385,6 +1393,126 @@ impl AppShell {
                                     .on_click(move |_, _, cx| {
                                         m_ok.update(cx, |m, cx| m.confirm_export_dialog(cx));
                                     }),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 「自定义断帧」配置弹窗：起始 / 结束标记与边界字节。
+    ///
+    /// 接收卡里只留一个铅笔按钮，这三项配置收在这里（对应 Tauri2 的
+    /// `CustomFramingDialog`）。
+    fn render_custom_framing_dialog(&self, cx: &mut Context<AppShell>) -> AnyElement {
+        let theme = cx.design();
+        let include = self
+            .model
+            .read(cx)
+            .active()
+            .map(|s| s.recv.frame_rules.custom.include)
+            .unwrap_or(FrameInclude::None);
+
+        let m_include = self.model.clone();
+        let mut chips = div().id("framing-include").flex().gap(px(4.)).flex_wrap();
+        for (value, label, kind) in [
+            ("both", "都保留", FrameInclude::Both),
+            ("none", "都去掉", FrameInclude::None),
+            ("start", "留头", FrameInclude::Start),
+            ("end", "留尾", FrameInclude::End),
+        ] {
+            let m = m_include.clone();
+            chips = chips.child(widgets::chip(
+                ElementId::Name(format!("framing-include-{value}").into()),
+                label,
+                include == kind,
+                cx,
+                move |_, _, cx| {
+                    m.update(cx, |m, cx| {
+                        m.patch_recv(cx, |r| r.frame_rules.custom.include = kind)
+                    });
+                },
+            ));
+        }
+
+        // 三行共用一个标签宽度，控件左边才能对齐。
+        let lbl = widgets::label_width(&["起始标记", "结束标记", "边界字节"]);
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(widgets::field_row(
+                "起始标记",
+                lbl,
+                cx,
+                crate::components::text_input(&self.inputs.custom_start, cx),
+            ))
+            .child(widgets::field_row(
+                "结束标记",
+                lbl,
+                cx,
+                crate::components::text_input(&self.inputs.custom_end, cx),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(widgets::field_label("边界字节", lbl, cx))
+                    .child(chips),
+            );
+
+        let m_close = self.model.clone();
+        div()
+            .id("framing-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.colors.overlay)
+            .occlude()
+            .child(
+                div()
+                    .id("framing-card")
+                    .occlude()
+                    .w(px(420.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .p(px(16.))
+                    .rounded(theme.metrics.radius)
+                    .bg(theme.colors.panel)
+                    .border_1()
+                    .border_color(theme.colors.hairline)
+                    .shadow(theme.pop_shadows())
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.colors.text)
+                            .child("自定义断帧"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.colors.dim)
+                            .child(
+                                "按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效。",
+                            ),
+                    )
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .pt(px(2.))
+                            .child(
+                                StButton::new("framing-close").label("关闭").on_click(
+                                    move |_, _, cx| {
+                                        m_close.update(cx, |m, cx| m.close_custom_framing(cx));
+                                    },
+                                ),
                             ),
                     ),
             )
@@ -1706,12 +1834,14 @@ impl Render for AppShell {
         let confirm = self.model.read(cx).confirm().cloned();
         let export_dialog = self.model.read(cx).export_dialog.clone();
         let toast = self.model.read(cx).toast_text().cloned();
+        let framing_open = self.model.read(cx).custom_framing_open;
         let confirm_el = confirm
             .as_ref()
             .map(|request| self.render_confirm(request, cx));
         let export_el = export_dialog
             .as_ref()
             .map(|state| self.render_export_dialog(state, cx));
+        let framing_el = framing_open.then(|| self.render_custom_framing_dialog(cx));
 
         let shortcuts = self
             .shortcuts_open
@@ -1750,6 +1880,7 @@ impl Render for AppShell {
             })
             .when_some(confirm_el, |this, el| this.child(el))
             .when_some(export_el, |this, el| this.child(el))
+            .when_some(framing_el, |this, el| this.child(el))
             .when_some(shortcuts, |this, rows| {
                 this.child(modal::shortcuts_overlay(&rows, cx, close_shortcuts))
             })

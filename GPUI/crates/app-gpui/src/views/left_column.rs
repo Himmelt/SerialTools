@@ -9,13 +9,13 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
+use serialtools_core::types::{ConnStatus, NetMode, Tab};
 
-use crate::components::{switch_row_cfg_end, Card, StButton, SwitchRow};
+use crate::components::{switch_row_cfg_end, switch_row_cfg_end_extra, Card, StButton, SwitchRow};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
-use crate::views::widgets::{self, chip, field_row, hint, input_field, number_field};
+use crate::views::widgets::{self, field_row, hint, input_field, number_field};
 
 /// 渲染左栏三张卡片。
 pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
@@ -335,54 +335,8 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     let m_hex = model.clone();
     let m_idle = model.clone();
     let m_interval = model.clone();
-    let m_include = model.clone();
     let m_custom_enabled = model.clone();
-    // 接收卡的标签最长 4 字（空闲超时/间隔窗口/起始标记…）
-    let lbl = widgets::label_width(&[
-        "编码",
-        "空闲超时",
-        "间隔窗口",
-        "起始标记",
-        "结束标记",
-        "边界字节",
-    ]);
-
-    let include_chips = {
-        let current = match custom.include {
-            FrameInclude::Both => "both",
-            FrameInclude::None => "none",
-            FrameInclude::Start => "start",
-            FrameInclude::End => "end",
-        };
-        let mut chips = div().id("recv-include").flex().gap(px(4.)).flex_wrap();
-        for (value, label) in [
-            ("both", "都保留"),
-            ("none", "都去掉"),
-            ("start", "留头"),
-            ("end", "留尾"),
-        ] {
-            let m = m_include.clone();
-            let value_s = value.to_string();
-            chips = chips.child(chip(
-                ElementId::Name(format!("recv-include-{value}").into()),
-                label,
-                value == current,
-                cx,
-                move |_, _, cx| {
-                    let kind = match value_s.as_str() {
-                        "both" => FrameInclude::Both,
-                        "start" => FrameInclude::Start,
-                        "end" => FrameInclude::End,
-                        _ => FrameInclude::None,
-                    };
-                    m.update(cx, |m, cx| {
-                        m.patch_recv(cx, |r| r.frame_rules.custom.include = kind)
-                    });
-                },
-            ));
-        }
-        chips
-    };
+    let m_pencil = model.clone();
 
     // 四行：前三行「开关 + 字段」左右成对（各占一半，行的两半正好对齐），
     // 第四行「自定义断帧」没有配对的字段，独占整行，开关靠整行右端对齐。
@@ -438,7 +392,20 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
             });
         },
     );
-    let sw_custom = switch_row_cfg_end(
+    // 「自定义断帧」那一行：开关前面加一个铅笔按钮，打开它的配置弹窗
+    // （起始 / 结束标记、边界字节都收在弹窗里）。
+    let pencil = widgets::icon_button(
+        "recv-custom-edit",
+        crate::icons::pencil(16.),
+        false,
+        false,
+        cx,
+        move |_, _, cx| {
+            m_pencil.update(cx, |m, cx| m.open_custom_framing(cx));
+        },
+    )
+    .into_any_element();
+    let sw_custom = switch_row_cfg_end_extra(
         SwitchRow {
             id: "recv-custom-enabled".into(),
             label: "自定义断帧".into(),
@@ -449,6 +416,7 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 "按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效".into(),
             ),
         },
+        pencil,
         cx,
         move |v, _, cx| {
             m_custom_enabled.update(cx, |m, cx| {
@@ -479,36 +447,12 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         ))
         .child(recv_wide_row(sw_custom));
 
-    let mut body = div()
+    let body = div()
         .id("recv-body")
         .flex()
         .flex_col()
         .gap(px(6.))
         .child(rows);
-
-    if custom.enabled {
-        body = body
-            .child(field_row(
-                "起始标记",
-                lbl,
-                cx,
-                crate::components::text_input(&inputs.custom_start, cx),
-            ))
-            .child(field_row(
-                "结束标记",
-                lbl,
-                cx,
-                crate::components::text_input(&inputs.custom_end, cx),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(widgets::field_label("边界字节", lbl, cx))
-                    .child(include_chips),
-            );
-    }
 
     Card::new()
         .child(card_header("接收", None, cx))

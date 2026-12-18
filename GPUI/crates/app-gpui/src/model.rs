@@ -306,6 +306,8 @@ pub struct AppModel {
     history_files: Vec<HistoryFile>,
     /// 导出选项对话框（None 表示未打开）
     pub export_dialog: Option<ExportDialogState>,
+    /// 「自定义断帧」配置弹窗是否打开
+    pub custom_framing_open: bool,
     /// 处于「暂停录制」状态的会话 id 集合
     recording_paused: HashSet<String>,
     /// 正在拖动排序的侧栏会话
@@ -503,6 +505,7 @@ impl AppModel {
             default_dirs,
             history_files: Vec::new(),
             export_dialog: None,
+            custom_framing_open: false,
             recording_paused: HashSet::new(),
             session_drag: None,
             suppress_session_click: false,
@@ -1918,6 +1921,18 @@ impl AppModel {
 
     pub fn close_export_dialog(&mut self, cx: &mut Context<Self>) {
         self.export_dialog = None;
+        cx.notify();
+    }
+
+    /// 打开「自定义断帧」配置弹窗（起始 / 结束标记、边界字节）。
+    pub fn open_custom_framing(&mut self, cx: &mut Context<Self>) {
+        self.custom_framing_open = true;
+        cx.notify();
+    }
+
+    /// 关闭「自定义断帧」配置弹窗。
+    pub fn close_custom_framing(&mut self, cx: &mut Context<Self>) {
+        self.custom_framing_open = false;
         cx.notify();
     }
 

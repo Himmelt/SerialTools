@@ -233,6 +233,7 @@ export function Switch({
   label,
   title,
   align,
+  extra,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
@@ -245,12 +246,18 @@ export function Switch({
    * - 'end'：标签靠左、开关推到本行右端（右对齐到所在栏的右边缘）
    */
   align?: 'end';
+  /**
+   * 排在开关前面的附加按钮（如「自定义断帧」那一行的铅笔按钮）：
+   * 它和开关一起靠行右端，点它不会切换开关。
+   */
+  extra?: ReactNode;
 }) {
   return (
     <div className={align === 'end' ? 'sw end' : 'sw'} title={title}>
       <span className="lbl" onClick={() => onChange(!checked)}>
         {label}
       </span>
+      {extra ? <span className="sw-extra">{extra}</span> : null}
       <SwitchPrimitive.Root className="switch" checked={checked} onCheckedChange={onChange}>
         <SwitchPrimitive.Thumb className="thumb" />
       </SwitchPrimitive.Root>
@@ -313,6 +320,54 @@ export function ShortcutsDialog({
             <DialogPrimitive.Close asChild>
               <button type="button" className="btn sm" onClick={onClose}>
                 知道了
+              </button>
+            </DialogPrimitive.Close>
+          </div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
+
+/** 表单弹窗：标题 + 说明 + 若干表单行 + 关闭按钮。 */
+export function FormDialog({
+  open,
+  onClose,
+  title,
+  description,
+  wide,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  /** 说明文字（Radix 要求弹窗带描述，缺了会告警） */
+  description: string;
+  /** 加宽：给十六进制标记这类长输入留位置 */
+  wide?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) onClose();
+      }}
+    >
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="dlg-overlay" />
+        <DialogPrimitive.Content className={wide ? 'dlg-content wide' : 'dlg-content'}>
+          <DialogPrimitive.Title asChild>
+            <h5>{title}</h5>
+          </DialogPrimitive.Title>
+          <DialogPrimitive.Description asChild>
+            <p>{description}</p>
+          </DialogPrimitive.Description>
+          {children}
+          <div className="dlg-actions">
+            <DialogPrimitive.Close asChild>
+              <button type="button" className="btn sm" onClick={onClose}>
+                关闭
               </button>
             </DialogPrimitive.Close>
           </div>

@@ -459,6 +459,10 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
    行是左右两半分栏时，开关对齐到各自那一半的右边缘，不是整张卡片的右边缘。 */
 .sw.end { justify-content: space-between; }
 .sw.end .lbl { width: auto; }
+/* 附加按钮（如「自定义断帧」那一行的铅笔）：排在开关前面，
+   和开关一起靠行右端（auto 边距把整组推到右边）。 */
+.sw-extra { display: inline-flex; align-items: center; gap: 6px; }
+.sw.end .sw-extra { margin-left: auto; }
 .switch {
   width: 34px; height: 20px; flex: none;
   padding: 0; border: 0; border-radius: 999px;
@@ -836,6 +840,7 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   padding: 18px 18px 14px;
   display: flex; flex-direction: column; gap: 12px;
 }
+.dlg-content.wide { width: 420px; }
 .dlg-content h5 { margin: 0; font-size: 14px; }
 .dlg-content p { margin: 0; color: var(--dim); line-height: 1.6; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
