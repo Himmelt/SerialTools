@@ -17,7 +17,7 @@ pub use button::{ButtonKind, StButton};
 pub use card::Card;
 pub use input::{mono_textarea, new_textarea_state, search_input, text_input};
 pub use select::{new_select_state, SelectEvent, SelectOption, StSelectState};
-pub use switch::{switch_row, switch_row_cfg, switch_row_disabled, SwitchRow};
+pub use switch::{switch_row, switch_row_cfg, switch_row_cfg_end, SwitchRow};
 
 /// 悬浮提示：给带 id 的元素挂原生 tooltip（内容沿用组件的 `Tooltip` 样式）。
 ///

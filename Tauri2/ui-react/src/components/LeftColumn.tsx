@@ -26,9 +26,8 @@ const SEND_LBL = labelWidth(['结尾', '循环间隔']);
 /* 接收卡右列的标签宽度：两字标签，给控件留出足够宽度 */
 const RECV_RLBL = labelWidth(['编码', '超时', '间隔']);
 /* 开关标签宽度（见 layout.ts 的 swLabelWidth）：定宽才能让同组的开关对齐。
-   开关统一「标签在左、开关紧跟其后」，不再推到行尾。 */
-const SW_LBL = swLabelWidth(['HEX 显示', '空闲断帧', '间隔断帧', '自定义断帧']);
-const SEND_SW_LBL = swLabelWidth(['HEX 发送', '定时发送']);
+   设置页这类窄栏的开关仍是「标签在左、开关紧跟其后」；
+   连接 / 接收 / 发送三张卡的开关统一右对齐（align="end"），不占用这层定宽。 */
 const DENSE_SW_LBL = swLabelWidth(['卡片描边', '卡片阴影', '日志整行淡色底', '胶囊按钮']);
 const RECORD_SW_LBL = swLabelWidth(['手动录制直接保存', '快捷键录制直接保存']);
 
@@ -236,6 +235,7 @@ export function ConnCard() {
               checked={net.replyToSource}
               onChange={(v) => patchParams(active.id, 'net', { replyToSource: v })}
               label="UDP发送到最近来源"
+              align="end"
             />
           )}
           {net.mode === 'tcp-server' && !net.host.trim() && (
@@ -279,11 +279,11 @@ export function RecvCard() {
     setFrame({ custom: { ...r.frameRules.custom, ...patch } });
 
   return (
-    <section className="card" style={{ '--sw-lbl': SW_LBL } as CSSProperties}>
+    <section className="card">
       <div className="card-h">
         <h4>接收</h4>
       </div>
-      {/* 左列：断帧开关；右列：编码与两个时间参数 */}
+      {/* 左列：断帧开关（开关右对齐到本列的右边缘）；右列：编码与两个时间参数 */}
       <div className="recv-grid">
         <div className="recv-col">
           <Switch
@@ -291,24 +291,28 @@ export function RecvCard() {
             onChange={(v) => set({ hex: v })}
             label="HEX 显示"
             title="以十六进制显示收到的数据"
+            align="end"
           />
           <Switch
             checked={r.frameRules.idle.enabled}
             onChange={(v) => setIdle({ enabled: v })}
             label="空闲断帧"
             title={`静默超过 ${r.frameRules.idle.idleMs} ms 收一帧；持续数据流不会切帧。三条规则都关闭时，数据会一直续写同一行。`}
+            align="end"
           />
           <Switch
             checked={r.frameRules.interval.enabled}
             onChange={(v) => setInterval({ enabled: v })}
             label="间隔断帧"
             title={`从帧首字节起每 ${r.frameRules.interval.intervalMs} ms 强制收一帧（持续流也会切）`}
+            align="end"
           />
           <Switch
             checked={r.frameRules.custom.enabled}
             onChange={(v) => setCustom({ enabled: v })}
             label="自定义断帧"
             title="按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效"
+            align="end"
           />
         </div>
         <div className="recv-col" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
@@ -395,9 +399,9 @@ export function SendCard() {
       <div className="card-h">
         <h4>发送</h4>
       </div>
-      <div className="grid2" style={{ '--sw-lbl': SEND_SW_LBL } as CSSProperties}>
-        <Switch checked={s.hex} onChange={(v) => set({ hex: v })} label="HEX 发送" />
-        <Switch checked={s.timer} onChange={(v) => set({ timer: v })} label="定时发送" />
+      <div className="grid2">
+        <Switch checked={s.hex} onChange={(v) => set({ hex: v })} label="HEX 发送" align="end" />
+        <Switch checked={s.timer} onChange={(v) => set({ timer: v })} label="定时发送" align="end" />
       </div>
       <div className="row">
         <span>结尾</span>

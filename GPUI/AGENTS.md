@@ -180,20 +180,21 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 - **接收卡分左右两栏**：左栏是四个断帧开关（HEX 显示 / 空闲断帧 / 间隔断帧 / 自定义断帧），
   右栏是编码与两个时间参数（编码 / 超时 / 间隔）。
   - 两栏**各占一半**（`flex_1` + `min_w(0)`）：右栏的标签位置固定，控件正好占满右半。
-  - 左栏开关标签**定宽**（`switch_row_cfg` 的 `label_width`），四个开关才能对齐。
+  - 左栏开关右对齐到**左栏自己的右边缘**（`switch_row_cfg_end`），不是整张卡片的右边缘。
   - 右栏标签只有两字：四字标签（空闲超时 / 间隔窗口）会把数值框挤到没法用。
   - **说明文字一律不写在界面上**：改用悬浮气泡（`components::HintExt` 的 `.hint()`，
     对应 Tauri2 的 `title=`）。带数值含义的说明写在气泡里，数值随设置变化。
   - 与 Tauri2 的 `.recv-grid`（`grid-template-columns: 1fr 1fr`）等价，改一边要同步另一边。
-- **开关统一「标签在左、开关紧跟其后」**（不再用两端对齐把开关推到行尾）：
-  `components::switch_row_cfg` 的 `label_width` 只决定标签**定不定宽**，
-  两种情况开关都紧跟标签。
-  - 同组开关共用一个标签宽度（`widgets::switch_label_width`，最长标签 + 10px 间距），
-    开关才会整齐地排在同一个位置：接收卡左栏、发送卡（HEX 发送 / 定时发送）、
-    设置页的「细节」「录制行为」、导出对话框。
-  - 单个开关（连接卡的「UDP发送到最近来源」、预设表单的「按十六进制发送」）
-    用自然宽度排，开关同样紧跟标签。
-  - 与 Tauri2 的 `.sw`（`justify-content: flex-start`）+ `--sw-lbl` 等价，改一边要同步另一边。
+- **开关按所在位置分两种排布**：
+  - **右对齐（`components::switch_row_cfg_end`）**：标签靠左、开关推到**本行右端**
+    （行 `w_full()` + `justify_between()`；标签按自然宽度，`label_width` 不再生效）。
+    连接 / 接收 / 发送三张卡里的开关一律用这种：行是左右两半分栏时，
+    开关对齐到**各自那一半的右边缘**，不是整张卡片的右边缘。
+  - **紧跟标签（`components::switch_row_cfg`）**：标签在左、开关紧跟其后；
+    同组开关共用一个标签宽度（`widgets::switch_label_width`，最长标签 + 10px 间距），
+    开关才会整齐地排在同一个位置：设置页的「细节」「录制行为」、导出对话框、右栏预设表单。
+  - 左栏三张卡里不要再用 `switch_label_width` 给开关定宽：定宽标签会把开关顶偏。
+  - 与 Tauri2 的 `.sw.end`（`justify-content: space-between`）+ `align="end"` 等价，改一边要同步另一边。
 - **时间输入框不要左右 ± 按钮**：`widgets::number_field` 用
   `NumberInput::stepper(false)` + `suffix(单位)`，单位显示在框内右侧，
   上下方向键仍可增减（去掉按钮后的既定行为）。

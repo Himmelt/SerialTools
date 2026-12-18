@@ -444,6 +444,10 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
    没给变量的行标签按自然宽度排，开关仍然紧跟其后。 */
 .sw { display: flex; align-items: center; justify-content: flex-start; gap: 10px; }
 .sw .lbl { color: var(--text); font-size: 12.5px; width: var(--sw-lbl, auto); flex: none; white-space: nowrap; }
+/* 右对齐变体（.sw.end）：标签靠左，开关推到本行右端。
+   行是左右两半分栏时，开关对齐到各自那一半的右边缘，不是整张卡片的右边缘。 */
+.sw.end { justify-content: space-between; }
+.sw.end .lbl { width: auto; }
 .switch {
   width: 34px; height: 20px; flex: none;
   padding: 0; border: 0; border-radius: 999px;

@@ -224,15 +224,22 @@ export function Switch({
   onChange,
   label,
   title,
+  align,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
   /** 悬浮气泡说明 */
   title?: string;
+  /**
+   * 开关在行内的位置：
+   * - 不传：标签在左、开关紧跟其后（同组用 --sw-lbl 定宽对齐）
+   * - 'end'：标签靠左、开关推到本行右端（右对齐到所在栏的右边缘）
+   */
+  align?: 'end';
 }) {
   return (
-    <div className="sw" title={title}>
+    <div className={align === 'end' ? 'sw end' : 'sw'} title={title}>
       <span className="lbl" onClick={() => onChange(!checked)}>
         {label}
       </span>

@@ -20,8 +20,10 @@ const tokens = read('Tauri2/ui-react/src/styles/tokens.css');
 const store = read('Tauri2/ui-react/src/store.tsx');
 const leftColTsx = read('Tauri2/ui-react/src/components/LeftColumn.tsx');
 const cardRs = read('GPUI/crates/app-gpui/src/components/card.rs');
+const switchRs = read('GPUI/crates/app-gpui/src/components/switch.rs');
 const sidebarRs = read('GPUI/crates/app-gpui/src/views/sidebar.rs');
 const leftColRs = read('GPUI/crates/app-gpui/src/views/left_column.rs');
+const settingsRs = read('GPUI/crates/app-gpui/src/views/settings_page.rs');
 
 /** 取某个选择器规则块的内容（只认真正是规则头的那个匹配）。 */
 function block(text: string, selector: string): string {
@@ -67,6 +69,15 @@ function rustConst(text: string, name: string): number {
 
 /** 把 "8px" / "8" 变成 8。 */
 const px = (v: string) => Number.parseFloat(v);
+
+/** 截取两段标记之间的源码（只看某一个组件 / 函数内部）。 */
+function between(text: string, from: string, to: string): string {
+  const a = text.indexOf(from);
+  assert.ok(a >= 0, `找不到起点：${from}`);
+  const b = text.indexOf(to, a);
+  assert.ok(b > a, `找不到终点：${to}`);
+  return text.slice(a, b);
+}
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -148,6 +159,73 @@ check('面板与卡片分清：日志区不是卡片', () => {
   // .logs 有卡片外观但不参与卡片内边距，两端一致（GPUI 的日志本体同样自带外观）
   assert.equal(decl(block(css, '.logs'), 'padding'), '8px');
   assert.ok(css.includes('.card, .side {'), '卡片规则应同时覆盖 .card 与 .side');
+});
+
+check('开关右对齐：CSS 用两端对齐把开关推到行尾', () => {
+  assert.equal(decl(block(css, '.sw.end'), 'justify-content'), 'space-between');
+  // 标签回到自然宽度，否则定宽标签会把开关顶偏
+  assert.equal(decl(block(css, '.sw.end .lbl'), 'width'), 'auto');
+});
+
+check('开关右对齐：GPUI 用 w_full + justify_between', () => {
+  assert.ok(switchRs.includes('pub fn switch_row_cfg_end('), 'GPUI 缺 switch_row_cfg_end');
+  assert.ok(
+    /w_full\(\)\s*\.justify_between\(\)/.test(switchRs),
+    'GPUI 的右对齐变体不是「占满整行 + 两端对齐」',
+  );
+});
+
+check('左栏三张卡：两端的开关都右对齐到所在栏的右边缘', () => {
+  const cards: Array<[string, string, string]> = [
+    [
+      '连接卡',
+      between(leftColTsx, 'export function ConnCard()', 'export function RecvCard()'),
+      between(leftColRs, 'fn conn_card(', 'fn recv_card('),
+    ],
+    [
+      '接收卡',
+      between(leftColTsx, 'export function RecvCard()', 'export function SendCard()'),
+      between(leftColRs, 'fn recv_card(', 'fn send_card('),
+    ],
+    [
+      '发送卡',
+      between(leftColTsx, 'export function SendCard()', 'const ACCENTS'),
+      between(leftColRs, 'fn send_card(', '/// 端口数字校验'),
+    ],
+  ];
+  for (const [name, tsx, rs] of cards) {
+    const total = (tsx.match(/<Switch\b/g) ?? []).length;
+    const aligned = (tsx.match(/align="end"/g) ?? []).length;
+    assert.ok(total > 0, `Tauri2 ${name}里没有开关`);
+    assert.equal(aligned, total, `Tauri2 ${name}里有开关没右对齐`);
+    const rsTotal = (rs.match(/switch_row_cfg_end\(/g) ?? []).length;
+    assert.ok(rsTotal > 0, `GPUI ${name}里没有开关`);
+    assert.equal(
+      rsTotal,
+      total,
+      `GPUI ${name}的开关数量与 Tauri2 不一致（或没用右对齐变体）`,
+    );
+    assert.ok(
+      !/switch_row_cfg\(/.test(rs),
+      `GPUI ${name}里还有没右对齐的开关（switch_row_cfg）`,
+    );
+  }
+});
+
+check('左栏三张卡：开关不再靠标签定宽排布', () => {
+  // 定宽标签会把开关顶偏，右对齐后不再需要
+  assert.ok(!/\bSW_LBL\b/.test(leftColTsx), 'Tauri2 左栏还留着开关标签定宽');
+  assert.ok(!/\bSEND_SW_LBL\b/.test(leftColTsx), 'Tauri2 发送卡还留着开关标签定宽');
+  assert.ok(!leftColRs.includes('switch_label_width'), 'GPUI 左栏还留着开关标签定宽');
+});
+
+check('设置页的开关：仍是「标签在左、开关紧跟其后」', () => {
+  assert.ok(settingsRs.includes('switch_row_cfg('), 'GPUI 设置页的开关不见了');
+  assert.ok(
+    !settingsRs.includes('switch_row_cfg_end('),
+    'GPUI 设置页的开关被误改成右对齐',
+  );
+  assert.ok(css.includes('.sw-grid {'), 'Tauri2 设置页的开关组规则不见了');
 });
 
 console.log(`\n全部通过：${passed} 项`);

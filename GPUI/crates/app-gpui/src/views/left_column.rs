@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, FrameInclude, NetMode, Tab};
 
-use crate::components::{switch_row_cfg, switch_row_disabled, Card, StButton, SwitchRow};
+use crate::components::{switch_row_cfg_end, Card, StButton, SwitchRow};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -235,11 +235,15 @@ fn conn_card(
         }
         if is_udp {
             let m_reply = model.clone();
-            body = body.child(switch_row_disabled(
-                "conn-reply-source",
-                "UDP发送到最近来源",
-                net.reply_to_source,
-                locked,
+            body = body.child(switch_row_cfg_end(
+                SwitchRow {
+                    id: "conn-reply-source".into(),
+                    label: "UDP发送到最近来源".into(),
+                    checked: net.reply_to_source,
+                    disabled: locked,
+                    label_width: None,
+                    tip: None,
+                },
                 cx,
                 move |v, _, cx| {
                     m_reply.update(cx, |m, cx| m.patch_net(cx, |p| p.reply_to_source = v));
@@ -365,19 +369,18 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
         chips
     };
 
-    // 左列：断帧开关（标签定宽，四个开关对齐）
-    let sw_lbl = widgets::switch_label_width(&["HEX 显示", "空闲断帧", "间隔断帧", "自定义断帧"]);
+    // 左列：断帧开关（开关右对齐到本列的右边缘）
     let left = div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(switch_row_cfg(
+        .child(switch_row_cfg_end(
             SwitchRow {
                 id: "recv-hex".into(),
                 label: "HEX 显示".into(),
                 checked: recv.hex,
                 disabled: false,
-                label_width: Some(sw_lbl),
+                label_width: None,
                 tip: Some("以十六进制显示收到的数据".into()),
             },
             cx,
@@ -385,13 +388,13 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 m_hex.update(cx, |m, cx| m.patch_recv(cx, |r| r.hex = v));
             },
         ))
-        .child(switch_row_cfg(
+        .child(switch_row_cfg_end(
             SwitchRow {
                 id: "recv-idle-enabled".into(),
                 label: "空闲断帧".into(),
                 checked: idle.enabled,
                 disabled: false,
-                label_width: Some(sw_lbl),
+                label_width: None,
                 tip: Some(format!(
                     "静默超过 {} ms 收一帧；持续数据流不会切帧。三条规则都关闭时，数据会一直续写同一行。",
                     idle.idle_ms
@@ -404,13 +407,13 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 });
             },
         ))
-        .child(switch_row_cfg(
+        .child(switch_row_cfg_end(
             SwitchRow {
                 id: "recv-interval-enabled".into(),
                 label: "间隔断帧".into(),
                 checked: interval.enabled,
                 disabled: false,
-                label_width: Some(sw_lbl),
+                label_width: None,
                 tip: Some(format!(
                     "从帧首字节起每 {} ms 强制收一帧（持续流也会切）",
                     interval.interval_ms
@@ -423,13 +426,13 @@ fn recv_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                 });
             },
         ))
-        .child(switch_row_cfg(
+        .child(switch_row_cfg_end(
             SwitchRow {
                 id: "recv-custom-enabled".into(),
                 label: "自定义断帧".into(),
                 checked: custom.enabled,
                 disabled: false,
-                label_width: Some(sw_lbl),
+                label_width: None,
                 tip: Some(
                     "按起始 / 结束标记切帧；再次遇到帧头即切帧。三条规则同时启用时先命中者生效".into(),
                 ),
@@ -508,8 +511,6 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     let m_timer = model.clone();
     // 发送卡的标签最长 4 字（循环间隔）
     let lbl = widgets::label_width(&["结尾", "循环间隔"]);
-    // 两个开关共用一个标签宽度：开关紧跟标签且彼此对齐
-    let sw_lbl = widgets::switch_label_width(&["HEX 发送", "定时发送"]);
 
     Card::new()
         // 发送卡撑满左栏剩余高度（与 Tauri2 的 `.card.grow` 一致）
@@ -523,13 +524,13 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(switch_row_cfg(
+                        .child(switch_row_cfg_end(
                             SwitchRow {
                                 id: "send-hex".into(),
                                 label: "HEX 发送".into(),
                                 checked: send.hex,
                                 disabled: false,
-                                label_width: Some(sw_lbl),
+                                label_width: None,
                                 tip: None,
                             },
                             cx,
@@ -542,13 +543,13 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(switch_row_cfg(
+                        .child(switch_row_cfg_end(
                             SwitchRow {
                                 id: "send-timer".into(),
                                 label: "定时发送".into(),
                                 checked: send.timer,
                                 disabled: false,
-                                label_width: Some(sw_lbl),
+                                label_width: None,
                                 tip: None,
                             },
                             cx,
