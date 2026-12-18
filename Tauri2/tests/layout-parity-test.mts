@@ -24,6 +24,9 @@ const switchRs = read('GPUI/crates/app-gpui/src/components/switch.rs');
 const sidebarRs = read('GPUI/crates/app-gpui/src/views/sidebar.rs');
 const leftColRs = read('GPUI/crates/app-gpui/src/views/left_column.rs');
 const settingsRs = read('GPUI/crates/app-gpui/src/views/settings_page.rs');
+const inputsRs = read('GPUI/crates/app-gpui/src/views/inputs.rs');
+const paneRs = read('GPUI/crates/core/src/types.rs');
+const typesTs = read('Tauri2/ui-react/src/types.ts');
 
 /** 取某个选择器规则块的内容（只认真正是规则头的那个匹配）。 */
 function block(text: string, selector: string): string {
@@ -226,6 +229,44 @@ check('设置页的开关：仍是「标签在左、开关紧跟其后」', () =
     'GPUI 设置页的开关被误改成右对齐',
   );
   assert.ok(css.includes('.sw-grid {'), 'Tauri2 设置页的开关组规则不见了');
+});
+
+check('各栏最小宽度：TS 常量 / CSS 变量 / Rust 常量三者一致', () => {
+  const pairs: Array<[string, string, string]> = [
+    ['侧栏', 'sideMin', 'SIDE_MIN'],
+    ['配置栏', 'leftMin', 'LEFT_MIN'],
+    ['中间栏', 'midMin', 'MID_MIN'],
+    ['右栏', 'rightMin', 'RIGHT_MIN'],
+  ];
+  for (const [name, tsKey, rsKey] of pairs) {
+    const m = typesTs.match(new RegExp(`${tsKey}:\\s*(\\d+)`));
+    assert.ok(m, `Tauri2 找不到 ${tsKey}`);
+    const tsVal = Number(m[1]);
+    const r = paneRs.match(new RegExp(`pub const ${rsKey}: f32 = ([0-9.]+)`));
+    assert.ok(r, `GPUI 找不到 ${rsKey}`);
+    assert.equal(Number(r[1]), tsVal, `两端 ${name} 最小宽度不一致`);
+    // CSS 里的 --xxx-min 也要跟上（拖动之外还有一道布局兜底）
+    const varName = `--${tsKey.replace('Min', '-min').toLowerCase()}`;
+    assert.equal(cssVar(tokens, varName), `${tsVal}px`, `${varName} 与常量不一致`);
+  }
+});
+
+check('配置栏最小宽度：两端都是 270px', () => {
+  assert.ok(typesTs.includes('leftMin: 270'), 'Tauri2 配置栏最小宽度不是 270');
+  assert.ok(paneRs.includes('LEFT_MIN: f32 = 270.0'), 'GPUI 配置栏最小宽度不是 270');
+  assert.equal(cssVar(tokens, '--left-min'), '270px');
+});
+
+check('编码下拉：两端的显示名一致（UTF8 / GBK / ASCII）', () => {
+  // 显示名是 UTF8，但存进配置的仍然是 utf-8（这条断言同时盯住两者）
+  assert.ok(
+    leftColTsx.includes("{ value: 'utf-8', label: 'UTF8' }"),
+    'Tauri2 编码下拉没有用 UTF8',
+  );
+  assert.ok(
+    inputsRs.includes('SelectOption::new("utf-8", "UTF8")'),
+    'GPUI 编码下拉没有用 UTF8',
+  );
 });
 
 console.log(`\n全部通过：${passed} 项`);

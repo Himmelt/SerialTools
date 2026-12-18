@@ -152,6 +152,14 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 - **区域容器只是壳子**：四栏（侧栏 / 配置区 / 收发区 / 右栏）没有内边距、
   没有外观，里面放卡片或面板。间距由卡片和面板决定。
   - 收发区的日志区与发送框是**面板**，不是卡片（不套卡片外观）。
+- **各栏最小宽度是固定常量**（`serialtools_core::types::pane`）：
+  侧栏 140 / 配置栏 270 / 收发区 260 / 右栏 200。
+  - 拖动分界线时按这些常量夹紧（`layout.rs` 的 `ResizeDrag::apply`）；
+    布局层还有一道 `pane_column(..., px(pane::LEFT_MIN), ...)` 的 `min_w` 兜底。
+  - **上限没有常量**：由「窗口剩余空间减掉其它栏与中间栏最小宽」动态算出
+    （`max = avail_width - others - MID_MIN`），窗口越窄上限越小。
+  - 与 Tauri2 的 `PANE`（`ui-react/src/types.ts`）等价，改一边要同步另一边；
+    两端一致性由 `Tauri2/tests/layout-parity-test.mts` 守着。
 - **侧栏是普通卡片**：标题「接口」用 `card_title`，下面依次是会话列表、
   新增按钮、历史 / 设置。列表容器**不再自带内边距**（卡片已经给了 8px），
   行距 `LIST_GAP` = 2px，会话行高 `ROW_H` = 30px。

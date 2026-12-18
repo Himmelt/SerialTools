@@ -1250,7 +1250,7 @@ impl AppShell {
         );
         let encoding = widgets::segmented(
             "export-encoding",
-            &[("utf-8", "UTF-8"), ("gbk", "GBK"), ("ascii", "ASCII")],
+            &[("utf-8", "UTF8"), ("gbk", "GBK"), ("ascii", "ASCII")],
             state.encoding.as_str(),
             cx,
             move |v, _, cx| {

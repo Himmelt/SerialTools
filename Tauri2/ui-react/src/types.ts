@@ -370,7 +370,7 @@ export interface Settings extends Density {
 export const PANE = {
   sideMin: 140,
   sideCollapsed: 60,
-  leftMin: 220,
+  leftMin: 270,
   midMin: 260,
   rightMin: 200,
   rightCollapsed: 0,

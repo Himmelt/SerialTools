@@ -33,7 +33,7 @@ const RECORD_SW_LBL = swLabelWidth(['手动录制直接保存', '快捷键录制
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
-  { value: 'utf-8', label: 'UTF-8' },
+  { value: 'utf-8', label: 'UTF8' },
   { value: 'gbk', label: 'GBK' },
   { value: 'ascii', label: 'ASCII' },
 ];
@@ -317,7 +317,7 @@ export function RecvCard() {
         </div>
         <div className="recv-col" style={{ '--lbl-w': RECV_RLBL } as CSSProperties}>
           <div className="row">
-            <span title="接收数据的解码方式（UTF-8 / GBK / ASCII）">编码</span>
+            <span title="接收数据的解码方式（UTF8 / GBK / ASCII）">编码</span>
             <Select value={r.encoding} onChange={(v) => set({ encoding: v })} options={ENCODINGS} />
           </div>
           <div className="row">

@@ -183,6 +183,14 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
 - **区域容器只是壳子**：四栏（侧栏 / 配置区 / 收发区 / 右栏）没有内边距、
   没有外观，里面放卡片或面板。间距由卡片和面板决定。
   - 收发区的日志区（`.logs`）与发送框是**面板**，不是卡片（不套卡片外观）。
+- **各栏最小宽度是固定常量**（`ui-react/src/types.ts` 的 `PANE`）：
+  侧栏 140 / 配置栏 270 / 收发区 260 / 右栏 200。
+  - 拖动分界线时按 `PANE` 夹紧；CSS 里还有一道 `--side-min` / `--left-min` /
+    `--mid-min` / `--right-min` 兜底（`styles/tokens.css`），两处要同步改。
+  - **上限没有常量**：由「窗口剩余空间减掉其它栏与中间栏最小宽」动态算出
+    （`App.tsx` 的 `max = avail - others - midMin`），窗口越窄上限越小。
+  - 与 GPUI 的 `serialtools_core::types::pane` 等价，改一边要同步另一边；
+    两端一致性由 `tests/layout-parity-test.mts` 守着。
 - **表单标签列宽按本组最长标签算**（`ui-react/src/layout.ts` 的 `labelWidth`）：
   `.row` / `.row.two` 的标签列宽由所在分组用 `--lbl-w` / `--lbl-w2` 给出
   （长度 = 最长标签宽度 + 8px 间距，`em` 相对 `.row` 的字号）。

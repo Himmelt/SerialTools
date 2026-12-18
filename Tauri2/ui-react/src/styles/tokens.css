@@ -41,7 +41,7 @@
   --side-w-collapsed: 60px;
   /* 各栏最小宽度：拖动分界线时夹紧，避免被挤没 */
   --side-min: 140px;
-  --left-min: 220px;
+  --left-min: 270px;
   --mid-min: 260px;
   --right-min: 200px;
 

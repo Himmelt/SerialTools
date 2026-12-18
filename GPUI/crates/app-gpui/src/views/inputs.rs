@@ -62,7 +62,7 @@ pub fn net_mode_options() -> Vec<SelectOption> {
 
 pub fn encoding_options() -> Vec<SelectOption> {
     vec![
-        SelectOption::new("utf-8", "UTF-8"),
+        SelectOption::new("utf-8", "UTF8"),
         SelectOption::new("gbk", "GBK"),
         SelectOption::new("ascii", "ASCII"),
     ]

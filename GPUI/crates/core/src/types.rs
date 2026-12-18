@@ -851,7 +851,7 @@ impl Default for Settings {
 pub mod pane {
     pub const SIDE_MIN: f32 = 140.0;
     pub const SIDE_COLLAPSED: f32 = 60.0;
-    pub const LEFT_MIN: f32 = 220.0;
+    pub const LEFT_MIN: f32 = 270.0;
     pub const MID_MIN: f32 = 260.0;
     pub const RIGHT_MIN: f32 = 200.0;
     pub const RIGHT_COLLAPSED: f32 = 0.0;
