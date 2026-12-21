@@ -1079,6 +1079,15 @@ impl AppShell {
             }
         }
 
+        // 预设弹窗打开时回填一次输入框：新增 = 清空，编辑 = 这一条的内容。
+        // 必须在下面的「没换会话就提前返回」之前处理。
+        let prefill = self.model.read(cx).preset_form.prefill.clone();
+        if let Some((name, text)) = prefill {
+            set_input(&self.inputs.preset_name, &name, window, cx);
+            set_input(&self.inputs.preset_text, &text, window, cx);
+            self.model.update(cx, |m, _| m.preset_form.prefill = None);
+        }
+
         let key: SyncKey = (
             f.id.clone(),
             f.tab,

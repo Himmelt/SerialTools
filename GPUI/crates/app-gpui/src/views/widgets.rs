@@ -212,7 +212,24 @@ pub fn icon_button(
     cx: &App,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    icon_button_with(id, id, icon, active, disabled, cx, handler)
+}
+
+/// 图标按钮（动态 id）：列表里每一行都要一个唯一 id，用这条。
+///
+/// `id` 是元素 id，`group` 是悬停变色的分组名（同名分组在 GPUI 里只保留最后一个，
+/// 所以两者都必须是这一行独有的）。
+pub fn icon_button_with(
+    id: impl Into<ElementId>,
+    group: impl Into<SharedString>,
+    icon: Svg,
+    active: bool,
+    disabled: bool,
+    cx: &App,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let theme = cx.design();
+    let group: SharedString = group.into();
     let base = if active {
         theme.accent
     } else {
@@ -225,7 +242,7 @@ pub fn icon_button(
     };
     div()
         .id(id)
-        .group(id)
+        .group(group.clone())
         .flex_none()
         .w(theme.metrics.ctl_h)
         .h(theme.metrics.ctl_h)
@@ -248,7 +265,7 @@ pub fn icon_button(
         .when(disabled, |this| this.opacity(0.5))
         .child(
             icon.text_color(base)
-                .group_hover(id, |style| style.text_color(hover)),
+                .group_hover(group, |style| style.text_color(hover)),
         )
 }
 

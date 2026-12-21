@@ -539,4 +539,41 @@ check('右栏预设卡：新增预设收进弹窗，卡片右上角只留「新�
   );
 });
 
+check('预设条目：左勾选框 + 两行（HEX/TEXT + 一行内容 / 一排图标按钮），铅笔进编辑弹窗，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const iconsTsx = read('Tauri2/ui-react/src/components/icons.tsx');
+  const iconsRs = read('GPUI/crates/app-gpui/src/icons.rs');
+
+  // Tauri2：两行结构 + 图标按钮 + 编辑弹窗
+  assert.ok(rightTsx.includes('className="preset-body"'), 'Tauri2 预设条目没有两行结构');
+  assert.ok(rightTsx.includes('className="preset-line"'), 'Tauri2 预设条目没有第一行');
+  assert.ok(rightTsx.includes('className="preset-actions"'), 'Tauri2 预设条目没有按钮行');
+  for (const icon of ['FillIcon', 'SendIcon', 'RepeatIcon', 'EditIcon', 'DeleteIcon']) {
+    assert.ok(rightTsx.includes(`<${icon} />`), `Tauri2 预设条目没有 ${icon}`);
+    assert.ok(iconsTsx.includes(`export function ${icon}`), `Tauri2 图标库缺 ${icon}`);
+  }
+  assert.ok(rightTsx.includes('onEdit={() => openEdit(p)}'), 'Tauri2 预设条目没有接上编辑');
+  assert.ok(rightTsx.includes('updatePreset(editing.id, value)'), 'Tauri2 编辑没有保存');
+  assert.ok(rightTsx.includes("title={editing ? '编辑预设' : '新增预设'}"), 'Tauri2 弹窗标题没有区分新增/编辑');
+  assert.ok(css.includes('.preset-text {'), 'Tauri2 缺 .preset-text 样式');
+  assert.ok(
+    /text-overflow:\s*ellipsis/.test(block(css, '.preset-text')),
+    'Tauri2 预设内容没有超出省略',
+  );
+
+  // GPUI：同样的两行结构 + 图标按钮 + 编辑弹窗
+  for (const icon of ['fill', 'send', 'repeat', 'pencil', 'delete']) {
+    assert.ok(rightRs.includes(`crate::icons::${icon}(`), `GPUI 预设条目没有 icons::${icon}`);
+    assert.ok(iconsRs.includes(`pub fn ${icon}(`), `GPUI 图标库缺 ${icon}`);
+  }
+  assert.ok(rightRs.includes('preset-text-'), 'GPUI 预设条目没有内容行');
+  assert.ok(rightRs.includes('open_preset_edit'), 'GPUI 预设条目没有接上编辑');
+  assert.ok(rightRs.includes('m.save_preset('), 'GPUI 编辑没有保存');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+  assert.ok(modelRs.includes('pub fn open_preset_edit'), 'GPUI 模型缺 open_preset_edit');
+  assert.ok(modelRs.includes('pub fn save_preset'), 'GPUI 模型缺 save_preset');
+  assert.ok(rightRs.includes('.text_ellipsis()'), 'GPUI 预设内容没有超出省略');
+});
+
 console.log(`\n全部通过：${passed} 项`);

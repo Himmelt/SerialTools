@@ -184,11 +184,15 @@ pub enum ExportFlag {
 
 // ── 模型 ────────────────────────────────────────────────────────────────
 
-/// 新增预设表单的局部状态；HEX 不属于当前会话的发送选项。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// 新增 / 编辑预设表单的局部状态；HEX 不属于当前会话的发送选项。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresetFormState {
     pub open: bool,
     pub hex: bool,
+    /// 正在编辑的预设 id；`None` 表示新增
+    pub editing: Option<String>,
+    /// 打开时需要回填到输入框的内容（名称 / 内容）；由外壳的 `sync_inputs` 消费一次
+    pub prefill: Option<(String, String)>,
 }
 
 impl PresetFormState {
@@ -199,6 +203,8 @@ impl PresetFormState {
     pub fn close(&mut self) {
         self.open = false;
         self.hex = false;
+        self.editing = None;
+        self.prefill = None;
     }
 }
 
@@ -2154,7 +2160,28 @@ impl AppModel {
 
     // ── 预设 / 历史 ────────────────────────────────────────────────────
 
+    /// 打开「新增预设」弹窗（输入框清空）。
     pub fn open_preset_form(&mut self, cx: &mut Context<Self>) {
+        self.preset_form.editing = None;
+        self.preset_form.hex = false;
+        self.preset_form.prefill = Some((String::new(), String::new()));
+        self.preset_form.open_form();
+        cx.notify();
+    }
+
+    /// 打开「编辑预设」弹窗：与新增同一个界面，输入框回填这一条的内容。
+    pub fn open_preset_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((name, text, hex)) = self.active().and_then(|s| {
+            s.presets
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| (p.name.clone().unwrap_or_default(), p.text.clone(), p.hex))
+        }) else {
+            return;
+        };
+        self.preset_form.editing = Some(id.to_string());
+        self.preset_form.hex = hex;
+        self.preset_form.prefill = Some((name, text));
         self.preset_form.open_form();
         cx.notify();
     }
@@ -2169,7 +2196,8 @@ impl AppModel {
         cx.notify();
     }
 
-    pub fn add_preset(&mut self, name: String, text: String, hex: bool, cx: &mut Context<Self>) {
+    /// 弹窗里的「添加 / 保存」：正在编辑就改那一条，否则新增一条。
+    pub fn save_preset(&mut self, name: String, text: String, hex: bool, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         if text.is_empty() {
             self.toast("预设内容不能为空", cx);
@@ -2180,15 +2208,30 @@ impl AppModel {
         } else {
             name.trim().to_string()
         };
-        let preset = Preset {
-            id: format!("p{}", util::now_ms()),
-            name: Some(name),
-            text,
-            hex,
-            eol: if hex { String::new() } else { "\\r\\n".into() },
-            checked: true,
-        };
-        self.patch_active(cx, |s| s.presets.push(preset));
+        match self.preset_form.editing.clone() {
+            Some(id) => {
+                let eol = if hex { String::new() } else { "\\r\\n".into() };
+                self.patch_active(cx, |s| {
+                    if let Some(p) = s.presets.iter_mut().find(|p| p.id == id) {
+                        p.name = Some(name.clone());
+                        p.text = text.clone();
+                        p.hex = hex;
+                        p.eol = eol.clone();
+                    }
+                });
+            }
+            None => {
+                let preset = Preset {
+                    id: format!("p{}", util::now_ms()),
+                    name: Some(name),
+                    text,
+                    hex,
+                    eol: if hex { String::new() } else { "\\r\\n".into() },
+                    checked: true,
+                };
+                self.patch_active(cx, |s| s.presets.push(preset));
+            }
+        }
         self.close_preset_form(cx);
     }
 
@@ -2548,6 +2591,8 @@ mod tests {
         form.close();
         assert!(!form.open);
         assert!(!form.hex);
+        assert!(form.editing.is_none());
+        assert!(form.prefill.is_none());
         assert_eq!(session.send.hex, session_hex_before);
     }
 

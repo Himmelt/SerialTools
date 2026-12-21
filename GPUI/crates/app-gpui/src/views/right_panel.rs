@@ -119,12 +119,14 @@ pub fn render_presets(model: &Entity<AppModel>, _inputs: &Rc<Inputs>, cx: &App) 
         .into_any_element()
 }
 
-/// 「新增预设」弹窗：名称 / 内容 / 按十六进制发送（对应 Tauri2 的 `PresetDialog`）。
+/// 「新增 / 编辑预设」弹窗：名称 / 内容 / 按十六进制发送（对应 Tauri2 的预设弹窗）。
 ///
-/// 预设卡右上角只留一个「＋」图标按钮，表单收在这里（与「自定义断帧」弹窗同一套结构）。
+/// 预设卡右上角只留一个「＋」图标按钮，条目里的铅笔按钮打开同一个界面（编辑态）。
 pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
-    let hex = model.read(cx).preset_form.hex;
+    let form = model.read(cx).preset_form.clone();
+    let hex = form.hex;
+    let editing = form.editing.is_some();
     let m_cancel = model.clone();
     let m_hex = model.clone();
 
@@ -162,7 +164,11 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.colors.text)
-                        .child("新增预设"),
+                        .child(if editing {
+                            "编辑预设"
+                        } else {
+                            "新增预设"
+                        }),
                 )
                 .child(
                     div().text_size(px(12.)).text_color(theme.colors.dim).child(
@@ -207,7 +213,7 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
                         .child(
                             StButton::new("preset-form-add")
                                 .primary()
-                                .label("添加")
+                                .label(if editing { "保存" } else { "添加" })
                                 .on_click(move |_, window, cx| {
                                     submit_preset_form(
                                         &m_add,
@@ -223,7 +229,7 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
         .into_any_element()
 }
 
-/// 预设表单「添加」与内容框 Enter 的共同提交路径。
+/// 预设弹窗「添加 / 保存」与内容框 Enter 的共同提交路径。
 pub fn submit_preset_form(
     model: &Entity<AppModel>,
     name_state: &Entity<gpui_kit::component::input::InputState>,
@@ -238,7 +244,7 @@ pub fn submit_preset_form(
         model.update(cx, |m, cx| m.toast("预设内容不能为空", cx));
         return;
     }
-    model.update(cx, |m, cx| m.add_preset(name, text, hex, cx));
+    model.update(cx, |m, cx| m.save_preset(name, text, hex, cx));
     name_state.update(cx, |state, cx| state.set_value("", window, cx));
     text_state.update(cx, |state, cx| state.set_value("", window, cx));
 }
@@ -257,6 +263,7 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
     let m_fill = model.clone();
     let m_send = model.clone();
     let m_loop = model.clone();
+    let m_edit = model.clone();
     let m_delete = model.clone();
     let pid = p.id.clone();
     let sid_owned = sid.to_string();
@@ -309,101 +316,152 @@ fn preset_row(model: &Entity<AppModel>, sid: &str, p: &Preset, cx: &App) -> AnyE
                 }),
         )
         .child(
+            // 右侧分两行：上面「HEX/TEXT 标签 + 一行内容」，下面一排图标按钮
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .flex()
                 .flex_col()
-                .gap(px(1.))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(badge(if p.hex { "HEX" } else { "TEXT" }, p.hex, cx))
+                        .when(looping, |this| this.child(badge("循环中", true, cx)))
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("preset-text-{pid}").into()))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .text_color(theme.colors.text)
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .child(preview)
+                                // 名称不在这一行显示，悬浮看
+                                .hint(name.clone()),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(4.))
                         .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.colors.text)
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .child(name.clone()),
+                            widgets::icon_button_with(
+                                ElementId::Name(format!("preset-fill-{pid}").into()),
+                                SharedString::from(format!("preset-fill-{pid}")),
+                                crate::icons::fill(16.),
+                                false,
+                                false,
+                                cx,
+                                {
+                                    let m_fill = m_fill.clone();
+                                    let fill_item = fill_item.clone();
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        m_fill.update(cx, |m, cx| m.fill_draft(&fill_item, cx));
+                                    }
+                                },
+                            )
+                            .hint("填充到发送框"),
                         )
-                        .child(badge(if p.hex { "HEX" } else { "TEXT" }, p.hex, cx))
-                        .when(looping, |this| this.child(badge("循环中", true, cx))),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.colors.dim_2)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(preview),
+                        .child(
+                            widgets::icon_button_with(
+                                ElementId::Name(format!("preset-send-{pid}").into()),
+                                SharedString::from(format!("preset-send-{pid}")),
+                                crate::icons::send(16.),
+                                false,
+                                false,
+                                cx,
+                                {
+                                    let m_send = m_send.clone();
+                                    let send_item = send_item.clone();
+                                    let sid_send = sid_send.clone();
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        m_send.update(cx, |m, cx| {
+                                            m.send_item(&sid_send, &send_item, cx)
+                                        });
+                                    }
+                                },
+                            )
+                            .hint("发送此预设"),
+                        )
+                        .child(
+                            widgets::icon_button_with(
+                                ElementId::Name(format!("preset-loop-{pid}").into()),
+                                SharedString::from(format!("preset-loop-{pid}")),
+                                if looping {
+                                    crate::icons::stop(16.)
+                                } else {
+                                    crate::icons::repeat(16.)
+                                },
+                                looping,
+                                false,
+                                cx,
+                                {
+                                    let m_loop = m_loop.clone();
+                                    let loop_item = loop_item.clone();
+                                    let sid_loop = sid_loop.clone();
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        m_loop.update(cx, |m, cx| {
+                                            m.toggle_loop(&sid_loop, &loop_item, cx)
+                                        });
+                                    }
+                                },
+                            )
+                            .hint(if looping {
+                                "停止循环发送"
+                            } else {
+                                "循环发送此预设"
+                            }),
+                        )
+                        .child(
+                            widgets::icon_button_with(
+                                ElementId::Name(format!("preset-edit-{pid}").into()),
+                                SharedString::from(format!("preset-edit-{pid}")),
+                                crate::icons::pencil(16.),
+                                false,
+                                false,
+                                cx,
+                                {
+                                    let m_edit = m_edit.clone();
+                                    let pid = pid.clone();
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        m_edit.update(cx, |m, cx| m.open_preset_edit(&pid, cx));
+                                    }
+                                },
+                            )
+                            .hint("编辑此预设"),
+                        )
+                        .child(
+                            widgets::icon_button_with(
+                                ElementId::Name(format!("preset-del-{pid}").into()),
+                                SharedString::from(format!("preset-del-{pid}")),
+                                crate::icons::delete(16.),
+                                false,
+                                false,
+                                cx,
+                                {
+                                    let m_delete = m_delete.clone();
+                                    let pid = pid.clone();
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        m_delete
+                                            .update(cx, |m, cx| m.request_remove_preset(&pid, cx));
+                                    }
+                                },
+                            )
+                            .hint("删除此预设"),
+                        ),
                 ),
         )
-        .child(
-            StButton::new(ElementId::Name(format!("preset-fill-{pid}").into()))
-                .small()
-                .kind(ButtonKind::Ghost)
-                .label("填")
-                .hint("填充到发送框")
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    m_fill.update(cx, |m, cx| m.fill_draft(&fill_item, cx));
-                }),
-        )
-        .child(
-            StButton::new(ElementId::Name(format!("preset-send-{pid}").into()))
-                .small()
-                .label("发送")
-                .hint("发送此预设")
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    m_send.update(cx, |m, cx| m.send_item(&sid_send, &send_item, cx));
-                }),
-        )
-        .child(
-            StButton::new(ElementId::Name(format!("preset-loop-{pid}").into()))
-                .small()
-                .kind(if looping {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Ghost
-                })
-                .label(if looping { "停止" } else { "循环" })
-                .hint(if looping {
-                    "停止循环发送"
-                } else {
-                    "循环发送此预设"
-                })
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    m_loop.update(cx, |m, cx| m.toggle_loop(&sid_loop, &loop_item, cx));
-                }),
-        )
-        .child({
-            let pid = pid.clone();
-            div()
-                .id(ElementId::Name(format!("preset-del-{pid}").into()))
-                .w(px(20.))
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.))
-                .text_size(px(12.))
-                .text_color(theme.colors.dim_2)
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.err))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    let pid = pid.clone();
-                    m_delete.update(cx, |m, cx| m.request_remove_preset(&pid, cx));
-                })
-                .child("✕")
-                .hint("删除此预设")
-        })
         .into_any_element()
 }
 

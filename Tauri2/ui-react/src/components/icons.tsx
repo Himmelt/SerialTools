@@ -50,7 +50,43 @@ export function AddIcon({ className }: IconProps) {
   );
 }
 
-/* 20px regular：工具按钮（刷新 / 铅笔）用。 */
+/** 填充到发送框（指向左侧的发送框）。 */
+export function FillIcon({ className }: IconProps) {
+  return (
+    <svg {...base} className={className}>
+      <path d="M10.73 19.8a.75.75 0 0 0 1.04-1.1l-6.25-5.95h14.73a.75.75 0 0 0 0-1.5H5.52l6.25-5.95a.75.75 0 0 0-1.04-1.1l-7.42 7.08a1 1 0 0 0 0 1.44z" />
+    </svg>
+  );
+}
+
+/** 发送一次。 */
+export function SendIcon({ className }: IconProps) {
+  return (
+    <svg {...base} className={className}>
+      <path d="M5.7 12 2.3 3.27a.75.75 0 0 1 .94-.98l.1.04 18 9c.51.26.54.97.1 1.28l-.1.06-18 9a.75.75 0 0 1-1.07-.85l.03-.1zL2.3 3.27zM4.4 4.54l2.61 6.7 6.63.01c.38 0 .7.28.74.65v.1c0 .38-.27.7-.64.74l-.1.01H7l-2.6 6.7L19.31 12z" />
+    </svg>
+  );
+}
+
+/** 循环发送。 */
+export function RepeatIcon({ className }: IconProps) {
+  return (
+    <svg {...base} className={className}>
+      <path d="m14.61 2.47-.08-.07a.75.75 0 0 0-.98.07l-.07.08c-.22.3-.2.72.07.98l1.97 1.98H8.27a6.51 6.51 0 0 0-4.58 10.92l.07.06q.2.18.49.18a.75.75 0 0 0 .6-1.2l-.2-.24A5 5 0 0 1 8.5 7.02h6.88l-1.83 1.84-.07.07c-.22.3-.2.72.07 1 .3.29.77.29 1.06 0l3.18-3.2.07-.08c.22-.3.2-.72-.07-.99zm5.62 5.1a.75.75 0 0 0-1.05 1.07 5.01 5.01 0 0 1-3.68 8.41H8.56l1.9-1.9.08-.1c.2-.26.2-.63 0-.9l-.08-.07-.08-.08a.75.75 0 0 0-.9.01l-.08.07-3.18 3.2-.07.08c-.2.26-.2.63 0 .9l.07.08 3.18 3.19.09.07c.29.22.7.2.97-.07s.3-.7.07-.99l-.07-.07-1.9-1.91h7.17A6.51 6.51 0 0 0 20.3 7.63z" />
+    </svg>
+  );
+}
+
+/** 删除。 */
+export function DeleteIcon({ className }: IconProps) {
+  return (
+    <svg {...base} className={className}>
+      <path d="M10 5h4a2 2 0 1 0-4 0M8.5 5a3.5 3.5 0 1 1 7 0h5.75a.75.75 0 0 1 0 1.5h-1.32l-1.17 12.11A3.75 3.75 0 0 1 15.03 22H8.97a3.75 3.75 0 0 1-3.73-3.39L4.07 6.5H2.75a.75.75 0 0 1 0-1.5zm2 4.75a.75.75 0 0 0-1.5 0v7.5a.75.75 0 0 0 1.5 0zM14.25 9c.41 0 .75.34.75.75v7.5a.75.75 0 0 1-1.5 0v-7.5c0-.41.34-.75.75-.75m-7.52 9.47a2.25 2.25 0 0 0 2.24 2.03h6.06c1.15 0 2.12-.88 2.24-2.03L18.42 6.5H5.58z" />
+    </svg>
+  );
+}
+
+/* 20px regular：工具按钮（刷新 / 铅笔 / 停止）用。 */
 const base20 = {
   viewBox: '0 0 20 20',
   width: 16,
@@ -58,6 +94,15 @@ const base20 = {
   fill: 'currentColor',
   'aria-hidden': true,
 } as const;
+
+/** 停止（循环发送进行中）。 */
+export function StopIcon({ className }: IconProps) {
+  return (
+    <svg {...base20} className={className}>
+      <path d="M4.5 3C3.67 3 3 3.67 3 4.5v11c0 .83.67 1.5 1.5 1.5h11c.83 0 1.5-.67 1.5-1.5v-11c0-.83-.67-1.5-1.5-1.5z" />
+    </svg>
+  );
+}
 
 /** 刷新（重新枚举串口）。 */
 export function RefreshIcon({ className }: IconProps) {

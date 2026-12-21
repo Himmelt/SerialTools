@@ -85,6 +85,8 @@ export interface Store {
   flushPersist: () => void;
   addPreset: (p: Omit<Preset, 'id'>) => void;
   removePreset: (id: string) => void;
+  /** 改一条预设（编辑弹窗里「保存」） */
+  updatePreset: (id: string, patch: Partial<Omit<Preset, 'id'>>) => void;
   togglePresetChecked: (id: string, checked: boolean) => void;
   loops: string[];
   toggleLoop: (sid: string, item: SendItem) => void;
@@ -1054,6 +1056,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setSessions((prev) =>
         prev.map((s) =>
           s.id === sid ? { ...s, presets: s.presets.filter((x) => x.id !== id) } : s
+        )
+      );
+    },
+    updatePreset: (id, patch) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sid
+            ? { ...s, presets: s.presets.map((x) => (x.id === id ? { ...x, ...patch } : x)) }
+            : s
         )
       );
     },

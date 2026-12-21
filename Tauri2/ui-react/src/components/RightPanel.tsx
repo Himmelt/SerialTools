@@ -4,7 +4,7 @@ import { PANE, type HistoryItem, type Preset, type SendItem } from '../types';
 import { fmtTs, itemKey } from '../utils';
 import { labelWidth } from '../layout';
 import { ConfirmDialog, FormDialog, IconButton, Switch } from './ui';
-import { AddIcon } from './icons';
+import { AddIcon, DeleteIcon, EditIcon, FillIcon, RepeatIcon, SendIcon, StopIcon } from './icons';
 
 /* 右侧表单的标签列宽（按本组最长标签算，见 layout.ts） */
 const PRESET_LBL = labelWidth(['名称', '内容']);
@@ -16,6 +16,7 @@ function ItemRow({
   checked,
   onToggleChecked,
   onDelete,
+  onEdit,
 }: {
   item: SendItem & { ts?: number };
   kind: 'preset' | 'history';
@@ -23,6 +24,7 @@ function ItemRow({
   checked?: boolean;
   onToggleChecked?: (v: boolean) => void;
   onDelete?: () => void;
+  onEdit?: () => void;
 }) {
   const { sendItem, toggleLoop, loops, patchSession, toast } = useStore();
   const key = `${sid}|${itemKey(item)}`;
@@ -37,15 +39,50 @@ function ItemRow({
     toast('已填充到发送窗口');
   };
 
-  return (
-    <div className={`item ${looping ? 'looping' : ''}`} title="双击填充到发送窗口" onDoubleClick={fill}>
-      {kind === 'preset' && (
+  /* 预设条目：左边居中勾选框，右边两行（上面「HEX/TEXT + 一行内容」，下面一排图标按钮） */
+  if (kind === 'preset') {
+    return (
+      <div
+        className={`item preset-item ${looping ? 'looping' : ''}`}
+        title="双击填充到发送窗口"
+        onDoubleClick={fill}
+      >
         <input
           type="checkbox"
           checked={!!checked}
           onChange={(e) => onToggleChecked?.(e.target.checked)}
         />
-      )}
+        <div className="preset-body">
+          <div className="preset-line">
+            <span className={`badge ${item.hex ? 'hex' : ''}`}>{item.hex ? 'HEX' : 'TEXT'}</span>
+            {looping && <span className="badge loop">循环中</span>}
+            <span className="preset-text" title={item.name || item.text}>
+              {item.hex ? item.text : `${item.text}${item.eol || ''}`}
+            </span>
+          </div>
+          <div className="preset-actions">
+            <IconButton icon={<FillIcon />} title="填充到发送框" onClick={fill} />
+            <IconButton
+              icon={<SendIcon />}
+              title="发送此预设"
+              onClick={() => void sendItem(sid, item)}
+            />
+            <IconButton
+              icon={looping ? <StopIcon /> : <RepeatIcon />}
+              title={looping ? '停止循环发送' : '循环发送此预设'}
+              active={looping}
+              onClick={() => toggleLoop(sid, item)}
+            />
+            <IconButton icon={<EditIcon />} title="编辑此预设" onClick={() => onEdit?.()} />
+            <IconButton icon={<DeleteIcon />} title="删除此预设" onClick={() => onDelete?.()} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`item ${looping ? 'looping' : ''}`} title="双击填充到发送窗口" onDoubleClick={fill}>
       <div className="meta">
         <div className="n">
           <span className="t">{item.name || item.text}</span>
@@ -67,11 +104,6 @@ function ItemRow({
       >
         {looping ? '停止' : '循环'}
       </button>
-      {kind === 'preset' && (
-        <button type="button" className="btn sm ghost" title="删除" onClick={onDelete}>
-          ✕
-        </button>
-      )}
     </div>
   );
 }
@@ -85,6 +117,7 @@ export function RightPanel() {
     clearHistory,
     addPreset,
     removePreset,
+    updatePreset,
     togglePresetChecked,
     sendItem,
   } = useStore();
@@ -93,6 +126,8 @@ export function RightPanel() {
   const [name, setName] = useState('');
   const [text, setText] = useState('');
   const [hex, setHex] = useState(false);
+  /** 正在编辑的预设；null = 新增 */
+  const [editing, setEditing] = useState<Preset | null>(null);
   const [deleting, setDeleting] = useState<Preset | null>(null);
   const [sendingAll, setSendingAll] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
@@ -106,13 +141,43 @@ export function RightPanel() {
   const presets = active?.presets ?? [];
   const checkedCount = presets.filter((p) => p.checked).length;
 
-  const submitPreset = () => {
-    if (!text.trim()) return;
-    addPreset({ name: name.trim() || text.trim().slice(0, 16), text: text.trim(), hex, eol: hex ? '' : '\\r\\n', checked: true });
+  const closeDialog = () => {
+    setFormOpen(false);
+    setEditing(null);
+  };
+
+  /** 打开「新增预设」弹窗（输入框清空） */
+  const openAdd = () => {
+    setEditing(null);
     setName('');
     setText('');
     setHex(false);
-    setFormOpen(false);
+    setFormOpen(true);
+  };
+
+  /** 打开「编辑预设」弹窗：与新增同一个界面，回填这一条的内容 */
+  const openEdit = (p: Preset) => {
+    setEditing(p);
+    setName(p.name ?? '');
+    setText(p.text);
+    setHex(p.hex);
+    setFormOpen(true);
+  };
+
+  const submitPreset = () => {
+    if (!text.trim()) return;
+    const value = {
+      name: name.trim() || text.trim().slice(0, 16),
+      text: text.trim(),
+      hex,
+      eol: hex ? '' : '\\r\\n',
+    };
+    if (editing) updatePreset(editing.id, value);
+    else addPreset({ ...value, checked: true });
+    setName('');
+    setText('');
+    setHex(false);
+    closeDialog();
   };
 
   const sendAll = async () => {
@@ -174,7 +239,7 @@ export function RightPanel() {
         <div className="card-h">
           <h4>发送预设</h4>
           {/* 右上角只留一个「新增」图标按钮，说明走悬浮气泡 */}
-          <IconButton icon={<AddIcon />} title="新增预设" onClick={() => setFormOpen(true)} />
+          <IconButton icon={<AddIcon />} title="新增预设" onClick={openAdd} />
         </div>
         <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
           <div className="list">
@@ -188,6 +253,7 @@ export function RightPanel() {
                 checked={p.checked}
                 onToggleChecked={(v) => togglePresetChecked(p.id, v)}
                 onDelete={() => setDeleting(p)}
+                onEdit={() => openEdit(p)}
               />
             ))}
           </div>
@@ -233,19 +299,19 @@ export function RightPanel() {
         </div>
       </section>
 
-      {/* 新增预设：收在弹窗里（预设卡右上角只留一个「＋」图标按钮） */}
+      {/* 新增 / 编辑预设：同一个弹窗（预设卡右上角「＋」新增，条目里的铅笔编辑） */}
       <FormDialog
         open={formOpen}
-        onClose={() => setFormOpen(false)}
-        title="新增预设"
+        onClose={closeDialog}
+        title={editing ? '编辑预设' : '新增预设'}
         description="内容为要发送的文本或十六进制字节串；名称留空时取内容前 16 个字符。"
         actions={
           <>
-            <button type="button" className="btn sm ghost" onClick={() => setFormOpen(false)}>
+            <button type="button" className="btn sm ghost" onClick={closeDialog}>
               取消
             </button>
             <button type="button" className="btn sm primary" onClick={submitPreset}>
-              添加
+              {editing ? '保存' : '添加'}
             </button>
           </>
         }

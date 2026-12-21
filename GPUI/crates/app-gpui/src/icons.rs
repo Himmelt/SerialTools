@@ -127,6 +127,33 @@ pub fn refresh(size: f32) -> Svg {
     glyph(ARROW_CLOCKWISE, size)
 }
 
+// ── 预设条目（24×24）────────────────────────────────────────────────────
+
+const ARROW_LEFT: &[u8] = include_bytes!("../assets/fluent/arrow-left.svg");
+const SEND: &[u8] = include_bytes!("../assets/fluent/send.svg");
+const ARROW_REPEAT_ALL: &[u8] = include_bytes!("../assets/fluent/arrow-repeat-all.svg");
+const DELETE: &[u8] = include_bytes!("../assets/fluent/delete.svg");
+
+/// 填充到发送框。
+pub fn fill(size: f32) -> Svg {
+    glyph(ARROW_LEFT, size)
+}
+
+/// 发送一次。
+pub fn send(size: f32) -> Svg {
+    glyph(SEND, size)
+}
+
+/// 循环发送。
+pub fn repeat(size: f32) -> Svg {
+    glyph(ARROW_REPEAT_ALL, size)
+}
+
+/// 删除。
+pub fn delete(size: f32) -> Svg {
+    glyph(DELETE, size)
+}
+
 /// 铅笔（切换到自定义输入）。
 pub fn pencil(size: f32) -> Svg {
     glyph(EDIT, size)
