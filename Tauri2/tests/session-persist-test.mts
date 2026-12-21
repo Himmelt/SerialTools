@@ -178,4 +178,50 @@ check('完全没有快照时创建一个默认实例', () => {
   assert.equal(out[0].presets.length, 1);
 });
 
+check('条目自带的发送设置：旧配置缺字段时逐条补默认值', () => {
+  const legacy = [
+    {
+      name: 'COM1',
+      tab: 'serial' as const,
+      params: serialParams('COM1', '115200'),
+      /* 旧预设 / 旧历史都没有发送设置 */
+      presets: [{ id: 'a', name: '旧预设', text: 'AT', hex: false, eol: '\\r\\n', checked: true }],
+      history: [{ key: 'T:AT|\\r\\n', text: 'AT', hex: false, eol: '\\r\\n', ts: 1 }],
+    },
+  ];
+  const out = restoreSessions(legacy as never[], []);
+  const p = out[0].presets[0];
+  const h = out[0].history[0];
+  for (const it of [p, h]) {
+    assert.equal(it.useRecvEncoding, true);
+    assert.equal(it.encoding, 'utf-8');
+    assert.equal(it.newline, '\\n');
+    assert.equal(it.loopMs, 1000);
+  }
+});
+
+check('条目自带的发送设置：已有的值原样保留', () => {
+  const s = makeSession('COM1', 'serial', serialParams('COM1', '115200'), undefined, {
+    presets: [
+      {
+        id: 'a',
+        name: '带设置',
+        text: 'AT',
+        hex: false,
+        eol: '',
+        useRecvEncoding: false,
+        encoding: 'gbk',
+        newline: '\\r\\n',
+        loopMs: 250,
+        checked: true,
+      },
+    ],
+    history: [],
+  });
+  assert.equal(s.presets[0].useRecvEncoding, false);
+  assert.equal(s.presets[0].encoding, 'gbk');
+  assert.equal(s.presets[0].newline, '\\r\\n');
+  assert.equal(s.presets[0].loopMs, 250);
+});
+
 console.log(`\n全部通过：${passed} 项`);

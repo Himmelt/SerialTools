@@ -122,11 +122,23 @@ export interface Session {
   history: HistoryItem[];
 }
 
+/**
+ * 一条可发送条目（预设 / 历史）自带的发送设置。
+ * 发送与循环都只认条目自己的这套设置，不再读发送卡的当前值。
+ */
 export interface SendItem {
   name?: string;
   text: string;
   hex: boolean;
   eol: string;
+  /** 发送沿用接收编码（默认开）；关闭后改用下面的 encoding */
+  useRecvEncoding: boolean;
+  /** 独立的发送编码（useRecvEncoding 关闭时生效） */
+  encoding: string;
+  /** 文本内换行的转换目标（\r / \n / \r\n）；默认 \n = 保持现状 */
+  newline: string;
+  /** 循环发送间隔（毫秒） */
+  loopMs: number;
 }
 
 export interface Preset extends SendItem {
@@ -421,9 +433,42 @@ export const DEFAULT_SETTINGS: Settings = {
   invisTagBg: '#3b2f14',
   sendHeight: 170,
   presets: [
-    { id: 'p1', name: '查询版本', text: 'AT+VERSION?', hex: false, eol: '\\r\\n', checked: true },
-    { id: 'p2', name: '读状态', text: 'AT+STATUS?', hex: false, eol: '\\r\\n', checked: true },
-    { id: 'p3', name: '读保持寄存器', text: '01 03 00 00 00 02 C4 0B', hex: true, eol: '', checked: true },
+    {
+      id: 'p1',
+      name: '查询版本',
+      text: 'AT+VERSION?',
+      hex: false,
+      eol: '\\r\\n',
+      useRecvEncoding: true,
+      encoding: 'utf-8',
+      newline: '\\n',
+      loopMs: 1000,
+      checked: true,
+    },
+    {
+      id: 'p2',
+      name: '读状态',
+      text: 'AT+STATUS?',
+      hex: false,
+      eol: '\\r\\n',
+      useRecvEncoding: true,
+      encoding: 'utf-8',
+      newline: '\\n',
+      loopMs: 1000,
+      checked: true,
+    },
+    {
+      id: 'p3',
+      name: '读保持寄存器',
+      text: '01 03 00 00 00 02 C4 0B',
+      hex: true,
+      eol: '',
+      useRecvEncoding: true,
+      encoding: 'utf-8',
+      newline: '\\n',
+      loopMs: 1000,
+      checked: true,
+    },
   ],
   sessions: [],
   activeIndex: 0,

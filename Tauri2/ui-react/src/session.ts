@@ -10,6 +10,7 @@ import type {
   HistoryItem,
   Preset,
   RecvOptions,
+  SendItem,
   SendOptions,
   Session,
   SessionParams,
@@ -27,6 +28,30 @@ function uid(prefix = 'id'): string {
 
 /** 每个实例保留的历史发送条数上限 */
 export const HIST_LIMIT = 20;
+
+/** 条目自带的发送设置的默认值（旧配置缺字段时逐条补齐） */
+export const DEFAULT_ITEM_SEND = {
+  useRecvEncoding: true,
+  encoding: 'utf-8',
+  newline: '\\n',
+  loopMs: 1000,
+} as const;
+
+/**
+ * 给一条预设 / 历史补齐发送设置。
+ * 旧配置里没有这些字段（或是坏值），逐条补默认值，
+ * 避免发送时读到 undefined 把编码 / 换行 / 循环间隔搞乱。
+ */
+export function normalizeSendItem<T extends Partial<SendItem>>(it: T): T & SendItem {
+  const loopMs = Number((it as { loopMs?: unknown }).loopMs);
+  return {
+    ...it,
+    useRecvEncoding: it.useRecvEncoding ?? DEFAULT_ITEM_SEND.useRecvEncoding,
+    encoding: it.encoding || DEFAULT_ITEM_SEND.encoding,
+    newline: it.newline || DEFAULT_ITEM_SEND.newline,
+    loopMs: Number.isFinite(loopMs) && loopMs > 0 ? Math.round(loopMs) : DEFAULT_ITEM_SEND.loopMs,
+  } as T & SendItem;
+}
 
 export function defaultParams(): SessionParams {
   return {
@@ -145,9 +170,9 @@ export function makeSession(
     recv,
     send,
     draft: saved?.draft ?? '',
-    /* 预设与历史做浅拷贝，避免多个实例共享同一数组引用 */
-    presets: (saved?.presets ?? []).map((p) => ({ ...p })),
-    history: (saved?.history ?? []).slice(0, HIST_LIMIT),
+    /* 预设与历史做浅拷贝，避免多个实例共享同一数组引用；逐条补齐发送设置 */
+    presets: (saved?.presets ?? []).map((p) => ({ ...normalizeSendItem(p) })),
+    history: (saved?.history ?? []).slice(0, HIST_LIMIT).map((h) => ({ ...normalizeSendItem(h) })),
   };
 }
 

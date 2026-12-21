@@ -7,7 +7,7 @@
 //! （`set_value` 不触发 `Change` 事件），**控件 → 模型**通过订阅 `InputEvent::Change`
 //! 与 `SelectEvent::Confirm` 完成。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputState, TextareaState};
@@ -157,6 +157,8 @@ pub struct Inputs {
     pub preset_name: Entity<InputState>,
     /// 新增预设：内容
     pub preset_text: Entity<InputState>,
+    /// 预设弹窗：这条自己的循环间隔（秒）
+    pub preset_loop_ms: Entity<InputState>,
     /// 主题色十六进制输入
     pub accent: Entity<InputState>,
     /// 波特率自定义输入（铅笔按钮打开时显示，铅笔按钮在左栏）
@@ -171,6 +173,16 @@ pub struct Inputs {
     /// 发送编码下拉的锁定标记：「使用接收编码」开启时发送编码不生效，下拉置灰。
     pub send_enc_locked: Rc<Cell<bool>>,
 
+    /// 预设弹窗里编码下拉的锁定标记：「使用接收编码」开启时置灰。
+    pub preset_enc_locked: Rc<Cell<bool>>,
+
+    /// 预设卡整张的窗口 bounds（窗口坐标）：历史条目拖到它上面就算「存为预设」。
+    pub preset_card_bounds: Rc<Cell<Bounds<Pixels>>>,
+
+    /// 预设各行的窗口上下边界 `(id, top, bottom)`，每帧由行的 `on_prepaint` 重新收集，
+    /// 拖动排序时用它把指针位置换算成落点下标。
+    pub preset_row_bounds: Rc<RefCell<Vec<(String, f32, f32)>>>,
+
     pub port: Entity<StSelectState>,
     pub baud: Entity<StSelectState>,
     pub data_bits: Entity<StSelectState>,
@@ -184,6 +196,12 @@ pub struct Inputs {
     pub eol: Entity<StSelectState>,
     /// 发送框内换行的转换目标（\r / \n / \r\n）
     pub newline: Entity<StSelectState>,
+    /// 预设弹窗：这条自己的编码
+    pub preset_encoding: Entity<StSelectState>,
+    /// 预设弹窗：这条自己的结尾
+    pub preset_eol: Entity<StSelectState>,
+    /// 预设弹窗：这条自己的换行符
+    pub preset_newline: Entity<StSelectState>,
 }
 
 impl Inputs {
@@ -195,6 +213,7 @@ impl Inputs {
         );
         let conn_locked = Rc::new(Cell::new(false));
         let send_enc_locked = Rc::new(Cell::new(false));
+        let preset_enc_locked = Rc::new(Cell::new(false));
 
         Self {
             draft,
@@ -210,10 +229,14 @@ impl Inputs {
             custom_end: text_state(window, cx, "如 0D 0A"),
             preset_name: text_state(window, cx, "例如：读状态"),
             preset_text: text_state(window, cx, "AT+STATUS? 或 01 03 00 00"),
+            preset_loop_ms: seconds_state(window, cx, "1", 10, 60_000, 100),
             accent: text_state(window, cx, "#5b4be0"),
             baud_custom: text_state(window, cx, "自定义波特率"),
             conn_locked: conn_locked.clone(),
             send_enc_locked: send_enc_locked.clone(),
+            preset_enc_locked: preset_enc_locked.clone(),
+            preset_card_bounds: Rc::new(Cell::new(Bounds::default())),
+            preset_row_bounds: Rc::new(RefCell::new(Vec::new())),
             port: new_select_state(Vec::new(), None, Some(conn_locked.clone()), cx),
             baud: new_select_state(baud_options(""), None, Some(conn_locked.clone()), cx),
             data_bits: new_select_state(data_bit_options(), None, Some(conn_locked.clone()), cx),
@@ -230,6 +253,14 @@ impl Inputs {
             ),
             eol: new_select_state(eol_options(), None, None, cx),
             newline: new_select_state(newline_options(), None, None, cx),
+            preset_encoding: new_select_state(
+                encoding_options(),
+                None,
+                Some(preset_enc_locked.clone()),
+                cx,
+            ),
+            preset_eol: new_select_state(eol_options(), None, None, cx),
+            preset_newline: new_select_state(newline_options(), None, None, cx),
             local_host: new_select_state(
                 local_ip_options("", &[]),
                 Some(""),

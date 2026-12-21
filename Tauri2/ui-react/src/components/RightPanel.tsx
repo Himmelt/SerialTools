@@ -1,34 +1,93 @@
-import { useRef, useState, type CSSProperties } from 'react';
+import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore } from '../store';
 import { PANE, type HistoryItem, type Preset, type SendItem } from '../types';
-import { fmtTs, itemKey } from '../utils';
+import { itemKey } from '../utils';
 import { labelWidth } from '../layout';
-import { ConfirmDialog, FormDialog, IconButton, Switch } from './ui';
+import { ConfirmDialog, FormDialog, IconButton, NumberField, Select, Switch } from './ui';
 import { AddIcon, DeleteIcon, EditIcon, FillIcon, RepeatIcon, SendIcon, StopIcon } from './icons';
 
 /* 右侧表单的标签列宽（按本组最长标签算，见 layout.ts） */
 const PRESET_LBL = labelWidth(['名称', '内容']);
+/* 弹窗里的标签列宽：同一组（名称 / 内容 / 编码 / 换行符 / 结尾 / 间隔）共用一个宽度 */
+const DLG_LBL = labelWidth(['名称', '内容', '编码', '换行符', '结尾', '间隔']);
+
+/* 候选与发送卡保持一致 */
+const ENCODINGS = [
+  { value: 'ascii', label: 'ASCII' },
+  { value: 'utf-8', label: 'UTF8' },
+  { value: 'gbk', label: 'GBK' },
+  { value: 'big5', label: 'BIG5' },
+];
+const NEWLINES = [
+  { value: '\\r', label: '\\r' },
+  { value: '\\n', label: '\\n' },
+  { value: '\\r\\n', label: '\\r\\n' },
+];
+const EOLS = [
+  { value: '', label: '无' },
+  { value: '\\r', label: '\\r' },
+  { value: '\\n', label: '\\n' },
+  { value: '\\r\\n', label: '\\r\\n' },
+];
+
+/** 新增条目的默认发送设置（与 session.ts 的 DEFAULT_ITEM_SEND 一致） */
+const NEW_ITEM = {
+  hex: false,
+  eol: '\\r\\n',
+  useRecvEncoding: true,
+  encoding: 'utf-8',
+  newline: '\\n',
+  loopMs: 1000,
+};
+
+/** 正在编辑的条目：预设按 id 定位，历史按 key 定位 */
+type EditTarget =
+  | { kind: 'preset'; id: string }
+  | { kind: 'history'; key: string };
+
+type DeleteTarget = { kind: 'preset' | 'history'; ref: string; label: string };
+
+/** 第一行文本：名称非空时显示名称，否则显示内容（HEX 不带结尾，文本带上结尾） */
+function itemLabel(item: SendItem): string {
+  const name = item.name?.trim();
+  if (name) return name;
+  return item.hex ? item.text : `${item.text}${item.eol || ''}`;
+}
 
 function ItemRow({
   item,
   kind,
   sid,
   checked,
+  dragging,
+  canClick,
   onToggleChecked,
   onDelete,
   onEdit,
+  onRowPointerDown,
 }: {
   item: SendItem & { ts?: number };
   kind: 'preset' | 'history';
   sid: string;
   checked?: boolean;
+  /** 这一行正在被拖动（淡化） */
+  dragging?: boolean;
+  /** 刚拖完的那一下 click / dblclick 要忽略 */
+  canClick: () => boolean;
   onToggleChecked?: (v: boolean) => void;
   onDelete?: () => void;
   onEdit?: () => void;
+  onRowPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
   const { sendItem, toggleLoop, loops, patchSession, toast } = useStore();
   const key = `${sid}|${itemKey(item)}`;
   const looping = loops.includes(key);
+
+  /** 拖动刚结束时忽略这一次点击，避免误触发送 / 编辑 */
+  const guard = (fn: () => void) => () => {
+    if (!canClick()) return;
+    fn();
+  };
 
   const fill = () => {
     patchSession(sid, (s) => ({
@@ -39,71 +98,59 @@ function ItemRow({
     toast('已填充到发送窗口');
   };
 
-  /* 预设条目：左边居中勾选框，右边两行（上面「HEX/TEXT + 一行内容」，下面一排图标按钮） */
-  if (kind === 'preset') {
-    return (
-      <div
-        className={`item preset-item ${looping ? 'looping' : ''}`}
-        title="双击填充到发送窗口"
-        onDoubleClick={fill}
-      >
+  const label = itemLabel(item);
+
+  /* 预设与历史同一种两行布局：左边居中勾选框（仅预设），右边「标签行 + 图标按钮行」 */
+  return (
+    <div
+      className={`item preset-item ${looping ? 'looping' : ''} ${dragging ? 'dragging' : ''}`}
+      title="双击填充到发送窗口"
+      onDoubleClick={guard(fill)}
+      onPointerDown={onRowPointerDown}
+    >
+      {kind === 'preset' && (
         <input
           type="checkbox"
           checked={!!checked}
-          onChange={(e) => onToggleChecked?.(e.target.checked)}
+          onChange={(e) => {
+            if (!canClick()) return;
+            onToggleChecked?.(e.target.checked);
+          }}
         />
-        <div className="preset-body">
-          <div className="preset-line">
-            <span className={`badge ${item.hex ? 'hex' : ''}`}>{item.hex ? 'HEX' : 'TEXT'}</span>
-            {looping && <span className="badge loop">循环中</span>}
-            <span className="preset-text" title={item.name || item.text}>
-              {item.hex ? item.text : `${item.text}${item.eol || ''}`}
-            </span>
-          </div>
-          <div className="preset-actions">
-            <IconButton icon={<FillIcon />} title="填充到发送框" onClick={fill} />
-            <IconButton
-              icon={<SendIcon />}
-              title="发送此预设"
-              onClick={() => void sendItem(sid, item)}
-            />
-            <IconButton
-              icon={looping ? <StopIcon /> : <RepeatIcon />}
-              title={looping ? '停止循环发送' : '循环发送此预设'}
-              active={looping}
-              onClick={() => toggleLoop(sid, item)}
-            />
-            <IconButton icon={<EditIcon />} title="编辑此预设" onClick={() => onEdit?.()} />
-            <IconButton icon={<DeleteIcon />} title="删除此预设" onClick={() => onDelete?.()} />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className={`item ${looping ? 'looping' : ''}`} title="双击填充到发送窗口" onDoubleClick={fill}>
-      <div className="meta">
-        <div className="n">
-          <span className="t">{item.name || item.text}</span>
+      )}
+      <div className="preset-body">
+        <div className="preset-line">
           <span className={`badge ${item.hex ? 'hex' : ''}`}>{item.hex ? 'HEX' : 'TEXT'}</span>
           {looping && <span className="badge loop">循环中</span>}
-          {kind === 'history' && item.ts != null && (
-            <span className="time">{fmtTs(item.ts).slice(0, 8)}</span>
-          )}
+          <span className="preset-text" title={label}>
+            {label}
+          </span>
         </div>
-        <div className="v">{item.hex ? item.text : `${item.text}${item.eol || ''}`}</div>
+        <div className="preset-actions">
+          <IconButton icon={<FillIcon />} title="填充到发送框" onClick={guard(fill)} />
+          <IconButton
+            icon={<SendIcon />}
+            title="发送此预设"
+            onClick={guard(() => void sendItem(sid, item))}
+          />
+          <IconButton
+            icon={looping ? <StopIcon /> : <RepeatIcon />}
+            title={looping ? '停止循环发送' : '循环发送此预设'}
+            active={looping}
+            onClick={guard(() => toggleLoop(sid, item))}
+          />
+          <IconButton
+            icon={<EditIcon />}
+            title={kind === 'preset' ? '编辑此预设' : '编辑'}
+            onClick={guard(() => onEdit?.())}
+          />
+          <IconButton
+            icon={<DeleteIcon />}
+            title={kind === 'preset' ? '删除此预设' : '删除'}
+            onClick={guard(() => onDelete?.())}
+          />
+        </div>
       </div>
-      <button type="button" className="btn sm" onClick={() => void sendItem(sid, item)}>
-        发送一次
-      </button>
-      <button
-        type="button"
-        className={`btn sm ${looping ? 'primary' : 'ghost'}`}
-        onClick={() => toggleLoop(sid, item)}
-      >
-        {looping ? '停止' : '循环'}
-      </button>
     </div>
   );
 }
@@ -119,20 +166,50 @@ export function RightPanel() {
     removePreset,
     updatePreset,
     togglePresetChecked,
+    reorderPresets,
+    updateHistory,
+    removeHistory,
+    moveHistoryToPreset,
     sendItem,
+    toast,
   } = useStore();
 
   const [formOpen, setFormOpen] = useState(false);
   const [name, setName] = useState('');
   const [text, setText] = useState('');
   const [hex, setHex] = useState(false);
-  /** 正在编辑的预设；null = 新增 */
-  const [editing, setEditing] = useState<Preset | null>(null);
-  const [deleting, setDeleting] = useState<Preset | null>(null);
+  const [useRecvEncoding, setUseRecvEncoding] = useState(true);
+  const [encoding, setEncoding] = useState('utf-8');
+  const [newline, setNewline] = useState('\\n');
+  const [eol, setEol] = useState('\\r\\n');
+  const [loopMs, setLoopMs] = useState(1000);
+  /** 正在编辑的条目；null = 新增 */
+  const [editing, setEditing] = useState<EditTarget | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [sendingAll, setSendingAll] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
+  /** 正在拖动的行（用于淡化） */
+  const [dragRow, setDragRow] = useState<{ kind: 'preset' | 'history'; ref: string } | null>(null);
+  /** 历史条目拖到了预设卡上方（视觉反馈） */
+  const [overPresetCard, setOverPresetCard] = useState(false);
+
   const topRef = useRef<HTMLElement | null>(null);
   const botRef = useRef<HTMLElement | null>(null);
+  const presetListRef = useRef<HTMLDivElement | null>(null);
+  /** 本次拖动的会话状态（跨事件回调用，避免闭包读到旧值） */
+  const dragRef = useRef<{
+    kind: 'preset' | 'history';
+    /** 预设：当前所在下标（实时换位后跟着变）；历史：key */
+    index: number;
+    ref: string;
+    active: boolean;
+    sx: number;
+    sy: number;
+    overCard: boolean;
+  } | null>(null);
+  /** 拖动结束的时刻：这一下 click / dblclick 要忽略 */
+  const dragEndAt = useRef(0);
+  const canClick = () => Date.now() - dragEndAt.current > 250;
 
   const ratio = dragRatio ?? settings.presetRatio;
 
@@ -146,37 +223,55 @@ export function RightPanel() {
     setEditing(null);
   };
 
+  const resetForm = () => {
+    setName('');
+    setText('');
+    setHex(NEW_ITEM.hex);
+    setUseRecvEncoding(NEW_ITEM.useRecvEncoding);
+    setEncoding(NEW_ITEM.encoding);
+    setNewline(NEW_ITEM.newline);
+    setEol(NEW_ITEM.eol);
+    setLoopMs(NEW_ITEM.loopMs);
+  };
+
   /** 打开「新增预设」弹窗（输入框清空） */
   const openAdd = () => {
     setEditing(null);
-    setName('');
-    setText('');
-    setHex(false);
+    resetForm();
     setFormOpen(true);
   };
 
-  /** 打开「编辑预设」弹窗：与新增同一个界面，回填这一条的内容 */
-  const openEdit = (p: Preset) => {
-    setEditing(p);
-    setName(p.name ?? '');
-    setText(p.text);
-    setHex(p.hex);
+  /** 打开「编辑预设」弹窗：与新增同一个界面，回填这一条的发送设置 */
+  const openEdit = (it: Preset | HistoryItem) => {
+    setEditing('id' in it ? { kind: 'preset', id: it.id } : { kind: 'history', key: it.key });
+    setName(it.name ?? '');
+    setText(it.text);
+    setHex(it.hex);
+    setUseRecvEncoding(it.useRecvEncoding);
+    setEncoding(it.encoding);
+    setNewline(it.newline);
+    setEol(it.eol);
+    setLoopMs(it.loopMs);
     setFormOpen(true);
   };
 
   const submitPreset = () => {
     if (!text.trim()) return;
     const value = {
-      name: name.trim() || text.trim().slice(0, 16),
+      /* 名称留空就留空：条目首行会退回显示内容 */
+      name: name.trim() || undefined,
       text: text.trim(),
       hex,
-      eol: hex ? '' : '\\r\\n',
+      eol,
+      useRecvEncoding,
+      encoding,
+      newline,
+      loopMs: Math.max(10, Math.round(loopMs)),
     };
-    if (editing) updatePreset(editing.id, value);
+    if (editing?.kind === 'preset') updatePreset(editing.id, value);
+    else if (editing?.kind === 'history') updateHistory(editing.key, value);
     else addPreset({ ...value, checked: true });
-    setName('');
-    setText('');
-    setHex(false);
+    resetForm();
     closeDialog();
   };
 
@@ -192,6 +287,95 @@ export function RightPanel() {
     } finally {
       setSendingAll(false);
     }
+  };
+
+  /* ---------------- 条目拖拽（pointer 事件） ---------------- */
+
+  /**
+   * 落点下标：按各行的 getBoundingClientRect 找 y 落在哪一行之间。
+   * 列表在滚动容器里，所以不量容器偏移，直接量每一行。
+   */
+  const indexAt = (list: HTMLElement | null, y: number): number => {
+    if (!list) return -1;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>(':scope > .item'));
+    if (!rows.length) return -1;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i].getBoundingClientRect();
+      if (y < r.top + r.height / 2) return i;
+    }
+    return rows.length - 1;
+  };
+
+  const inPresetCard = (x: number, y: number): boolean => {
+    const card = topRef.current?.getBoundingClientRect();
+    if (!card) return false;
+    return x >= card.left && x <= card.right && y >= card.top && y <= card.bottom;
+  };
+
+  /**
+   * 按下条目开始监听拖动：
+   * - 预设：拖动过程中按落点实时换位（reorderPresets）；
+   * - 历史：拖到预设卡片区域内松手 = 移动（在预设末尾新增并从历史删除）。
+   * 按在按钮 / 勾选框上不算拖动；位移不足 4px 也不算（保住双击填充）。
+   */
+  const startRowDrag = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    kind: 'preset' | 'history',
+    index: number,
+    ref: string
+  ) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, label')) return;
+    dragRef.current = { kind, index, ref, active: false, sx: e.clientX, sy: e.clientY, overCard: false };
+
+    const onMove = (ev: PointerEvent) => {
+      const st = dragRef.current;
+      if (!st) return;
+      if (!st.active) {
+        if (Math.hypot(ev.clientX - st.sx, ev.clientY - st.sy) < 4) return;
+        st.active = true;
+        setDragRow({ kind: st.kind, ref: st.ref });
+      }
+      if (st.kind === 'preset') {
+        const to = indexAt(presetListRef.current, ev.clientY);
+        if (to >= 0 && to !== st.index) {
+          reorderPresets(st.index, to);
+          st.index = to;
+        }
+        if (st.overCard) {
+          st.overCard = false;
+          setOverPresetCard(false);
+        }
+      } else {
+        const over = inPresetCard(ev.clientX, ev.clientY);
+        if (over !== st.overCard) {
+          st.overCard = over;
+          setOverPresetCard(over);
+        }
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const st = dragRef.current;
+      dragRef.current = null;
+      setDragRow(null);
+      setOverPresetCard(false);
+      if (!st || !st.active) return;
+      /* 刚拖完：这一下 click / dblclick 不算 */
+      dragEndAt.current = Date.now();
+      if (st.kind === 'history' && st.overCard) {
+        moveHistoryToPreset(st.ref);
+        toast('已移动到发送预设');
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   /* 预设区 / 历史区之间的横线：按比例分配高度，两边都保留最小高度 */
@@ -232,7 +416,7 @@ export function RightPanel() {
   return (
     <aside className="col right">
       <section
-        className="card rcard"
+        className={`card rcard ${overPresetCard ? 'drop-over' : ''}`}
         ref={topRef}
         style={{ flex: ratio, minHeight: PANE.presetMinH }}
       >
@@ -242,18 +426,21 @@ export function RightPanel() {
           <IconButton icon={<AddIcon />} title="新增预设" onClick={openAdd} />
         </div>
         <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
-          <div className="list">
+          <div className="list" ref={presetListRef}>
             {presets.length === 0 && <div className="empty">暂无预设，点右上角的「＋」添加</div>}
-            {presets.map((p) => (
+            {presets.map((p, i) => (
               <ItemRow
                 key={p.id}
                 item={p}
                 kind="preset"
                 sid={sid}
                 checked={p.checked}
+                dragging={dragRow?.kind === 'preset' && dragRow.ref === p.id}
+                canClick={canClick}
                 onToggleChecked={(v) => togglePresetChecked(p.id, v)}
-                onDelete={() => setDeleting(p)}
+                onDelete={() => setDeleting({ kind: 'preset', ref: p.id, label: p.name || p.text })}
                 onEdit={() => openEdit(p)}
+                onRowPointerDown={(e) => startRowDrag(e, 'preset', i, p.id)}
               />
             ))}
           </div>
@@ -292,7 +479,17 @@ export function RightPanel() {
               <div className="empty">发送过的内容会自动出现在这里（自动去重）</div>
             )}
             {history.map((h: HistoryItem) => (
-              <ItemRow key={h.key} item={h} kind="history" sid={sid} />
+              <ItemRow
+                key={h.key}
+                item={h}
+                kind="history"
+                sid={sid}
+                dragging={dragRow?.kind === 'history' && dragRow.ref === h.key}
+                canClick={canClick}
+                onDelete={() => setDeleting({ kind: 'history', ref: h.key, label: h.name || h.text })}
+                onEdit={() => openEdit(h)}
+                onRowPointerDown={(e) => startRowDrag(e, 'history', -1, h.key)}
+              />
             ))}
           </div>
           <div className="hint">最近 {history.length} / 20 条 · 双击填充到发送窗口</div>
@@ -304,7 +501,7 @@ export function RightPanel() {
         open={formOpen}
         onClose={closeDialog}
         title={editing ? '编辑预设' : '新增预设'}
-        description="内容为要发送的文本或十六进制字节串；名称留空时取内容前 16 个字符。"
+        description="内容为要发送的文本或十六进制字节串；名称留空时条目首行显示内容。每条自带一套发送设置，发送与循环都以它为准。"
         actions={
           <>
             <button type="button" className="btn sm ghost" onClick={closeDialog}>
@@ -316,7 +513,7 @@ export function RightPanel() {
           </>
         }
       >
-        <div className="row" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
+        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
           <span>名称</span>
           <input
             className="input"
@@ -325,7 +522,7 @@ export function RightPanel() {
             onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <div className="row" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
+        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
           <span>内容</span>
           <input
             className="input"
@@ -337,20 +534,57 @@ export function RightPanel() {
             }}
           />
         </div>
-        <Switch checked={hex} onChange={setHex} label="按十六进制发送" />
+        <Switch checked={hex} onChange={setHex} label="HEX 发送" />
+        <Switch
+          checked={useRecvEncoding}
+          onChange={setUseRecvEncoding}
+          label="使用接收编码"
+          title="开启时发送沿用接收卡的编码；关闭后改用下面的编码"
+        />
+        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
+          <span>编码</span>
+          <Select
+            value={encoding}
+            onChange={setEncoding}
+            options={ENCODINGS}
+            disabled={useRecvEncoding}
+          />
+        </div>
+        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
+          <span title="把内容里的换行统一成所选字节">换行符</span>
+          <Select value={newline} onChange={setNewline} options={NEWLINES} />
+        </div>
+        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
+          <span title="发送时在内容末尾追加的字节">结尾</span>
+          <Select value={eol} onChange={setEol} options={EOLS} />
+        </div>
+        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
+          <span title="循环发送这一条的间隔（秒，可带小数）">间隔</span>
+          <NumberField
+            value={loopMs / 1000}
+            min={0.01}
+            max={60}
+            step={0.1}
+            decimals={3}
+            unit="s"
+            onChange={(sec) => setLoopMs(Math.round(sec * 1000))}
+          />
+        </div>
       </FormDialog>
 
       <ConfirmDialog
         open={!!deleting}
-        title="删除预设？"
-        description={`确定删除预设「${deleting?.name || deleting?.text || ''}」吗？`}
+        title={deleting?.kind === 'history' ? '删除历史？' : '删除预设？'}
+        description={`确定删除${deleting?.kind === 'history' ? '历史' : '预设'}「${deleting?.label || ''}」吗？`}
         confirmText="删除"
         danger
         onCancel={() => setDeleting(null)}
         onConfirm={() => {
-          const id = deleting?.id;
+          const d = deleting;
           setDeleting(null);
-          if (id) removePreset(id);
+          if (!d) return;
+          if (d.kind === 'preset') removePreset(d.ref);
+          else removeHistory(d.ref);
         }}
       />
     </aside>

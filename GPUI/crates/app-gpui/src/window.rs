@@ -524,6 +524,78 @@ impl AppShell {
         )
     }
 
+    /// 右栏条目拖动（预设排序 / 历史拖进预设）使用窗口级事件：
+    /// 指针离开条目后仍能收到移动 / 松手，落点按预设各行的窗口 bounds 换算。
+    fn item_drag_events_canvas(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.model.read(cx).item_dragging() {
+            return None;
+        }
+        let this = cx.entity();
+        let move_entity = this.clone();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _cx| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            move_entity.update(cx, |this, cx| {
+                                this.model.update(cx, |m, cx| m.end_item_drag(cx));
+                            });
+                            return;
+                        }
+                        let y = event.position.y.as_f32();
+                        let active = move_entity.update(cx, |this, cx| {
+                            let over_card = this
+                                .inputs
+                                .preset_card_bounds
+                                .get()
+                                .contains(&event.position);
+                            // 落点下标 = 中点在指针上方的行数（行按渲染顺序收集）
+                            let rows = this.inputs.preset_row_bounds.borrow();
+                            let mut target = rows
+                                .iter()
+                                .filter(|(_, top, bottom)| (top + bottom) / 2.0 < y)
+                                .count();
+                            if !rows.is_empty() {
+                                target = target.min(rows.len() - 1);
+                            }
+                            drop(rows);
+                            this.model
+                                .update(cx, |m, cx| m.drag_item_to(y, over_card, Some(target), cx))
+                        });
+                        if active {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                            return;
+                        }
+                        if !this.read(cx).model.read(cx).item_dragging() {
+                            return;
+                        }
+                        let moved = this.update(cx, |this, cx| {
+                            this.model.update(cx, |m, cx| m.end_item_drag(cx))
+                        });
+                        // 只是普通点击（没有真正拖动）时不能吞掉 mouse-up，
+                        // 否则后续 click 不会派发，按钮就没有反应。
+                        if moved {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
+    }
+
     /// 分隔条拖动使用窗口级事件：指针离开窄分隔条或遮罩后仍能收到移动 / 松手。
     /// 监听随每一帧重建，因此只在存在待判定或生效中的拖动时注册。
     fn resize_events_canvas(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -842,6 +914,37 @@ impl AppShell {
         )
         .detach();
 
+        // 预设弹窗：这条自己的循环间隔（秒输入，模型存毫秒）
+        let preset_loop_ms = self.inputs.preset_loop_ms.clone();
+        cx.subscribe_in(
+            &preset_loop_ms,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                let v = state.read(cx).value().to_string();
+                match ev {
+                    InputEvent::Change => {
+                        if let Some(ms) = left_column::parse_seconds(&v, 10, 60_000) {
+                            this.model
+                                .update(cx, |m, cx| m.set_preset_form_loop_ms(ms, cx));
+                        }
+                    }
+                    InputEvent::Blur => match left_column::parse_seconds(&v, 10, 60_000) {
+                        Some(ms) => {
+                            this.model
+                                .update(cx, |m, cx| m.set_preset_form_loop_ms(ms, cx));
+                        }
+                        None => {
+                            let want =
+                                left_column::fmt_seconds(this.model.read(cx).preset_form.loop_ms);
+                            set_input(state, want, window, cx);
+                        }
+                    },
+                    _ => {}
+                }
+            },
+        )
+        .detach();
+
         let custom_start = self.inputs.custom_start.clone();
         cx.subscribe_in(
             &custom_start,
@@ -982,6 +1085,33 @@ impl AppShell {
                 });
             },
         );
+        // 预设弹窗：这条自己的发送设置（随条目保存，不改会话发送卡）
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.preset_encoding.clone(),
+            |this, v, _w, cx| {
+                this.model
+                    .update(cx, |m, cx| m.set_preset_form_encoding(v, cx));
+            },
+        );
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.preset_eol.clone(),
+            |this, v, _w, cx| {
+                this.model.update(cx, |m, cx| m.set_preset_form_eol(v, cx));
+            },
+        );
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.preset_newline.clone(),
+            |this, v, _w, cx| {
+                this.model
+                    .update(cx, |m, cx| m.set_preset_form_newline(v, cx));
+            },
+        );
 
         // 首帧同步一次控件值
         self.sync_inputs(window, cx);
@@ -1025,6 +1155,9 @@ impl AppShell {
             &self.inputs.eol,
             &self.inputs.newline,
             &self.inputs.local_host,
+            &self.inputs.preset_encoding,
+            &self.inputs.preset_eol,
+            &self.inputs.preset_newline,
         ] {
             state.update(cx, |state, cx| state.close(cx));
         }
@@ -1085,6 +1218,18 @@ impl AppShell {
         if let Some((name, text)) = prefill {
             set_input(&self.inputs.preset_name, &name, window, cx);
             set_input(&self.inputs.preset_text, &text, window, cx);
+            // 发送设置同样回填（新增 = 默认值，编辑 = 这一条的设置）
+            let form = self.model.read(cx).preset_form.clone();
+            set_select(&self.inputs.preset_encoding, &form.encoding, cx);
+            set_select(&self.inputs.preset_newline, &form.newline, cx);
+            set_select(&self.inputs.preset_eol, &form.eol, cx);
+            set_input(
+                &self.inputs.preset_loop_ms,
+                left_column::fmt_seconds(form.loop_ms),
+                window,
+                cx,
+            );
+            self.inputs.preset_enc_locked.set(form.use_recv_encoding);
             self.model.update(cx, |m, _| m.preset_form.prefill = None);
         }
 
@@ -1656,6 +1801,22 @@ impl AppShell {
                     on_cancel,
                 )
             }
+            ConfirmRequest::DeleteHistoryItem { key, .. } => {
+                let on_confirm = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.model.update(cx, |m, cx| {
+                        m.cancel_confirm(cx);
+                        m.remove_history_item(&key, cx);
+                    });
+                });
+                modal::confirm_overlay(
+                    &title,
+                    &description,
+                    confirm_text,
+                    cx,
+                    on_confirm,
+                    on_cancel,
+                )
+            }
             ConfirmRequest::DeleteHistoryFile { path, .. } => {
                 let on_confirm = cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     this.model.update(cx, |m, cx| {
@@ -1838,7 +1999,7 @@ impl LayoutHost for AppShell {
     }
 
     fn history_slot(&self, cx: &mut Context<Self>) -> AnyElement {
-        right_panel::render_history(&self.model, cx)
+        right_panel::render_history(&self.model, &self.inputs, cx)
     }
 
     fn page_slot(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1935,6 +2096,7 @@ impl Render for AppShell {
         let ctrl_scroll = self.ctrl_scroll_canvas();
         let resize_events = self.resize_events_canvas(cx);
         let session_drag_events = self.session_drag_events_canvas(cx);
+        let item_drag_events = self.item_drag_events_canvas(cx);
         let drag_card = self.render_session_drag_card(cx);
         let close_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.shortcuts_open = false;
@@ -1954,6 +2116,7 @@ impl Render for AppShell {
             .child(ctrl_scroll)
             .children(resize_events)
             .when_some(session_drag_events, |this, el| this.child(el))
+            .when_some(item_drag_events, |this, el| this.child(el))
             .when_some(drag_card, |this, el| this.child(el))
             .when(resizing.is_some(), |this| {
                 this.child(

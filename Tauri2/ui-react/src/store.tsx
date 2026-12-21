@@ -88,6 +88,13 @@ export interface Store {
   /** 改一条预设（编辑弹窗里「保存」） */
   updatePreset: (id: string, patch: Partial<Omit<Preset, 'id'>>) => void;
   togglePresetChecked: (id: string, checked: boolean) => void;
+  /** 预设拖拽排序：把 fromIndex 挪到 toIndex（拖动过程中实时换位） */
+  reorderPresets: (fromIndex: number, toIndex: number) => void;
+  /** 改一条历史（编辑弹窗里「保存」）；内容变了就按 itemKey 重算 key 并去重 */
+  updateHistory: (key: string, patch: Partial<Omit<HistoryItem, 'key' | 'ts'>>) => void;
+  removeHistory: (key: string) => void;
+  /** 历史条目拖到预设卡：在预设末尾新增一条并从历史里删掉那一条 */
+  moveHistoryToPreset: (key: string) => void;
   loops: string[];
   toggleLoop: (sid: string, item: SendItem) => void;
   toastMsg: string | null;
@@ -680,10 +687,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const record = useCallback((sid: string, item: SendItem) => {
     const key = itemKey(item);
+    /* 历史条目自带完整发送设置；不把预设的 id / checked 混进来 */
+    const entry: HistoryItem = {
+      key,
+      ts: Date.now(),
+      name: item.name,
+      text: item.text,
+      hex: item.hex,
+      eol: item.eol,
+      useRecvEncoding: item.useRecvEncoding,
+      encoding: item.encoding,
+      newline: item.newline,
+      loopMs: item.loopMs,
+    };
     setSessions((prev) =>
       prev.map((s) => {
         if (s.id !== sid) return s;
-        const next = [{ ...item, key, ts: Date.now() }, ...s.history.filter((h) => h.key !== key)];
+        const next = [entry, ...s.history.filter((h) => h.key !== key)];
         return { ...s, history: next.length > HIST_LIMIT ? next.slice(0, HIST_LIMIT) : next };
       })
     );
@@ -709,12 +729,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const eol = eolText(item.eol);
       let dataBytes: number[];
       try {
-        /* 发送编码：默认沿用接收编码，关掉「使用接收编码」后用发送卡自己的编码 */
-        const enc = s.send.useRecvEncoding ? s.recv.encoding : s.send.encoding;
-        /* 发送框里的换行按「换行符」设置统一转换后再编码 */
+        /* 全部取条目自己的发送设置：编码 / 换行符 / 结尾都不再读发送卡 */
+        const enc = item.useRecvEncoding ? s.recv.encoding : item.encoding;
         dataBytes = item.hex
           ? parseHex(item.text)
-          : await api.encodeText(applyNewline(item.text, s.send.newline), enc);
+          : await api.encodeText(applyNewline(item.text, item.newline), enc);
       } catch (e) {
         sys(sid, `发送内容有误：${String(e)}`);
         return false;
@@ -750,7 +769,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!s) return false;
       const text = s.draft;
       if (!text.trim()) return false;
-      return sendItem(sid, { text, hex: s.send.hex, eol: s.send.eol });
+      /* 从会话发送卡构造条目：发送设置整份带进条目里 */
+      return sendItem(sid, {
+        text,
+        hex: s.send.hex,
+        eol: s.send.eol,
+        useRecvEncoding: s.send.useRecvEncoding,
+        encoding: s.send.encoding,
+        newline: s.send.newline,
+        loopMs: s.send.loopMs,
+      });
     },
     [sendItem]
   );
@@ -770,6 +798,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         sys(sid, '尚未建立连接，循环未启动');
         return;
       }
+      /* 循环间隔用条目自己的设置，下限 10ms */
+      const ms = Math.max(10, item.loopMs || 1000);
       const id = window.setInterval(() => {
         const now = sessionsRef.current.find((x) => x.id === sid);
         if (!now || now.status === 'idle') {
@@ -779,7 +809,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         void sendItem(sid, item);
-      }, s.send.loopMs);
+      }, ms);
       loopsRef.current.set(key, { id, sid, item });
       setLoops([...loopsRef.current.keys()]);
     },
@@ -1077,6 +1107,72 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? { ...s, presets: s.presets.map((x) => (x.id === id ? { ...x, checked } : x)) }
             : s
         )
+      );
+    },
+    reorderPresets: (fromIndex, toIndex) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== sid) return s;
+          const from = Math.min(Math.max(fromIndex, 0), s.presets.length - 1);
+          const to = Math.min(Math.max(toIndex, 0), s.presets.length - 1);
+          if (from === to) return s;
+          const next = s.presets.slice();
+          const [moved] = next.splice(from, 1);
+          next.splice(to, 0, moved);
+          return { ...s, presets: next };
+        })
+      );
+    },
+    updateHistory: (key, patch) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== sid) return s;
+          const cur = s.history.find((h) => h.key === key);
+          if (!cur) return s;
+          /* 内容变了就按 itemKey 重算 key，并保持「同内容只留一条」的去重语义（原位替换） */
+          const nextKey = itemKey({ ...cur, ...patch });
+          const updated: HistoryItem = { ...cur, ...patch, key: nextKey };
+          const next = s.history
+            .map((h) => (h.key === key ? updated : h))
+            .filter((h, i, arr) => arr.findIndex((x) => x.key === h.key) === i);
+          return { ...s, history: next };
+        })
+      );
+    },
+    removeHistory: (key) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sid ? { ...s, history: s.history.filter((h) => h.key !== key) } : s))
+      );
+    },
+    moveHistoryToPreset: (key) => {
+      const sid = activeIdRef.current;
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== sid) return s;
+          const src = s.history.find((h) => h.key === key);
+          if (!src) return s;
+          /* 内容与发送设置整份带过去，末尾新增 */
+          const preset: Preset = {
+            id: uid('p'),
+            name: src.name,
+            text: src.text,
+            hex: src.hex,
+            eol: src.eol,
+            useRecvEncoding: src.useRecvEncoding,
+            encoding: src.encoding,
+            newline: src.newline,
+            loopMs: src.loopMs,
+            checked: true,
+          };
+          return {
+            ...s,
+            presets: [...s.presets, preset],
+            history: s.history.filter((h) => h.key !== key),
+          };
+        })
       );
     },
     loops,

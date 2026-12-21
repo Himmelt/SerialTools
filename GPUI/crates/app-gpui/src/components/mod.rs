@@ -13,7 +13,7 @@ pub mod switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
-pub use button::{ButtonKind, StButton};
+pub use button::StButton;
 pub use card::Card;
 pub use input::{mono_textarea, new_textarea_state, search_input, text_input};
 pub use select::{new_select_state, SelectEvent, SelectOption, StSelectState};

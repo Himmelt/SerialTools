@@ -86,6 +86,8 @@ pub enum ConfirmRequest {
     },
     /// 删除预设
     DeletePreset { id: String, name: String },
+    /// 删除一条发送历史
+    DeleteHistoryItem { key: String, name: String },
     /// 删除历史文件
     DeleteHistoryFile { path: String, name: String },
     /// 清空全部历史文件
@@ -105,6 +107,7 @@ impl ConfirmRequest {
             Self::CloseSession { open: true, .. } => "强制关闭选项卡？".into(),
             Self::CloseSession { open: false, .. } => "关闭选项卡？".into(),
             Self::DeletePreset { .. } => "删除预设？".into(),
+            Self::DeleteHistoryItem { .. } => "删除历史？".into(),
             Self::DeleteHistoryFile { .. } => "删除这个历史文件？".into(),
             Self::ClearHistoryFiles { count } => {
                 if *count == 1 {
@@ -134,6 +137,7 @@ impl ConfirmRequest {
                 ..
             } => format!("确定关闭「{name}」选项卡吗？该会话的配置与发送预设会被移除。"),
             Self::DeletePreset { name, .. } => format!("确定删除预设「{name}」吗？"),
+            Self::DeleteHistoryItem { name, .. } => format!("确定删除历史「{name}」吗？"),
             Self::DeleteHistoryFile { name, .. } => {
                 format!("「{name}」将被删除，无法恢复。")
             }
@@ -149,6 +153,7 @@ impl ConfirmRequest {
             Self::CloseSession { open: true, .. } => "断开并关闭",
             Self::CloseSession { open: false, .. } => "关闭",
             Self::DeletePreset { .. } => "删除",
+            Self::DeleteHistoryItem { .. } => "删除",
             Self::DeleteHistoryFile { .. } | Self::ClearHistoryFiles { .. } => "删除",
         }
     }
@@ -184,15 +189,45 @@ pub enum ExportFlag {
 
 // ── 模型 ────────────────────────────────────────────────────────────────
 
-/// 新增 / 编辑预设表单的局部状态；HEX 不属于当前会话的发送选项。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// 弹窗正在编辑哪一条：`None` 表示新增。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemRef {
+    Preset(String),
+    History(String),
+}
+
+/// 新增 / 编辑预设（历史同界面）的表单状态。
+///
+/// 发送设置（HEX / 编码 / 换行符 / 结尾 / 间隔）随条目走，这里是它们的编辑副本；
+/// 这些设置不属于当前会话的发送选项。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetFormState {
     pub open: bool,
-    pub hex: bool,
-    /// 正在编辑的预设 id；`None` 表示新增
-    pub editing: Option<String>,
+    pub editing: Option<ItemRef>,
     /// 打开时需要回填到输入框的内容（名称 / 内容）；由外壳的 `sync_inputs` 消费一次
     pub prefill: Option<(String, String)>,
+    pub hex: bool,
+    pub use_recv_encoding: bool,
+    pub encoding: String,
+    pub newline: String,
+    pub eol: String,
+    pub loop_ms: u32,
+}
+
+impl Default for PresetFormState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            editing: None,
+            prefill: None,
+            hex: false,
+            use_recv_encoding: true,
+            encoding: "utf-8".into(),
+            newline: "\\n".into(),
+            eol: "\\r\\n".into(),
+            loop_ms: 1000,
+        }
+    }
 }
 
 impl PresetFormState {
@@ -201,11 +236,28 @@ impl PresetFormState {
     }
 
     pub fn close(&mut self) {
-        self.open = false;
-        self.hex = false;
-        self.editing = None;
-        self.prefill = None;
+        *self = Self::default();
     }
+}
+
+/// 预设 / 历史条目的拖动现场。
+#[derive(Clone, Debug, PartialEq)]
+pub enum DragSource {
+    Preset { id: String },
+    History { key: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct ItemDrag {
+    pub source: DragSource,
+    /// 按下时的指针 y（窗口坐标）
+    pub start_y: f32,
+    /// 指针当前 y
+    pub pointer_y: f32,
+    /// 是否已经拖动过（超过阈值）
+    pub moved: bool,
+    /// 历史条目拖到预设卡片上方
+    pub over_preset_card: bool,
 }
 
 /// 重命名输入框的鼠标现场状态。
@@ -302,6 +354,10 @@ pub struct AppModel {
     pub capturing: Option<ShortcutId>,
     /// 右栏「新增预设」表单的局部状态。
     pub preset_form: PresetFormState,
+    /// 右栏条目（预设 / 历史）的拖动现场
+    pub item_drag: Option<ItemDrag>,
+    /// 刚拖完的一次点击要忽略（避免拖完触发填充 / 按钮）
+    suppress_item_click: bool,
     /// 侧栏正在重命名的会话
     pub renaming: Option<String>,
     /// 波特率是否走自定义输入（铅笔按钮切换）；切会话时复位。
@@ -511,6 +567,8 @@ impl AppModel {
             settings_tab: SettingsTab::default(),
             capturing: None,
             preset_form: PresetFormState::default(),
+            item_drag: None,
+            suppress_item_click: false,
             renaming: None,
             baud_custom: false,
             rename_press: RenamePressState::default(),
@@ -887,6 +945,83 @@ impl AppModel {
     /// 取走并清除「拖动后抑制点击」标记。
     pub fn consume_session_click_suppress(&mut self) -> bool {
         std::mem::take(&mut self.suppress_session_click)
+    }
+
+    // ── 右栏条目拖动（预设排序 / 历史拖进预设） ────────────────────────
+
+    /// 按下左键：开始拖动一条预设或历史。
+    pub fn begin_item_drag(&mut self, source: DragSource, y: f32, cx: &mut Context<Self>) {
+        self.suppress_item_click = false;
+        self.item_drag = Some(ItemDrag {
+            source,
+            start_y: y,
+            pointer_y: y,
+            moved: false,
+            over_preset_card: false,
+        });
+        cx.notify();
+    }
+
+    pub fn item_dragging(&self) -> bool {
+        self.item_drag.is_some()
+    }
+
+    /// 拖动中：更新指针位置；预设按目标下标实时换位，历史只标记是否悬在预设卡上。
+    ///
+    /// `target` 是外壳按行 bounds 算出来的落点下标。返回这次移动是否要吞掉事件。
+    pub fn drag_item_to(
+        &mut self,
+        y: f32,
+        over_preset_card: bool,
+        target: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(drag) = self.item_drag.as_mut() else {
+            return false;
+        };
+        drag.pointer_y = y;
+        if !drag.moved && (y - drag.start_y).abs() <= SESSION_DRAG_THRESHOLD {
+            return false;
+        }
+        drag.moved = true;
+        drag.over_preset_card = over_preset_card;
+        let source = drag.source.clone();
+        if let DragSource::Preset { id } = source {
+            if let Some(to) = target {
+                let from = self
+                    .session(&self.active_id)
+                    .and_then(|s| s.presets.iter().position(|p| p.id == id));
+                if let Some(from) = from {
+                    if from != to {
+                        self.reorder_presets(from, to, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// 松开左键：结束拖动。历史条目若悬在预设卡上则搬过去。返回是否真的拖动过。
+    pub fn end_item_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.item_drag.take() else {
+            return false;
+        };
+        if drag.moved {
+            self.suppress_item_click = true;
+            if let DragSource::History { key } = &drag.source {
+                if drag.over_preset_card {
+                    self.move_history_to_preset(key, cx);
+                }
+            }
+        }
+        cx.notify();
+        drag.moved
+    }
+
+    /// 取走并清除「条目拖动后抑制点击」标记。
+    pub fn consume_item_click_suppress(&mut self) -> bool {
+        std::mem::take(&mut self.suppress_item_click)
     }
 
     /// 请求关闭会话：无论是否已连接，都先弹确认框。
@@ -1527,6 +1662,11 @@ impl AppModel {
             text: s.draft.clone(),
             hex: s.send.hex,
             eol: s.send.eol.clone(),
+            // 发送框草稿用发送卡当前的设置
+            use_recv_encoding: s.send.use_recv_encoding,
+            encoding: s.send.encoding.clone(),
+            newline: s.send.newline.clone(),
+            loop_ms: s.send.loop_ms,
         };
         self.send_item(sid, &item, cx);
     }
@@ -1552,17 +1692,17 @@ impl AppModel {
             return;
         }
         let eol = util::eol_text(&item.eol);
-        // 发送编码：默认沿用接收编码，关掉「使用接收编码」后用发送卡自己的编码
-        let enc = if s.send.use_recv_encoding {
+        // 发送设置随条目走：编码、换行符都用条目自己的（草稿条目来自发送卡）
+        let enc = if item.use_recv_encoding {
             &s.recv.encoding
         } else {
-            &s.send.encoding
+            &item.encoding
         };
         let payload = match if item.hex {
             util::parse_hex(&item.text)
         } else {
-            // 发送框里的换行按「换行符」设置统一转换后再编码
-            let text = util::apply_newline(&item.text, &s.send.newline);
+            // 文本里的换行按条目的「换行符」统一转换后再编码
+            let text = util::apply_newline(&item.text, &item.newline);
             Registry::encode_text(&text, enc)
         } {
             Ok(bytes) => bytes,
@@ -1676,7 +1816,8 @@ impl AppModel {
             self.push_sys(sid, "尚未建立连接，循环未启动".into(), cx);
             return;
         }
-        let interval = s.send.loop_ms.max(10) as u64;
+        // 循环间隔随条目走（草稿条目来自发送卡的「间隔」）
+        let interval = item.loop_ms.max(10) as u64;
         let sid_s = sid.to_string();
         let item = item.clone();
         let key_c = key.clone();
@@ -2160,29 +2301,58 @@ impl AppModel {
 
     // ── 预设 / 历史 ────────────────────────────────────────────────────
 
-    /// 打开「新增预设」弹窗（输入框清空）。
+    /// 打开「新增预设」弹窗（输入框清空，发送设置取默认值）。
     pub fn open_preset_form(&mut self, cx: &mut Context<Self>) {
-        self.preset_form.editing = None;
-        self.preset_form.hex = false;
-        self.preset_form.prefill = Some((String::new(), String::new()));
-        self.preset_form.open_form();
+        let mut form = PresetFormState::default();
+        form.prefill = Some((String::new(), String::new()));
+        form.open_form();
+        self.preset_form = form;
         cx.notify();
     }
 
-    /// 打开「编辑预设」弹窗：与新增同一个界面，输入框回填这一条的内容。
+    /// 打开「编辑预设」弹窗：与新增同一个界面，回填这一条的内容与发送设置。
     pub fn open_preset_edit(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some((name, text, hex)) = self.active().and_then(|s| {
-            s.presets
-                .iter()
-                .find(|p| p.id == id)
-                .map(|p| (p.name.clone().unwrap_or_default(), p.text.clone(), p.hex))
-        }) else {
+        let Some(p) = self
+            .active()
+            .and_then(|s| s.presets.iter().find(|p| p.id == id))
+            .cloned()
+        else {
             return;
         };
-        self.preset_form.editing = Some(id.to_string());
-        self.preset_form.hex = hex;
-        self.preset_form.prefill = Some((name, text));
-        self.preset_form.open_form();
+        self.preset_form = PresetFormState {
+            open: true,
+            editing: Some(ItemRef::Preset(p.id.clone())),
+            prefill: Some((p.name.clone().unwrap_or_default(), p.text.clone())),
+            hex: p.hex,
+            use_recv_encoding: p.use_recv_encoding,
+            encoding: p.encoding.clone(),
+            newline: p.newline.clone(),
+            eol: p.eol.clone(),
+            loop_ms: p.loop_ms,
+        };
+        cx.notify();
+    }
+
+    /// 打开「编辑历史」弹窗：与预设同一个界面。
+    pub fn open_history_edit(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(h) = self
+            .active()
+            .and_then(|s| s.history.iter().find(|h| h.key == key))
+            .cloned()
+        else {
+            return;
+        };
+        self.preset_form = PresetFormState {
+            open: true,
+            editing: Some(ItemRef::History(h.key.clone())),
+            prefill: Some((h.name.clone().unwrap_or_default(), h.text.clone())),
+            hex: h.hex,
+            use_recv_encoding: h.use_recv_encoding,
+            encoding: h.encoding.clone(),
+            newline: h.newline.clone(),
+            eol: h.eol.clone(),
+            loop_ms: h.loop_ms,
+        };
         cx.notify();
     }
 
@@ -2191,43 +2361,91 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn set_preset_form_use_recv(&mut self, v: bool, cx: &mut Context<Self>) {
+        self.preset_form.use_recv_encoding = v;
+        cx.notify();
+    }
+
+    pub fn set_preset_form_encoding(&mut self, v: &str, cx: &mut Context<Self>) {
+        self.preset_form.encoding = v.to_string();
+        cx.notify();
+    }
+
+    pub fn set_preset_form_newline(&mut self, v: &str, cx: &mut Context<Self>) {
+        self.preset_form.newline = v.to_string();
+        cx.notify();
+    }
+
+    pub fn set_preset_form_eol(&mut self, v: &str, cx: &mut Context<Self>) {
+        self.preset_form.eol = v.to_string();
+        cx.notify();
+    }
+
+    pub fn set_preset_form_loop_ms(&mut self, ms: u32, cx: &mut Context<Self>) {
+        self.preset_form.loop_ms = ms;
+        cx.notify();
+    }
+
     pub fn close_preset_form(&mut self, cx: &mut Context<Self>) {
         self.preset_form.close();
         cx.notify();
     }
 
-    /// 弹窗里的「添加 / 保存」：正在编辑就改那一条，否则新增一条。
-    pub fn save_preset(&mut self, name: String, text: String, hex: bool, cx: &mut Context<Self>) {
+    /// 弹窗里的「添加 / 保存」：正在编辑就改那一条（预设或历史），否则新增一条预设。
+    ///
+    /// 名称留空就保持为空（条目首行会退回显示内容）。
+    pub fn save_preset(&mut self, name: String, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         if text.is_empty() {
             self.toast("预设内容不能为空", cx);
             return;
         }
-        let name = if name.trim().is_empty() {
-            text.chars().take(16).collect::<String>()
-        } else {
-            name.trim().to_string()
-        };
-        match self.preset_form.editing.clone() {
-            Some(id) => {
-                let eol = if hex { String::new() } else { "\\r\\n".into() };
+        let name = (!name.trim().is_empty()).then(|| name.trim().to_string());
+        let form = self.preset_form.clone();
+        match form.editing.clone() {
+            Some(ItemRef::Preset(id)) => {
                 self.patch_active(cx, |s| {
                     if let Some(p) = s.presets.iter_mut().find(|p| p.id == id) {
-                        p.name = Some(name.clone());
+                        p.name = name.clone();
                         p.text = text.clone();
-                        p.hex = hex;
-                        p.eol = eol.clone();
+                        p.hex = form.hex;
+                        p.eol = form.eol.clone();
+                        p.use_recv_encoding = form.use_recv_encoding;
+                        p.encoding = form.encoding.clone();
+                        p.newline = form.newline.clone();
+                        p.loop_ms = form.loop_ms;
                     }
+                });
+            }
+            Some(ItemRef::History(key)) => {
+                self.patch_active(cx, |s| {
+                    if let Some(h) = s.history.iter_mut().find(|h| h.key == key) {
+                        h.name = name.clone();
+                        h.text = text.clone();
+                        h.hex = form.hex;
+                        h.eol = form.eol.clone();
+                        h.use_recv_encoding = form.use_recv_encoding;
+                        h.encoding = form.encoding.clone();
+                        h.newline = form.newline.clone();
+                        h.loop_ms = form.loop_ms;
+                        // 内容变了，去重键要跟着重算
+                        h.key = util::item_key(h.hex, &h.text, &h.eol);
+                    }
+                    s.history.dedup_by(|a, b| a.key == b.key);
                 });
             }
             None => {
                 let preset = Preset {
                     id: format!("p{}", util::now_ms()),
-                    name: Some(name),
+                    name,
                     text,
-                    hex,
-                    eol: if hex { String::new() } else { "\\r\\n".into() },
+                    hex: form.hex,
+                    eol: form.eol,
                     checked: true,
+                    use_recv_encoding: form.use_recv_encoding,
+                    encoding: form.encoding,
+                    newline: form.newline,
+                    loop_ms: form.loop_ms,
                 };
                 self.patch_active(cx, |s| s.presets.push(preset));
             }
@@ -2257,6 +2475,71 @@ impl AppModel {
         cx.notify();
     }
 
+    /// 删除一条历史（弹确认框）。
+    pub fn request_remove_history(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(h) = self
+            .active()
+            .and_then(|s| s.history.iter().find(|h| h.key == key))
+        else {
+            return;
+        };
+        let name = h
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| h.text.clone());
+        self.confirm = Some(ConfirmRequest::DeleteHistoryItem {
+            key: key.to_string(),
+            name,
+        });
+        cx.notify();
+    }
+
+    pub fn remove_history_item(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| s.history.retain(|h| h.key != key));
+        cx.notify();
+    }
+
+    /// 历史条目拖进预设区：整份搬到预设末尾，并从历史里删除。
+    pub fn move_history_to_preset(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(h) = self
+            .active()
+            .and_then(|s| s.history.iter().find(|h| h.key == key))
+            .cloned()
+        else {
+            return;
+        };
+        self.patch_active(cx, |s| {
+            s.history.retain(|x| x.key != key);
+            s.presets.push(Preset {
+                id: format!("p{}", util::now_ms()),
+                name: h.name.clone(),
+                text: h.text.clone(),
+                hex: h.hex,
+                eol: h.eol.clone(),
+                checked: true,
+                use_recv_encoding: h.use_recv_encoding,
+                encoding: h.encoding.clone(),
+                newline: h.newline.clone(),
+                loop_ms: h.loop_ms,
+            });
+        });
+        self.toast("已移动到发送预设", cx);
+        cx.notify();
+    }
+
+    /// 预设拖动排序：把 `from` 位置的条目挪到 `to`。
+    pub fn reorder_presets(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.patch_active(cx, |s| {
+            if from >= s.presets.len() || to >= s.presets.len() || from == to {
+                return;
+            }
+            let p = s.presets.remove(from);
+            s.presets.insert(to, p);
+        });
+        cx.notify();
+    }
+
     pub fn toggle_preset_checked(&mut self, id: &str, checked: bool, cx: &mut Context<Self>) {
         self.patch_active(cx, |s| {
             if let Some(p) = s.presets.iter_mut().find(|p| p.id == id) {
@@ -2273,12 +2556,7 @@ impl AppModel {
             s.presets
                 .iter()
                 .filter(|p| p.checked)
-                .map(|p| SendItem {
-                    name: p.name.clone(),
-                    text: p.text.clone(),
-                    hex: p.hex,
-                    eol: p.eol.clone(),
-                })
+                .map(|p| p.to_send_item())
                 .collect::<Vec<_>>()
         }) else {
             return;
@@ -2504,6 +2782,10 @@ fn record_history(s: &mut Session, item: &SendItem) {
         text: item.text.clone(),
         hex: item.hex,
         eol: item.eol.clone(),
+        use_recv_encoding: item.use_recv_encoding,
+        encoding: item.encoding.clone(),
+        newline: item.newline.clone(),
+        loop_ms: item.loop_ms,
     });
     next.extend(s.history.iter().filter(|h| h.key != key).cloned());
     next.truncate(HIST_LIMIT);

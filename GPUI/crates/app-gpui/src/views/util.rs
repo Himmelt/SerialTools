@@ -25,15 +25,6 @@ pub fn now_stamp() -> String {
         .to_string()
 }
 
-/// 只取时分秒的短时间：`17:30:12`（历史发送列表用）。
-pub fn fmt_clock(ms: u64, tz_offset_min: i32) -> String {
-    let total = (ms as i64 + tz_offset_min as i64 * 60_000).rem_euclid(86_400_000);
-    let h = total / 3_600_000;
-    let m = (total / 60_000) % 60;
-    let s = (total / 1_000) % 60;
-    format!("{h:02}:{m:02}:{s:02}")
-}
-
 /// 时间戳（毫秒）→ 本地日期时间 `2026-12-12 17:30`（历史文件列表用）。
 pub fn fmt_datetime(ms: u64) -> String {
     let Ok(ts) = jiff::Timestamp::from_millisecond(ms as i64) else {
@@ -163,11 +154,5 @@ mod tests {
             key_char: None,
         };
         assert!(combo_from_keystroke(&ks).is_none());
-    }
-
-    #[test]
-    fn fmt_clock_wraps_with_timezone() {
-        assert_eq!(fmt_clock(0, 0), "00:00:00");
-        assert_eq!(fmt_clock(0, 480), "08:00:00");
     }
 }

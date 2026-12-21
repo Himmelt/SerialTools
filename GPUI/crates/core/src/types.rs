@@ -320,16 +320,52 @@ pub enum ConnStatus {
     Connected,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+/// 一条待发送的内容：预设、历史、发送框草稿都归一成它。
+///
+/// 发送设置**随条目走**（不再读会话的发送卡）：这样每条预设可以有自己的
+/// HEX / 编码 / 换行符 / 结尾 / 循环间隔。
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SendItem {
     pub name: Option<String>,
     pub text: String,
     pub hex: bool,
     pub eol: String,
+    /// 发送沿用接收编码（默认开）；关闭后改用下面的 `encoding`
+    pub use_recv_encoding: bool,
+    /// 独立的发送编码
+    pub encoding: String,
+    /// 发送框内换行的转换目标（`\r` / `\n` / `\r\n`）
+    pub newline: String,
+    /// 循环发送间隔（毫秒）
+    pub loop_ms: u32,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+/// 条目自带发送设置的默认值：沿用接收编码、UTF8、换行保持原样、循环 1 秒。
+///
+/// 手写 `Default`（而不是 derive）是为了让旧配置里缺失的新字段也拿到这套默认值：
+/// serde 的 `default` 会用这里的实现补齐。
+pub fn default_item_send_options() -> (bool, String, String, u32) {
+    (true, "utf-8".into(), "\\n".into(), 1000)
+}
+
+impl Default for SendItem {
+    fn default() -> Self {
+        let (use_recv_encoding, encoding, newline, loop_ms) = default_item_send_options();
+        Self {
+            name: None,
+            text: String::new(),
+            hex: false,
+            eol: String::new(),
+            use_recv_encoding,
+            encoding,
+            newline,
+            loop_ms,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preset {
     pub id: String,
@@ -338,9 +374,31 @@ pub struct Preset {
     pub hex: bool,
     pub eol: String,
     pub checked: bool,
+    pub use_recv_encoding: bool,
+    pub encoding: String,
+    pub newline: String,
+    pub loop_ms: u32,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+impl Default for Preset {
+    fn default() -> Self {
+        let (use_recv_encoding, encoding, newline, loop_ms) = default_item_send_options();
+        Self {
+            id: String::new(),
+            name: None,
+            text: String::new(),
+            hex: false,
+            eol: String::new(),
+            checked: false,
+            use_recv_encoding,
+            encoding,
+            newline,
+            loop_ms,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HistoryItem {
     pub key: String,
@@ -349,6 +407,60 @@ pub struct HistoryItem {
     pub text: String,
     pub hex: bool,
     pub eol: String,
+    pub use_recv_encoding: bool,
+    pub encoding: String,
+    pub newline: String,
+    pub loop_ms: u32,
+}
+
+impl Default for HistoryItem {
+    fn default() -> Self {
+        let (use_recv_encoding, encoding, newline, loop_ms) = default_item_send_options();
+        Self {
+            key: String::new(),
+            ts: 0,
+            name: None,
+            text: String::new(),
+            hex: false,
+            eol: String::new(),
+            use_recv_encoding,
+            encoding,
+            newline,
+            loop_ms,
+        }
+    }
+}
+
+impl Preset {
+    /// 转成待发送项（发送 / 循环都用它）。
+    pub fn to_send_item(&self) -> SendItem {
+        SendItem {
+            name: self.name.clone(),
+            text: self.text.clone(),
+            hex: self.hex,
+            eol: self.eol.clone(),
+            use_recv_encoding: self.use_recv_encoding,
+            encoding: self.encoding.clone(),
+            newline: self.newline.clone(),
+            loop_ms: self.loop_ms,
+        }
+    }
+}
+
+impl HistoryItem {
+    /// 转成待发送项（发送 / 循环都用它）。
+    pub fn to_send_item(&self) -> SendItem {
+        SendItem {
+            name: self.name.clone(),
+            text: self.text.clone(),
+            hex: self.hex,
+            eol: self.eol.clone(),
+            use_recv_encoding: self.use_recv_encoding,
+            encoding: self.encoding.clone(),
+            newline: self.newline.clone(),
+            loop_ms: self.loop_ms,
+        }
+    }
 }
 
 /// 运行时会话：界面直接渲染这个结构。
@@ -838,6 +950,7 @@ impl Default for Settings {
                     hex: false,
                     eol: "\\r\\n".into(),
                     checked: true,
+                    ..Preset::default()
                 },
                 Preset {
                     id: "p2".into(),
@@ -846,6 +959,7 @@ impl Default for Settings {
                     hex: false,
                     eol: "\\r\\n".into(),
                     checked: true,
+                    ..Preset::default()
                 },
                 Preset {
                     id: "p3".into(),
@@ -854,6 +968,7 @@ impl Default for Settings {
                     hex: true,
                     eol: String::new(),
                     checked: true,
+                    ..Preset::default()
                 },
             ],
             sessions: Vec::new(),

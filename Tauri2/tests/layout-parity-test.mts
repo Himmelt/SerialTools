@@ -323,12 +323,15 @@ check('发送卡：换行符（\\r / \\n / \\r\\n）在左、结尾（无 / \\r 
     eolRs.every((v, i) => v >= 0 && (i === 0 || v > eolRs[i - 1])),
     'GPUI 结尾候选顺序不对',
   );
-  // 发送时按换行符转换文本里的换行
-  assert.ok(store.includes('applyNewline(item.text, s.send.newline)'), 'Tauri2 发送没有按换行符转换');
+  // 发送时按换行符转换文本里的换行：换行符随条目走（草稿条目来自发送卡）
+  assert.ok(
+    store.includes('applyNewline(item.text, item.newline)'),
+    'Tauri2 发送没有按条目自己的换行符转换',
+  );
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
   assert.ok(
-    modelRs.includes('util::apply_newline(&item.text, &s.send.newline)'),
-    'GPUI 发送没有按换行符转换',
+    modelRs.includes('util::apply_newline(&item.text, &item.newline)'),
+    'GPUI 发送没有按条目自己的换行符转换',
   );
 });
 
@@ -348,15 +351,21 @@ check('发送卡：独立发送编码（使用接收编码开关 + 编码下拉�
     rs.includes('send_enc_locked'),
     'GPUI 发送编码下拉没有随开关置灰',
   );
-  // 发送时按开关选择编码
+  // 发送时按开关选择编码：编码随条目走（草稿条目来自发送卡）
   assert.ok(
-    store.includes('s.send.useRecvEncoding ? s.recv.encoding : s.send.encoding'),
-    'Tauri2 发送没有用独立发送编码',
+    store.includes('item.useRecvEncoding ? s.recv.encoding : item.encoding'),
+    'Tauri2 发送没有用条目自己的编码',
   );
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
   assert.ok(
-    modelRs.includes('s.send.use_recv_encoding'),
-    'GPUI 发送没有用独立发送编码',
+    modelRs.includes('if item.use_recv_encoding {'),
+    'GPUI 发送没有用条目自己的编码开关',
+  );
+  assert.ok(modelRs.includes('&item.encoding'), 'GPUI 发送没有用条目自己的编码');
+  // 草稿仍按发送卡的设置构造条目
+  assert.ok(
+    modelRs.includes('use_recv_encoding: s.send.use_recv_encoding'),
+    'GPUI 草稿没有沿用发送卡设置',
   );
 });
 
@@ -567,13 +576,206 @@ check('预设条目：左勾选框 + 两行（HEX/TEXT + 一行内容 / 一排�
     assert.ok(rightRs.includes(`crate::icons::${icon}(`), `GPUI 预设条目没有 icons::${icon}`);
     assert.ok(iconsRs.includes(`pub fn ${icon}(`), `GPUI 图标库缺 ${icon}`);
   }
-  assert.ok(rightRs.includes('preset-text-'), 'GPUI 预设条目没有内容行');
+  assert.ok(rightRs.includes('{row_key}-text'), 'GPUI 预设条目没有内容行');
   assert.ok(rightRs.includes('open_preset_edit'), 'GPUI 预设条目没有接上编辑');
   assert.ok(rightRs.includes('m.save_preset('), 'GPUI 编辑没有保存');
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
   assert.ok(modelRs.includes('pub fn open_preset_edit'), 'GPUI 模型缺 open_preset_edit');
   assert.ok(modelRs.includes('pub fn save_preset'), 'GPUI 模型缺 save_preset');
   assert.ok(rightRs.includes('.text_ellipsis()'), 'GPUI 预设内容没有超出省略');
+});
+
+check('预设 / 历史条目共用同一套两行图标布局，历史带编辑与删除，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+
+  // Tauri2：历史也走 ItemRow，勾选框只在预设里出现
+  assert.ok(rightTsx.includes('function ItemRow('), 'Tauri2 没有共用的条目行组件');
+  assert.ok(rightTsx.includes('kind="history"'), 'Tauri2 历史条目没有走共用行组件');
+  assert.ok(rightTsx.includes("{kind === 'preset' && ("), 'Tauri2 勾选框没有限定在预设里');
+  assert.ok(rightTsx.includes('onEdit={() => openEdit(h)}'), 'Tauri2 历史条目没有接上编辑');
+  assert.ok(
+    rightTsx.includes("onDelete={() => setDeleting({ kind: 'history'"),
+    'Tauri2 历史条目没有接上删除',
+  );
+  assert.ok(rightTsx.includes('updateHistory(editing.key, value)'), 'Tauri2 历史编辑没有保存');
+  assert.ok(
+    rightTsx.includes("title={deleting?.kind === 'history' ? '删除历史？' : '删除预设？'}"),
+    'Tauri2 删除确认没有区分预设 / 历史',
+  );
+
+  // GPUI：同一套行渲染函数 + 两种行种类
+  assert.ok(rightRs.includes('fn item_row('), 'GPUI 没有共用的条目行渲染');
+  assert.ok(rightRs.includes('enum RowKind'), 'GPUI 没有条目种类');
+  assert.ok(rightRs.includes('RowKind::History {'), 'GPUI 历史条目没有走共用行渲染');
+  assert.ok(rightRs.includes('m.open_history_edit(key, cx)'), 'GPUI 历史条目没有接上编辑');
+  assert.ok(
+    rightRs.includes('m.request_remove_history(key, cx)'),
+    'GPUI 历史条目没有接上删除',
+  );
+  assert.ok(modelRs.includes('pub fn open_history_edit'), 'GPUI 模型缺 open_history_edit');
+  assert.ok(modelRs.includes('pub fn request_remove_history'), 'GPUI 模型缺 request_remove_history');
+  assert.ok(modelRs.includes('pub fn remove_history_item'), 'GPUI 模型缺 remove_history_item');
+  assert.ok(
+    modelRs.includes('Self::DeleteHistoryItem { .. } => "删除历史？".into()'),
+    'GPUI 删除历史确认标题与 Tauri2 不一致',
+  );
+  assert.ok(
+    modelRs.includes('Self::DeleteHistoryItem { name, .. } => format!("确定删除历史「{name}」吗？")'),
+    'GPUI 删除历史确认文案与 Tauri2 不一致',
+  );
+});
+
+check('条目自带发送设置：字段、默认值迁移、发送与循环都以条目为准，两端一致', () => {
+  const sessionTs = read('Tauri2/ui-react/src/session.ts');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+
+  // 字段：两端条目都有这四项
+  for (const f of ['useRecvEncoding', 'encoding', 'newline', 'loopMs']) {
+    assert.ok(typesTs.includes(`${f}:`), `Tauri2 SendItem 缺 ${f}`);
+  }
+  for (const f of ['use_recv_encoding', 'encoding', 'newline', 'loop_ms']) {
+    assert.ok(paneRs.includes(`pub ${f}:`), `GPUI SendItem 缺 ${f}`);
+  }
+
+  // 默认值：沿用接收编码 / utf-8 / \n / 1000ms
+  const dts = sessionTs.slice(
+    sessionTs.indexOf('export const DEFAULT_ITEM_SEND'),
+    sessionTs.indexOf('export function normalizeSendItem'),
+  );
+  assert.ok(dts.includes('useRecvEncoding: true'), 'Tauri2 条目默认没有沿用接收编码');
+  assert.ok(dts.includes("encoding: 'utf-8'"), 'Tauri2 条目默认编码不是 utf-8');
+  assert.ok(dts.includes("newline: '\\\\n'"), 'Tauri2 条目默认换行符不是 \\n');
+  assert.ok(dts.includes('loopMs: 1000'), 'Tauri2 条目默认间隔不是 1000ms');
+
+  const drs = paneRs.slice(
+    paneRs.indexOf('pub fn default_item_send_options'),
+    paneRs.indexOf('impl Default for SendItem'),
+  );
+  assert.ok(drs.includes('true'), 'GPUI 条目默认没有沿用接收编码');
+  assert.ok(drs.includes('"utf-8"'), 'GPUI 条目默认编码不是 utf-8');
+  assert.ok(drs.includes('"\\\\n"'), 'GPUI 条目默认换行符不是 \\n');
+  assert.ok(drs.includes('1000'), 'GPUI 条目默认间隔不是 1000ms');
+
+  // 旧配置迁移：两端都要给缺失字段补默认值
+  assert.ok(sessionTs.includes('normalizeSendItem'), 'Tauri2 缺旧配置迁移');
+  assert.ok(
+    sessionTs.includes('presets: (saved?.presets ?? []).map((p) => ({ ...normalizeSendItem(p) }))'),
+    'Tauri2 预设没有走迁移',
+  );
+  assert.ok(
+    sessionTs.includes(
+      'history: (saved?.history ?? []).slice(0, HIST_LIMIT).map((h) => ({ ...normalizeSendItem(h) }))',
+    ),
+    'Tauri2 历史没有走迁移',
+  );
+  assert.ok(paneRs.includes('#[serde(rename_all = "camelCase", default)]'), 'GPUI 条目没有 serde default');
+
+  // 循环用条目自己的间隔（下限 10ms）
+  assert.ok(store.includes('Math.max(10, item.loopMs'), 'Tauri2 循环没有用条目间隔');
+  assert.ok(modelRs.includes('item.loop_ms.max(10)'), 'GPUI 循环没有用条目间隔');
+
+  // 写进历史时把条目的发送设置一起带上
+  assert.ok(store.includes('useRecvEncoding: item.useRecvEncoding'), 'Tauri2 历史没有记录条目设置');
+  assert.ok(
+    modelRs.includes('use_recv_encoding: item.use_recv_encoding'),
+    'GPUI 历史没有记录条目设置',
+  );
+});
+
+check('条目弹窗：HEX / 使用接收编码 + 编码 / 换行符 + 结尾 / 间隔，不含定时发送，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const dlgTsx = between(rightTsx, '<FormDialog', '</FormDialog>');
+  const dlgRs = between(rightRs, 'pub fn preset_dialog', 'pub fn submit_preset_form');
+
+  for (const label of ['HEX 发送', '使用接收编码', '编码', '换行符', '结尾', '间隔']) {
+    assert.ok(dlgTsx.includes(label), `Tauri2 条目弹窗没有「${label}」`);
+    assert.ok(dlgRs.includes(`"${label}"`), `GPUI 条目弹窗没有「${label}」`);
+  }
+  assert.ok(!dlgTsx.includes('定时发送'), 'Tauri2 条目弹窗不该有「定时发送」');
+  assert.ok(!dlgRs.includes('定时发送'), 'GPUI 条目弹窗不该有「定时发送」');
+
+  // 「使用接收编码」开启时编码下拉置灰
+  assert.ok(dlgTsx.includes('disabled={useRecvEncoding}'), 'Tauri2 条目编码下拉没有随开关置灰');
+  assert.ok(dlgRs.includes('inputs.preset_enc_locked'), 'GPUI 条目编码下拉没有随开关置灰');
+
+  // 弹窗标题：编辑态与新增态区分（历史条目也用同一个弹窗）
+  assert.ok(rightTsx.includes("title={editing ? '编辑预设' : '新增预设'}"), 'Tauri2 弹窗标题不对');
+  assert.ok(dlgRs.includes('"编辑预设"') && dlgRs.includes('"新增预设"'), 'GPUI 弹窗标题不对');
+});
+
+check('条目拖动：预设按落点实时换位，历史拖进预设卡是「移动」（新增预设并从历史删除），两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+  const shellRs = read('GPUI/crates/app-gpui/src/window.rs');
+
+  // Tauri2：指针拖动 + 4px 阈值 + 实时换位 + 历史移动
+  assert.ok(rightTsx.includes('startRowDrag'), 'Tauri2 没有条目拖动入口');
+  assert.ok(rightTsx.includes('< 4'), 'Tauri2 拖动阈值不是 4px');
+  assert.ok(rightTsx.includes('reorderPresets(st.index, to)'), 'Tauri2 预设没有按落点实时换位');
+  assert.ok(rightTsx.includes('moveHistoryToPreset(st.ref)'), 'Tauri2 历史没有拖进预设');
+  assert.ok(
+    store.includes('history: s.history.filter((h) => h.key !== key)'),
+    'Tauri2 历史移动没有从历史删除',
+  );
+  assert.ok(rightTsx.includes("toast('已移动到发送预设')"), 'Tauri2 历史移动提示不对');
+  assert.ok(store.includes('useRecvEncoding: src.useRecvEncoding'), 'Tauri2 历史移动没带上发送设置');
+
+  // GPUI：模型入口 + 窗口级事件 + 按行 bounds 换算落点
+  assert.ok(rightRs.includes('m.begin_item_drag('), 'GPUI 条目没有拖动起点');
+  assert.ok(shellRs.includes('fn item_drag_events_canvas'), 'GPUI 没有条目拖动的窗口级事件');
+  assert.ok(shellRs.includes('m.drag_item_to('), 'GPUI 拖动没有更新落点');
+  assert.ok(shellRs.includes('m.end_item_drag('), 'GPUI 拖动没有结束入口');
+  assert.ok(shellRs.includes('preset_row_bounds'), 'GPUI 没有按行 bounds 换算落点');
+  assert.ok(shellRs.includes('preset_card_bounds'), 'GPUI 没有判断是否悬在预设卡上');
+  assert.ok(modelRs.includes('pub fn reorder_presets'), 'GPUI 模型缺预设排序');
+  assert.ok(modelRs.includes('pub fn move_history_to_preset'), 'GPUI 模型缺历史移动');
+  assert.ok(
+    modelRs.includes('s.history.retain(|x| x.key != key)'),
+    'GPUI 历史移动没有从历史删除',
+  );
+  assert.ok(modelRs.includes('"已移动到发送预设"'), 'GPUI 历史移动提示不对');
+  assert.ok(
+    modelRs.includes('const SESSION_DRAG_THRESHOLD: f32 = 4.0'),
+    'GPUI 拖动阈值不是 4px',
+  );
+  assert.ok(
+    modelRs.includes('use_recv_encoding: h.use_recv_encoding'),
+    'GPUI 历史移动没带上发送设置',
+  );
+});
+
+check('条目首行：名称非空显示名称，否则显示内容；名称留空不再伪造，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+
+  assert.ok(rightTsx.includes('function itemLabel('), 'Tauri2 没有首行文本规则');
+  assert.ok(rightTsx.includes('if (name) return name;'), 'Tauri2 名称非空时没有显示名称');
+  assert.ok(
+    rightTsx.includes("return item.hex ? item.text : `${item.text}${item.eol || ''}`;"),
+    'Tauri2 名称为空时没有退回内容',
+  );
+  assert.ok(
+    rightRs.includes('Some(n) if !n.is_empty() => n.to_string()'),
+    'GPUI 名称非空时没有显示名称',
+  );
+
+  // 名称留空就留空：两端都不再用「内容前 16 个字符」伪造
+  assert.ok(rightTsx.includes('name: name.trim() || undefined'), 'Tauri2 名称留空没有保持为空');
+  assert.ok(!rightTsx.includes('text.trim().slice(0, 16)'), 'Tauri2 名称留空时还在伪造');
+  assert.ok(
+    modelRs.includes('let name = (!name.trim().is_empty()).then(|| name.trim().to_string());'),
+    'GPUI 名称留空没有保持为空',
+  );
+  assert.ok(!modelRs.includes('text.chars().take(16)'), 'GPUI 名称留空时还在伪造');
+
+  // 弹窗说明一致
+  assert.ok(rightTsx.includes('名称留空时条目首行显示内容'), 'Tauri2 弹窗说明不对');
+  assert.ok(rightRs.includes('名称留空时条目首行显示内容'), 'GPUI 弹窗说明不对');
 });
 
 console.log(`\n全部通过：${passed} 项`);
