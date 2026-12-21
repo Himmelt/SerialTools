@@ -62,6 +62,17 @@ export function eolText(eol: string): string {
   return '';
 }
 
+/**
+ * 把文本里的换行（\r\n / \n / \r）统一换成配置里的换行符写法。
+ * 发送框里敲出来的换行默认是 \n，串口设备往往要 \r\n；
+ * 未知写法（或空串）原样返回，避免把换行悄悄吃掉。
+ */
+export function applyNewline(text: string, newline: string): string {
+  const nl = eolText(newline);
+  if (!nl || !/[\r\n]/.test(text)) return text;
+  return text.replace(/\r\n|\n|\r/g, nl);
+}
+
 export function fmtTs(ts: number): string {
   const d = new Date(ts);
   const p = (n: number, w = 2) => String(n).padStart(w, '0');

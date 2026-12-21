@@ -169,6 +169,7 @@ struct FieldSnapshot {
     idle_ms: String,
     interval_ms: String,
     loop_ms: String,
+    reconnect_ms: String,
     custom_start: String,
     custom_end: String,
     accent: String,
@@ -179,7 +180,9 @@ struct FieldSnapshot {
     stop_bits: String,
     flow: String,
     encoding: String,
+    send_encoding: String,
     eol: String,
+    newline: String,
     ports: Vec<serialtools_core::PortItem>,
     local_ips: Vec<String>,
 }
@@ -779,6 +782,44 @@ impl AppShell {
         )
         .detach();
 
+        let reconnect_ms = self.inputs.reconnect_ms.clone();
+        cx.subscribe_in(
+            &reconnect_ms,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                let v = state.read(cx).value().to_string();
+                match ev {
+                    InputEvent::Change => {
+                        if let Some(ms) = left_column::parse_u32(&v, 100, 60_000) {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_send(cx, |s| s.reconnect_ms = ms);
+                                m.sync_reconnects(cx);
+                            });
+                        }
+                    }
+                    InputEvent::Blur => match left_column::parse_u32(&v, 100, 60_000) {
+                        Some(ms) => {
+                            this.model.update(cx, |m, cx| {
+                                m.patch_send(cx, |s| s.reconnect_ms = ms);
+                                m.sync_reconnects(cx);
+                            });
+                        }
+                        None => {
+                            let want = this
+                                .model
+                                .read(cx)
+                                .active()
+                                .map(|s| s.send.reconnect_ms.to_string())
+                                .unwrap_or_default();
+                            set_input(state, want, window, cx);
+                        }
+                    },
+                    _ => {}
+                }
+            },
+        )
+        .detach();
+
         // 新增预设：内容框 Enter 与「添加」按钮走同一提交逻辑。
         let preset_text = self.inputs.preset_text.clone();
         cx.subscribe_in(
@@ -907,10 +948,28 @@ impl AppShell {
                     .update(cx, |m, cx| m.patch_recv(cx, |r| r.encoding = v.to_string()));
             },
         );
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.send_encoding.clone(),
+            |this, v, _w, cx| {
+                this.model
+                    .update(cx, |m, cx| m.patch_send(cx, |s| s.encoding = v.to_string()));
+            },
+        );
         self.bind_select(window, cx, &self.inputs.eol.clone(), |this, v, _w, cx| {
             this.model
                 .update(cx, |m, cx| m.patch_send(cx, |s| s.eol = v.to_string()));
         });
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.newline.clone(),
+            |this, v, _w, cx| {
+                this.model
+                    .update(cx, |m, cx| m.patch_send(cx, |s| s.newline = v.to_string()));
+            },
+        );
         // 本地 IP：下拉选中的值直接写回模型（空字符串 = 自动）
         self.bind_select(
             window,
@@ -961,7 +1020,9 @@ impl AppShell {
             &self.inputs.flow,
             &self.inputs.net_mode,
             &self.inputs.encoding,
+            &self.inputs.send_encoding,
             &self.inputs.eol,
+            &self.inputs.newline,
             &self.inputs.local_host,
         ] {
             state.update(cx, |state, cx| state.close(cx));
@@ -987,6 +1048,7 @@ impl AppShell {
                 idle_ms: s.recv.frame_rules.idle.idle_ms.to_string(),
                 interval_ms: s.recv.frame_rules.interval.interval_ms.to_string(),
                 loop_ms: s.send.loop_ms.to_string(),
+                reconnect_ms: s.send.reconnect_ms.to_string(),
                 custom_start: s.recv.frame_rules.custom.start_hex.clone(),
                 custom_end: s.recv.frame_rules.custom.end_hex.clone(),
                 accent: m.settings().accent.clone(),
@@ -997,7 +1059,9 @@ impl AppShell {
                 stop_bits: s.params.serial.stop_bits.clone(),
                 flow: s.params.serial.flow.clone(),
                 encoding: s.recv.encoding.clone(),
+                send_encoding: s.send.encoding.clone(),
                 eol: s.send.eol.clone(),
+                newline: s.send.newline.clone(),
                 ports,
                 local_ips: m.local_ips.clone(),
             })
@@ -1063,6 +1127,7 @@ impl AppShell {
         set_input(&self.inputs.idle_ms, &f.idle_ms, window, cx);
         set_input(&self.inputs.interval_ms, &f.interval_ms, window, cx);
         set_input(&self.inputs.loop_ms, &f.loop_ms, window, cx);
+        set_input(&self.inputs.reconnect_ms, &f.reconnect_ms, window, cx);
         set_input(&self.inputs.custom_start, &f.custom_start, window, cx);
         set_input(&self.inputs.custom_end, &f.custom_end, window, cx);
 
@@ -1080,7 +1145,9 @@ impl AppShell {
             cx,
         );
         set_select(&self.inputs.encoding, &f.encoding, cx);
+        set_select(&self.inputs.send_encoding, &f.send_encoding, cx);
         set_select(&self.inputs.eol, &f.eol, cx);
+        set_select(&self.inputs.newline, &f.newline, cx);
 
         if ports_changed {
             let options = port_options(&f.ports, &f.serial_port);

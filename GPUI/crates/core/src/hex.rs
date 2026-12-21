@@ -73,6 +73,33 @@ pub fn item_key(hex: bool, text: &str, eol: &str) -> String {
     format!("{}:{}|{}", if hex { 'H' } else { 'T' }, text, eol)
 }
 
+/// 把文本里的换行（`\r\n` / `\n` / `\r`）统一换成配置里的换行符写法。
+///
+/// 发送框里敲出来的换行默认是 `\n`，串口设备往往要 `\r\n`；
+/// 未知写法（或空串）原样返回，避免把换行悄悄吃掉。
+pub fn apply_newline(text: &str, newline: &str) -> String {
+    let nl = eol_text(newline);
+    if nl.is_empty() || !text.contains(['\r', '\n']) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                // `\r\n` 算一个换行
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str(nl);
+            }
+            '\n' => out.push_str(nl),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +147,17 @@ mod tests {
         assert_eq!(item_key(true, "AA", ""), "H:AA|");
         assert_eq!(item_key(false, "OK", "\\r\\n"), "T:OK|\\r\\n");
         assert_ne!(item_key(false, "OK", ""), item_key(false, "OK", "\\n"));
+    }
+
+    #[test]
+    fn apply_newline_normalizes_every_line_break_form() {
+        assert_eq!(apply_newline("a\nb", "\\r\\n"), "a\r\nb");
+        assert_eq!(apply_newline("a\r\nb", "\\n"), "a\nb");
+        assert_eq!(apply_newline("a\rb", "\\r"), "a\rb");
+        // `\r\n` 只算一个换行，不会变成两个
+        assert_eq!(apply_newline("a\r\nb", "\\r\\n"), "a\r\nb");
+        // 没有换行 / 未知写法：原样返回
+        assert_eq!(apply_newline("ab", "\\r\\n"), "ab");
+        assert_eq!(apply_newline("a\nb", ""), "a\nb");
     }
 }

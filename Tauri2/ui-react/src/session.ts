@@ -117,6 +117,14 @@ export function makeSession(
     hex: false,
     eol: '\\r\\n',
     loopMs: 1000,
+    /* 发送编码：默认沿用接收编码；关掉开关后用发送卡自己的编码 */
+    useRecvEncoding: true,
+    encoding: 'utf-8',
+    /* 发送框里的换行默认保持原样（\n） */
+    newline: '\\n',
+    /* 自动重连：默认关；间隔默认 1000 ms */
+    autoReconnect: false,
+    reconnectMs: 1000,
     ...(saved?.send ?? {}),
     /* 定时发送是运行时开关，重启后不自动开始 */
     timer: false,

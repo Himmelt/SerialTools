@@ -281,6 +281,16 @@ pub struct SendOptions {
     pub eol: String,
     pub loop_ms: u32,
     pub timer: bool,
+    /// 发送沿用接收编码（默认开）；关闭后改用下面的 `encoding`
+    pub use_recv_encoding: bool,
+    /// 独立的发送编码（`use_recv_encoding` 关闭时生效）
+    pub encoding: String,
+    /// 发送框内换行的转换目标（`\r` / `\n` / `\r\n`）；默认 `\n` = 保持现状
+    pub newline: String,
+    /// 被动断开后持续重连（无人值守日志记录用）；随配置保存
+    pub auto_reconnect: bool,
+    /// 重连间隔（毫秒）
+    pub reconnect_ms: u32,
 }
 
 impl Default for SendOptions {
@@ -290,6 +300,11 @@ impl Default for SendOptions {
             eol: "\\r\\n".into(),
             loop_ms: 1000,
             timer: false,
+            use_recv_encoding: true,
+            encoding: "utf-8".into(),
+            newline: "\\n".into(),
+            auto_reconnect: false,
+            reconnect_ms: 1000,
         }
     }
 }
@@ -936,6 +951,11 @@ mod tests {
         assert_eq!(send.eol, "\\r\\n");
         assert_eq!(send.loop_ms, 1000);
         assert!(!send.timer);
+        assert!(send.use_recv_encoding, "默认沿用接收编码");
+        assert_eq!(send.encoding, "utf-8");
+        assert_eq!(send.newline, "\\n", "默认不改动发送框里的换行");
+        assert!(!send.auto_reconnect, "默认不自动重连");
+        assert_eq!(send.reconnect_ms, 1000);
     }
 
     #[test]

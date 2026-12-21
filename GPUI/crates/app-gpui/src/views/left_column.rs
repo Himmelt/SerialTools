@@ -469,14 +469,26 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
 
     let m_hex = model.clone();
     let m_timer = model.clone();
+    let m_use_recv = model.clone();
+    let m_reconnect = model.clone();
+    // 「使用接收编码」开启时发送编码不生效：下拉置灰（共享标记，下拉控件自己读）
+    inputs.send_enc_locked.set(send.use_recv_encoding);
     // 发送卡的标签最长 4 字（循环间隔）
     let lbl = widgets::label_width(&["结尾", "循环间隔"]);
+    // 编码那一行在右半边，标签只有两字
+    let enc_lbl = widgets::label_width(&["编码"]);
+    // 「换行符 / 结尾」各占一半，两个标签各自定宽
+    let eol_lbl = widgets::label_width(&["结尾"]);
+    let nl_lbl = widgets::label_width(&["换行符"]);
+    // 最后一行「自动重连 + 重连间隔」：右半边的标签四个字
+    let rc_lbl = widgets::label_width(&["重连间隔"]);
 
     Card::new()
         // 发送卡撑满左栏剩余高度（与 Tauri2 的 `.card.grow` 一致）
         .grow()
         .child(card_header("发送", None, cx))
         .child(
+            // 行一：左半「HEX 发送」，右半暂时留空
             div()
                 .flex()
                 .gap(px(12.))
@@ -499,33 +511,74 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                             },
                         )),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(switch_row_cfg_end(
-                            SwitchRow {
-                                id: "send-timer".into(),
-                                label: "定时发送".into(),
-                                checked: send.timer,
-                                disabled: false,
-                                label_width: None,
-                                tip: None,
-                            },
-                            cx,
-                            move |v, _, cx| {
-                                m_timer.update(cx, |m, cx| {
-                                    m.patch_send(cx, |s| s.timer = v);
-                                    m.sync_timers(cx);
-                                });
-                            },
-                        )),
-                ),
+                .child(div().flex_1().min_w(px(0.))),
         )
-        .child(field_row("结尾", lbl, cx, inputs.eol.clone()))
+        .child(recv_pair_row(
+            switch_row_cfg_end(
+                SwitchRow {
+                    id: "send-use-recv-encoding".into(),
+                    label: "使用接收编码".into(),
+                    checked: send.use_recv_encoding,
+                    disabled: false,
+                    label_width: None,
+                    tip: Some("开启时发送沿用接收卡的编码；关闭后改用右侧的发送编码".into()),
+                },
+                cx,
+                move |v, _, cx| {
+                    m_use_recv.update(cx, |m, cx| m.patch_send(cx, |s| s.use_recv_encoding = v));
+                },
+            ),
+            field_row("编码", enc_lbl, cx, inputs.send_encoding.clone()),
+        ))
+        .child(recv_pair_row(
+            field_row("换行符", nl_lbl, cx, inputs.newline.clone()),
+            field_row("结尾", eol_lbl, cx, inputs.eol.clone()),
+        ))
+        // 「定时发送」挪到「循环间隔」前面：独占一行，开关靠右端
+        .child(switch_row_cfg_end(
+            SwitchRow {
+                id: "send-timer".into(),
+                label: "定时发送".into(),
+                checked: send.timer,
+                disabled: false,
+                label_width: None,
+                tip: Some("按「循环间隔」重复发送发送框里的内容".into()),
+            },
+            cx,
+            move |v, _, cx| {
+                m_timer.update(cx, |m, cx| {
+                    m.patch_send(cx, |s| s.timer = v);
+                    m.sync_timers(cx);
+                });
+            },
+        ))
         .child(number_field("循环间隔", lbl, &inputs.loop_ms, Some("ms"), cx))
+        // 最后一行：左「自动重连」开关，右「重连间隔」
+        .child(recv_pair_row(
+            switch_row_cfg_end(
+                SwitchRow {
+                    id: "send-auto-reconnect".into(),
+                    label: "自动重连".into(),
+                    checked: send.auto_reconnect,
+                    disabled: false,
+                    label_width: None,
+                    tip: Some(
+                        "端口被动断开后按「重连间隔」持续尝试重新连接（串口与 TCP 客户端；无人值守日志记录用）"
+                            .into(),
+                    ),
+                },
+                cx,
+                move |v, _, cx| {
+                    m_reconnect.update(cx, |m, cx| {
+                        m.patch_send(cx, |s| s.auto_reconnect = v);
+                        m.sync_reconnects(cx);
+                    });
+                },
+            ),
+            number_field("重连间隔", rc_lbl, &inputs.reconnect_ms, Some("ms"), cx),
+        ))
         .child(hint(
-            "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。",
+            "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；「换行符」把发送框里的换行统一成所选字节；循环间隔同时用于「定时发送」与右侧的「循环发送」。",
             cx,
         ))
         .into_any_element()

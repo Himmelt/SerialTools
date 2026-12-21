@@ -22,6 +22,13 @@ const SERIAL_LBL = labelWidth(['端口', '波特率', '数据位', '停止位'])
 const SERIAL_LBL2 = labelWidth(['校验', '流控']);
 const NET_LBL = labelWidth(['模式', '监听地址', '远端 IP', '端口', '本地 IP', '本地端口']);
 const SEND_LBL = labelWidth(['结尾', '循环间隔']);
+/* 发送卡右半边的编码标签：两字，给下拉留出宽度 */
+const SEND_ENC_LBL = labelWidth(['编码']);
+/* 「换行符 / 结尾」各占一半，两个标签各自定宽 */
+const SEND_EOL_LBL = labelWidth(['结尾']);
+const SEND_NL_LBL = labelWidth(['换行符']);
+/* 最后一行「自动重连 + 重连间隔」：右半边的标签四个字 */
+const SEND_RC_LBL = labelWidth(['重连间隔']);
 /* 接收卡右列的标签宽度：两字标签，给控件留出足够宽度 */
 const RECV_RLBL = labelWidth(['编码', '超时', '间隔']);
 /* 开关标签宽度（见 layout.ts 的 swLabelWidth）：定宽才能让同组的开关对齐。
@@ -32,9 +39,21 @@ const RECORD_SW_LBL = swLabelWidth(['手动录制直接保存', '快捷键录制
 
 const BAUDS = ['1200', '2400', '4800', '9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
 const ENCODINGS = [
+  { value: 'ascii', label: 'ASCII' },
   { value: 'utf-8', label: 'UTF8' },
   { value: 'gbk', label: 'GBK' },
-  { value: 'ascii', label: 'ASCII' },
+  { value: 'big5', label: 'BIG5' },
+];
+const EOLS = [
+  { value: '', label: '无' },
+  { value: '\\r', label: '\\r' },
+  { value: '\\n', label: '\\n' },
+  { value: '\\r\\n', label: '\\r\\n' },
+];
+const NEWLINES = [
+  { value: '\\r', label: '\\r' },
+  { value: '\\n', label: '\\n' },
+  { value: '\\r\\n', label: '\\r\\n' },
 ];
 
 export function ConnCard() {
@@ -465,21 +484,59 @@ export function SendCard() {
       <div className="card-h">
         <h4>发送</h4>
       </div>
-      <div className="grid2">
-        <Switch checked={s.hex} onChange={(v) => set({ hex: v })} label="HEX 发送" align="end" />
-        <Switch checked={s.timer} onChange={(v) => set({ timer: v })} label="定时发送" align="end" />
+      {/* 行一：左半「HEX 发送」，右半暂时留空 */}
+      <div className="recv-row">
+        <div className="recv-cell">
+          <Switch checked={s.hex} onChange={(v) => set({ hex: v })} label="HEX 发送" align="end" />
+        </div>
+        <div className="recv-cell" />
       </div>
-      <div className="row">
-        <span>结尾</span>
-        <Select
-          value={s.eol}
-          onChange={(v) => set({ eol: v })}
-          options={[
-            { value: '', label: '无' },
-            { value: '\\r\\n', label: '\\r\\n' },
-            { value: '\\n', label: '\\n' },
-            { value: '\\r', label: '\\r' },
-          ]}
+      {/* 发送编码：左边开关（默认沿用接收编码），右边编码下拉（关闭开关后才生效） */}
+      <div className="recv-row">
+        <div className="recv-cell">
+          <Switch
+            checked={s.useRecvEncoding}
+            onChange={(v) => set({ useRecvEncoding: v })}
+            label="使用接收编码"
+            title="开启时发送沿用接收卡的编码；关闭后改用右侧的发送编码"
+            align="end"
+          />
+        </div>
+        <div className="recv-cell" style={{ '--lbl-w': SEND_ENC_LBL } as CSSProperties}>
+          <div className="row">
+            <span title="发送内容的编码（关闭「使用接收编码」后生效）">编码</span>
+            <Select
+              value={s.encoding}
+              onChange={(v) => set({ encoding: v })}
+              options={ENCODINGS}
+              disabled={s.useRecvEncoding}
+            />
+          </div>
+        </div>
+      </div>
+      {/* 换行符与结尾各占一半：左边「换行符」，右边「结尾」 */}
+      <div className="recv-row">
+        <div className="recv-cell" style={{ '--lbl-w': SEND_NL_LBL } as CSSProperties}>
+          <div className="row">
+            <span title="把发送框里的换行统一成所选字节">换行符</span>
+            <Select value={s.newline} onChange={(v) => set({ newline: v })} options={NEWLINES} />
+          </div>
+        </div>
+        <div className="recv-cell" style={{ '--lbl-w': SEND_EOL_LBL } as CSSProperties}>
+          <div className="row">
+            <span title="发送时在内容末尾追加的字节">结尾</span>
+            <Select value={s.eol} onChange={(v) => set({ eol: v })} options={EOLS} />
+          </div>
+        </div>
+      </div>
+      {/* 「定时发送」挪到「循环间隔」前面：独占一行，开关靠右端 */}
+      <div className="recv-row full">
+        <Switch
+          checked={s.timer}
+          onChange={(v) => set({ timer: v })}
+          label="定时发送"
+          title="按「循环间隔」重复发送发送框里的内容"
+          align="end"
         />
       </div>
       <div className="row">
@@ -493,8 +550,33 @@ export function SendCard() {
           onChange={(n) => set({ loopMs: n })}
         />
       </div>
+      {/* 最后一行：左「自动重连」开关，右「重连间隔」 */}
+      <div className="recv-row">
+        <div className="recv-cell">
+          <Switch
+            checked={s.autoReconnect}
+            onChange={(v) => set({ autoReconnect: v })}
+            label="自动重连"
+            title="端口被动断开后按「重连间隔」持续尝试重新连接（串口与 TCP 客户端；无人值守日志记录用）"
+            align="end"
+          />
+        </div>
+        <div className="recv-cell" style={{ '--lbl-w': SEND_RC_LBL } as CSSProperties}>
+          <div className="row">
+            <span title="自动重连的尝试间隔">重连间隔</span>
+            <NumberField
+              value={s.reconnectMs}
+              min={100}
+              max={60000}
+              step={100}
+              unit="ms"
+              onChange={(n) => set({ reconnectMs: n })}
+            />
+          </div>
+        </div>
+      </div>
       <div className="hint">
-        HEX 发送同样追加结尾字节（\r\n → 0D 0A）；循环间隔同时用于「定时发送」与右侧的「循环发送」。
+        HEX 发送同样追加结尾字节（\r\n → 0D 0A）；「换行符」把发送框里的换行统一成所选字节；循环间隔同时用于「定时发送」与右侧的「循环发送」。
       </div>
     </section>
   );

@@ -84,6 +84,16 @@ export interface SendOptions {
   eol: string;
   loopMs: number;
   timer: boolean;
+  /** 发送沿用接收编码（默认开）；关闭后改用下面的 encoding */
+  useRecvEncoding: boolean;
+  /** 独立的发送编码（useRecvEncoding 关闭时生效） */
+  encoding: string;
+  /** 发送框内换行的转换目标（\r / \n / \r\n）；默认 \n = 保持现状 */
+  newline: string;
+  /** 被动断开后持续重连（无人值守日志记录用）；随配置保存 */
+  autoReconnect: boolean;
+  /** 重连间隔（毫秒） */
+  reconnectMs: number;
 }
 
 export type ConnStatus = 'idle' | 'waiting' | 'connected';

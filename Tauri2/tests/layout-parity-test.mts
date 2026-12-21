@@ -260,7 +260,7 @@ check('配置栏最小宽度：两端都是 270px', () => {
   assert.equal(cssVar(tokens, '--left-min'), '270px');
 });
 
-check('编码下拉：两端的显示名一致（UTF8 / GBK / ASCII）', () => {
+check('编码下拉：两端的显示名与顺序一致（ASCII / UTF8 / GBK / BIG5）', () => {
   // 显示名是 UTF8，但存进配置的仍然是 utf-8（这条断言同时盯住两者）
   assert.ok(
     leftColTsx.includes("{ value: 'utf-8', label: 'UTF8' }"),
@@ -270,6 +270,127 @@ check('编码下拉：两端的显示名一致（UTF8 / GBK / ASCII）', () => {
     inputsRs.includes('SelectOption::new("utf-8", "UTF8")'),
     'GPUI 编码下拉没有用 UTF8',
   );
+  assert.ok(
+    leftColTsx.includes("{ value: 'big5', label: 'BIG5' }"),
+    'Tauri2 编码下拉没有 BIG5',
+  );
+  assert.ok(
+    inputsRs.includes('SelectOption::new("big5", "BIG5")'),
+    'GPUI 编码下拉没有 BIG5',
+  );
+  // 顺序：ASCII → UTF8 → GBK → BIG5
+  const tsxOrder = ['ascii', 'utf-8', 'gbk', 'big5'].map((v) =>
+    leftColTsx.indexOf(`{ value: '${v}'`),
+  );
+  const rsOrder = ['ascii', 'utf-8', 'gbk', 'big5'].map((v) =>
+    inputsRs.indexOf(`SelectOption::new("${v}"`),
+  );
+  assert.ok(
+    tsxOrder.every((v, i) => v >= 0 && (i === 0 || v > tsxOrder[i - 1])),
+    'Tauri2 编码下拉顺序不是 ASCII / UTF8 / GBK / BIG5',
+  );
+  assert.ok(
+    rsOrder.every((v, i) => v >= 0 && (i === 0 || v > rsOrder[i - 1])),
+    'GPUI 编码下拉顺序不是 ASCII / UTF8 / GBK / BIG5',
+  );
+});
+
+check('发送卡：换行符（\\r / \\n / \\r\\n）在左、结尾（无 / \\r / \\n / \\r\\n）在右，两端一致', () => {
+  const tsx = between(leftColTsx, 'export function SendCard()', 'const ACCENTS');
+  const rs = between(leftColRs, 'fn send_card(', '/// 端口数字校验');
+  assert.ok(tsx.includes('>结尾<'), 'Tauri2 发送卡没有「结尾」');
+  assert.ok(rs.includes('field_row("结尾"'), 'GPUI 发送卡没有「结尾」');
+  assert.ok(!tsx.includes('>追加结尾<'), 'Tauri2 发送卡还留着「追加结尾」');
+  assert.ok(!rs.includes('field_row("追加结尾"'), 'GPUI 发送卡还留着「追加结尾」');
+  assert.ok(tsx.includes('>换行符<'), 'Tauri2 发送卡没有「换行符」');
+  assert.ok(rs.includes('field_row("换行符"'), 'GPUI 发送卡没有「换行符」');
+  // 左右顺序：换行符在左、结尾在右
+  assert.ok(tsx.indexOf('>换行符<') < tsx.indexOf('>结尾<'), 'Tauri2 不是换行符在左、结尾在右');
+  assert.ok(
+    rs.indexOf('field_row("换行符"') < rs.indexOf('field_row("结尾"'),
+    'GPUI 不是换行符在左、结尾在右',
+  );
+  assert.ok(tsx.includes('set({ newline: v })'), 'Tauri2 没有写回 newline');
+  assert.ok(rs.includes('inputs.newline'), 'GPUI 没有接上换行符下拉');
+  // 候选顺序：结尾 无 → \r → \n → \r\n；换行符 \r → \n → \r\n
+  const eolTsx = ['{ value: \'\', label: \'无\' }', "{ value: '\\\\r', label: '\\\\r' }", "{ value: '\\\\n', label: '\\\\n' }", "{ value: '\\\\r\\\\n', label: '\\\\r\\\\n' }"].map((s) => leftColTsx.indexOf(s));
+  assert.ok(
+    eolTsx.every((v, i) => v >= 0 && (i === 0 || v > eolTsx[i - 1])),
+    'Tauri2 结尾候选顺序不对',
+  );
+  const eolRs = ['SelectOption::new("", "无")', 'SelectOption::new("\\\\r", "\\\\r")', 'SelectOption::new("\\\\n", "\\\\n")', 'SelectOption::new("\\\\r\\\\n", "\\\\r\\\\n")'].map((s) => inputsRs.indexOf(s));
+  assert.ok(
+    eolRs.every((v, i) => v >= 0 && (i === 0 || v > eolRs[i - 1])),
+    'GPUI 结尾候选顺序不对',
+  );
+  // 发送时按换行符转换文本里的换行
+  assert.ok(store.includes('applyNewline(item.text, s.send.newline)'), 'Tauri2 发送没有按换行符转换');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+  assert.ok(
+    modelRs.includes('util::apply_newline(&item.text, &s.send.newline)'),
+    'GPUI 发送没有按换行符转换',
+  );
+});
+
+check('发送卡：独立发送编码（使用接收编码开关 + 编码下拉）两端一致', () => {
+  const tsx = between(leftColTsx, 'export function SendCard()', 'const ACCENTS');
+  const rs = between(leftColRs, 'fn send_card(', '/// 端口数字校验');
+  assert.ok(tsx.includes('label="使用接收编码"'), 'Tauri2 发送卡没有「使用接收编码」开关');
+  assert.ok(rs.includes('"使用接收编码"'), 'GPUI 发送卡没有「使用接收编码」开关');
+  assert.ok(tsx.includes('useRecvEncoding'), 'Tauri2 发送卡没有写回 useRecvEncoding');
+  assert.ok(rs.includes('use_recv_encoding'), 'GPUI 发送卡没有写回 use_recv_encoding');
+  // 开关开启时发送编码不生效：两端都要把下拉置灰
+  assert.ok(
+    tsx.includes('disabled={s.useRecvEncoding}'),
+    'Tauri2 发送编码下拉没有随开关置灰',
+  );
+  assert.ok(
+    rs.includes('send_enc_locked'),
+    'GPUI 发送编码下拉没有随开关置灰',
+  );
+  // 发送时按开关选择编码
+  assert.ok(
+    store.includes('s.send.useRecvEncoding ? s.recv.encoding : s.send.encoding'),
+    'Tauri2 发送没有用独立发送编码',
+  );
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+  assert.ok(
+    modelRs.includes('s.send.use_recv_encoding'),
+    'GPUI 发送没有用独立发送编码',
+  );
+});
+
+check('发送卡：定时发送在循环间隔前，最后一行是自动重连 + 重连间隔，两端一致', () => {
+  const tsx = between(leftColTsx, 'export function SendCard()', 'const ACCENTS');
+  const rs = between(leftColRs, 'fn send_card(', '/// 端口数字校验');
+  assert.ok(tsx.includes('label="自动重连"'), 'Tauri2 发送卡没有「自动重连」开关');
+  assert.ok(rs.includes('"自动重连"'), 'GPUI 发送卡没有「自动重连」开关');
+  assert.ok(tsx.includes('>重连间隔<'), 'Tauri2 发送卡没有「重连间隔」');
+  assert.ok(rs.includes('"重连间隔"'), 'GPUI 发送卡没有「重连间隔」');
+  assert.ok(tsx.includes('set({ autoReconnect: v })'), 'Tauri2 没有写回 autoReconnect');
+  assert.ok(rs.includes('s.auto_reconnect = v'), 'GPUI 没有写回 auto_reconnect');
+  // 定时发送挪到循环间隔前面（GPUI 里标签宽度常量也含「循环间隔」，按 number_field 定位）
+  assert.ok(
+    tsx.indexOf('label="定时发送"') < tsx.indexOf('>循环间隔<'),
+    'Tauri2 定时发送不在循环间隔前面',
+  );
+  assert.ok(
+    rs.indexOf('"定时发送"') < rs.indexOf('number_field("循环间隔"'),
+    'GPUI 定时发送不在循环间隔前面',
+  );
+  // 自动重连在最后一行：排在循环间隔之后
+  assert.ok(
+    tsx.indexOf('label="自动重连"') > tsx.indexOf('>循环间隔<'),
+    'Tauri2 自动重连不在最后一行',
+  );
+  assert.ok(
+    rs.indexOf('"自动重连"') > rs.indexOf('number_field("循环间隔"'),
+    'GPUI 自动重连不在最后一行',
+  );
+  // 断开后按间隔重连：两端都要有重连同步入口
+  assert.ok(store.includes('syncReconnects'), 'Tauri2 没有重连同步');
+  const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
+  assert.ok(modelRs.includes('sync_reconnects'), 'GPUI 没有重连同步');
 });
 
 check('串口描述：两端的友好名称查询实现逐字一致', () => {
@@ -308,9 +429,10 @@ check('串口下拉：口名单独显示，友好名作为灰色说明跟在后�
 });
 
 check('接收卡：四行排布，前三行左右成对，自定义断帧独占整行', () => {
-  // Tauri2：三行成对 + 一行整行
-  const paired = (leftColTsx.match(/className="recv-row"/g) ?? []).length;
-  const wide = (leftColTsx.match(/className="recv-row full"/g) ?? []).length;
+  // Tauri2：三行成对 + 一行整行（只看接收卡，发送卡也复用了 .recv-row）
+  const recvCard = between(leftColTsx, 'export function RecvCard()', 'export function SendCard()');
+  const paired = (recvCard.match(/className="recv-row"/g) ?? []).length;
+  const wide = (recvCard.match(/className="recv-row full"/g) ?? []).length;
   assert.equal(paired, 3, 'Tauri2 接收卡不是三行左右成对');
   assert.equal(wide, 1, 'Tauri2 接收卡没有「自定义断帧独占整行」');
   assert.ok(css.includes('.recv-rows'), 'Tauri2 缺 .recv-rows 规则');

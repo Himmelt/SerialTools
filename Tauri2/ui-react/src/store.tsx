@@ -27,7 +27,7 @@ import {
   type Tab,
   type LogLine,
 } from './types';
-import { decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
+import { applyNewline, decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
 import { HIST_LIMIT, makeSession, restoreSessions, snapshotSessions } from './session';
 import {
   feedFrame,
@@ -71,7 +71,7 @@ export interface Store {
   patchParams: (id: string, tab: Tab, patch: Record<string, unknown>) => void;
   ports: PortItem[];
   refreshPorts: () => void;
-  connect: (id: string) => Promise<void>;
+  connect: (id: string, quiet?: boolean) => Promise<void>;
   disconnect: (id: string) => Promise<void>;
   sendItem: (sid: string, item: SendItem) => Promise<boolean>;
   sendDraft: (sid: string) => Promise<boolean>;
@@ -174,6 +174,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const sendingRef = useRef<Set<string>>(new Set());
   const loopsRef = useRef<Map<string, { id: number; sid: string; item: SendItem }>>(new Map());
   const timersRef = useRef<Map<string, { id: number; ms: number }>>(new Map());
+  /** 自动重连的间隔计时：键是会话 id */
+  const reconnectRef = useRef<Map<string, { id: number; ms: number }>>(new Map());
+  /** 正在打开连接的会话：避免重复发起（重连间隔到点时上一次可能还没返回） */
+  const connectingRef = useRef<Set<string>>(new Set());
+  /** 用户主动断开的会话：不触发自动重连 */
+  const userClosedRef = useRef<Set<string>>(new Set());
+  /** 本次运行里被动断开过的会话：只有这些会话才允许自动重连 */
+  const passiveLostRef = useRef<Set<string>>(new Set());
   const toastTimer = useRef(0);
   const persistTimer = useRef(0);
   const fileLogState = useRef<Map<string, LogFileState>>(new Map());
@@ -507,9 +515,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const stopReconnectOf = useCallback((sid: string) => {
+    const r = reconnectRef.current.get(sid);
+    if (r) {
+      window.clearInterval(r.id);
+      reconnectRef.current.delete(sid);
+    }
+  }, []);
+
   const disconnect = useCallback(
     async (id: string) => {
       stopLoopsOf(id);
+      /* 用户主动断开：不再自动重连 */
+      userClosedRef.current.add(id);
+      passiveLostRef.current.delete(id);
+      stopReconnectOf(id);
       try {
         await api.closeConn(id);
       } catch {
@@ -523,13 +543,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       sys(id, '已关闭连接');
     },
-    [patchSession, stopLoopsOf, sys]
+    [patchSession, stopLoopsOf, stopReconnectOf, sys]
   );
 
   const connect = useCallback(
-    async (id: string) => {
+    async (id: string, quiet = false) => {
+      /* 用户明确要连接：清掉「主动关闭」标记 */
+      userClosedRef.current.delete(id);
+      if (!quiet) passiveLostRef.current.delete(id);
       const s = sessionsRef.current.find((x) => x.id === id);
       if (!s) return;
+      if (s.status !== 'idle' || connectingRef.current.has(id)) return;
+      connectingRef.current.add(id);
       try {
         let info;
         if (s.tab === 'serial') {
@@ -546,17 +571,66 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } else {
           info = await api.openNet(id, { ...s.params.net });
         }
+        passiveLostRef.current.delete(id);
+        stopReconnectOf(id);
         patchSession(id, { status: info.waiting ? 'waiting' : 'connected', label: info.label });
         /* 重开串口：按日期时间新建自动记录文件，不覆盖历史（必须在第一条日志写入前排队） */
         enqueueLogOp(id, () => api.logReset(id, nowStamp()));
-        sys(id, `已打开：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`);
+        sys(id, `${quiet ? '已自动重连' : '已打开'}：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`);
       } catch (e) {
-        sys(id, `打开失败：${String(e)}`);
-        toast(String(e));
+        /* 自动重连的失败不写日志也不弹提示，否则无人值守时会把日志刷爆 */
+        if (!quiet) {
+          sys(id, `打开失败：${String(e)}`);
+          toast(String(e));
+        }
+      } finally {
+        connectingRef.current.delete(id);
       }
     },
-    [enqueueLogOp, patchSession, sys, toast]
+    [enqueueLogOp, patchSession, stopReconnectOf, sys, toast]
   );
+
+  /** 该会话现在是否应该重连：开了开关、是被动断开的、且仍未连上 */
+  const wantsReconnect = useCallback((s: Session) => {
+    if (!s.send.autoReconnect || s.status !== 'idle') return false;
+    if (userClosedRef.current.has(s.id) || !passiveLostRef.current.has(s.id)) return false;
+    /* 只覆盖串口与 TCP 客户端：服务端断开后本来就在监听，UDP 没有「连接」可重连 */
+    return s.tab === 'serial' || (s.tab === 'net' && s.params.net.mode === 'tcp-client');
+  }, []);
+
+  /** 按会话状态同步自动重连的间隔计时 */
+  const syncReconnects = useCallback(() => {
+    for (const s of sessionsRef.current) {
+      const want = wantsReconnect(s);
+      const cur = reconnectRef.current.get(s.id);
+      const ms = Math.max(100, s.send.reconnectMs || 1000);
+      if (want && (!cur || cur.ms !== ms)) {
+        if (cur) window.clearInterval(cur.id);
+        const sid = s.id;
+        const id = window.setInterval(() => {
+          const now = sessionsRef.current.find((x) => x.id === sid);
+          if (!now || !wantsReconnect(now)) {
+            stopReconnectOf(sid);
+            return;
+          }
+          if (connectingRef.current.has(sid)) return;
+          void connect(sid, true);
+        }, ms);
+        reconnectRef.current.set(sid, { id, ms });
+      } else if (!want && cur) {
+        window.clearInterval(cur.id);
+        reconnectRef.current.delete(s.id);
+      }
+    }
+    for (const sid of Array.from(reconnectRef.current.keys())) {
+      if (!sessionsRef.current.some((x) => x.id === sid)) stopReconnectOf(sid);
+    }
+  }, [connect, stopReconnectOf, wantsReconnect]);
+
+  /* 会话状态 / 开关 / 间隔任一变化后重新对齐重连计时 */
+  useEffect(() => {
+    syncReconnects();
+  }, [sessions, syncReconnects]);
 
   const addSession = useCallback(() => {
     const n = sessionsRef.current.length + 1;
@@ -572,6 +646,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const closeSession = useCallback(
     async (id: string) => {
       stopLoopsOf(id);
+      stopReconnectOf(id);
+      userClosedRef.current.delete(id);
+      passiveLostRef.current.delete(id);
+      connectingRef.current.delete(id);
       try {
         await api.dropSession(id);
       } catch {
@@ -588,7 +666,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     },
-    [closeFramer, schedule, stopLoopsOf]
+    [closeFramer, schedule, stopLoopsOf, stopReconnectOf]
   );
 
   const setActive = useCallback((id: string) => {
@@ -629,9 +707,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const eol = eolText(item.eol);
       let dataBytes: number[];
       try {
+        /* 发送编码：默认沿用接收编码，关掉「使用接收编码」后用发送卡自己的编码 */
+        const enc = s.send.useRecvEncoding ? s.recv.encoding : s.send.encoding;
+        /* 发送框里的换行按「换行符」设置统一转换后再编码 */
         dataBytes = item.hex
           ? parseHex(item.text)
-          : await api.encodeText(item.text, s.recv.encoding);
+          : await api.encodeText(applyNewline(item.text, s.send.newline), enc);
       } catch (e) {
         sys(sid, `发送内容有误：${String(e)}`);
         return false;
@@ -903,6 +984,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           stopLoopsOf(p.id);
           patchSession(p.id, (s) => ({ ...s, status: 'idle', label: '', send: { ...s.send, timer: false } }));
           sys(p.id, `连接已关闭：${p.reason}`);
+          /* 被动断开：记下来，开了「自动重连」就按间隔继续尝试 */
+          passiveLostRef.current.add(p.id);
         }),
       ]);
       unlisteners.push(...subs);
@@ -918,8 +1001,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       unlisteners.forEach((u) => u());
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
       for (const sid of Array.from(frameTimerRef.current.keys())) clearFrameTimer(sid);
+      for (const sid of Array.from(reconnectRef.current.keys())) stopReconnectOf(sid);
     };
-  }, [clearFrameTimer, closeFramer, patchSession, refreshPorts, schedule, stopLoopsOf, sys]);
+  }, [clearFrameTimer, closeFramer, patchSession, refreshPorts, schedule, stopLoopsOf, stopReconnectOf, sys]);
 
   const active = useMemo(
     () => sessions.find((s) => s.id === activeId) ?? sessions[0],

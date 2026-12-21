@@ -62,18 +62,29 @@ pub fn net_mode_options() -> Vec<SelectOption> {
 
 pub fn encoding_options() -> Vec<SelectOption> {
     vec![
+        SelectOption::new("ascii", "ASCII"),
         SelectOption::new("utf-8", "UTF8"),
         SelectOption::new("gbk", "GBK"),
-        SelectOption::new("ascii", "ASCII"),
+        SelectOption::new("big5", "BIG5"),
     ]
 }
 
+/// 「结尾」候选：无 / \r / \n / \r\n。
 pub fn eol_options() -> Vec<SelectOption> {
     vec![
         SelectOption::new("", "无"),
-        SelectOption::new("\\r\\n", "\\r\\n"),
-        SelectOption::new("\\n", "\\n"),
         SelectOption::new("\\r", "\\r"),
+        SelectOption::new("\\n", "\\n"),
+        SelectOption::new("\\r\\n", "\\r\\n"),
+    ]
+}
+
+/// 「换行符」候选：发送框里的换行统一换成它（没有「无」）。
+pub fn newline_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::new("\\r", "\\r"),
+        SelectOption::new("\\n", "\\n"),
+        SelectOption::new("\\r\\n", "\\r\\n"),
     ]
 }
 
@@ -132,6 +143,8 @@ pub struct Inputs {
     pub idle_ms: Entity<InputState>,
     pub interval_ms: Entity<InputState>,
     pub loop_ms: Entity<InputState>,
+    /// 自动重连间隔（可直接输入）
+    pub reconnect_ms: Entity<InputState>,
     /// 网络远端 / 监听地址
     pub net_host: Entity<InputState>,
     /// 本地绑定 IP（下拉：自动 + 本机网卡地址）
@@ -155,6 +168,9 @@ pub struct Inputs {
     /// 所以用共享的 `Cell` 让视图写入、控件读取。
     pub conn_locked: Rc<Cell<bool>>,
 
+    /// 发送编码下拉的锁定标记：「使用接收编码」开启时发送编码不生效，下拉置灰。
+    pub send_enc_locked: Rc<Cell<bool>>,
+
     pub port: Entity<StSelectState>,
     pub baud: Entity<StSelectState>,
     pub data_bits: Entity<StSelectState>,
@@ -163,7 +179,11 @@ pub struct Inputs {
     pub flow: Entity<StSelectState>,
     pub net_mode: Entity<StSelectState>,
     pub encoding: Entity<StSelectState>,
+    /// 发送卡自己的编码（与接收编码独立）
+    pub send_encoding: Entity<StSelectState>,
     pub eol: Entity<StSelectState>,
+    /// 发送框内换行的转换目标（\r / \n / \r\n）
+    pub newline: Entity<StSelectState>,
 }
 
 impl Inputs {
@@ -174,6 +194,7 @@ impl Inputs {
             "输入要发送的内容；HEX 发送时用空格分隔，如 AA 55 01 02",
         );
         let conn_locked = Rc::new(Cell::new(false));
+        let send_enc_locked = Rc::new(Cell::new(false));
 
         Self {
             draft,
@@ -183,6 +204,7 @@ impl Inputs {
             idle_ms: number_state(window, cx, "20", 1, 5_000, 1),
             interval_ms: number_state(window, cx, "50", 1, 5_000, 1),
             loop_ms: number_state(window, cx, "1000", 10, 60_000, 50),
+            reconnect_ms: number_state(window, cx, "1000", 100, 60_000, 100),
             net_host: text_state(window, cx, "127.0.0.1"),
             custom_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
             custom_end: text_state(window, cx, "如 0D 0A"),
@@ -191,6 +213,7 @@ impl Inputs {
             accent: text_state(window, cx, "#5b4be0"),
             baud_custom: text_state(window, cx, "自定义波特率"),
             conn_locked: conn_locked.clone(),
+            send_enc_locked: send_enc_locked.clone(),
             port: new_select_state(Vec::new(), None, Some(conn_locked.clone()), cx),
             baud: new_select_state(baud_options(""), None, Some(conn_locked.clone()), cx),
             data_bits: new_select_state(data_bit_options(), None, Some(conn_locked.clone()), cx),
@@ -199,7 +222,14 @@ impl Inputs {
             flow: new_select_state(flow_options(), None, Some(conn_locked.clone()), cx),
             net_mode: new_select_state(net_mode_options(), None, Some(conn_locked.clone()), cx),
             encoding: new_select_state(encoding_options(), None, None, cx),
+            send_encoding: new_select_state(
+                encoding_options(),
+                None,
+                Some(send_enc_locked.clone()),
+                cx,
+            ),
             eol: new_select_state(eol_options(), None, None, cx),
+            newline: new_select_state(newline_options(), None, None, cx),
             local_host: new_select_state(
                 local_ip_options("", &[]),
                 Some(""),

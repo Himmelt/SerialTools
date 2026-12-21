@@ -6,7 +6,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // HEX / 结尾符是纯逻辑，放在 core 里以便不依赖 GPUI 直接单测。
-pub use serialtools_core::hex::{eol_text, item_key, parse_hex, to_hex};
+pub use serialtools_core::hex::{apply_newline, eol_text, item_key, parse_hex, to_hex};
 
 /// 当前毫秒时间戳。
 pub fn now_ms() -> u64 {

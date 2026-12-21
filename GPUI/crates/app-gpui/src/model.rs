@@ -20,8 +20,8 @@ use gpui_kit::*;
 
 use serialtools_core::event::{CoreEvent, Notifier, RxBatch};
 use serialtools_core::types::{
-    AppConfig, ConnStatus, NetParams, Preset, RecvOptions, SendItem, SendOptions, SerialParams,
-    Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab,
+    AppConfig, ConnStatus, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
+    SerialParams, Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab,
 };
 use serialtools_core::{
     next_line_id, ExportFormat, ExportOptions, HistoryFile, PortItem, RawRecord, RecordKind,
@@ -276,6 +276,13 @@ pub struct AppModel {
     loops: HashMap<String, Task<()>>,
     /// 定时发送任务：键是会话 id
     timers: HashMap<String, (u64, Task<()>)>,
+    /// 自动重连任务：键是会话 id（被动断开后按间隔重试）
+    reconnects: HashMap<String, (u64, Task<()>)>,
+    /// 用户主动断开 / 关闭的会话：这些会话不触发自动重连
+    user_closed: HashSet<String>,
+    /// 本次运行里「被动断开过」的会话：只有这些会话才允许自动重连
+    /// （启动时就是未连接状态的会话不会自己连上去）
+    passive_lost: HashSet<String>,
     /// 发送中的会话：同一会话不并发写
     sending: HashSet<String>,
     /// 正在后台打开连接的会话（防止重复点击，同时让界面显示“连接中”）
@@ -487,6 +494,9 @@ impl AppModel {
             panels: HashMap::new(),
             loops: HashMap::new(),
             timers: HashMap::new(),
+            reconnects: HashMap::new(),
+            user_closed: HashSet::new(),
+            passive_lost: HashSet::new(),
             sending: HashSet::new(),
             connecting: HashSet::new(),
             status_tx,
@@ -896,6 +906,9 @@ impl AppModel {
 
     pub fn close_session(&mut self, id: &str, cx: &mut Context<Self>) {
         self.stop_loops_of(id);
+        self.stop_reconnect(id);
+        self.user_closed.remove(id);
+        self.passive_lost.remove(id);
         if let Some((_, task)) = self.timers.remove(id) {
             drop(task);
         }
@@ -1153,6 +1166,19 @@ impl AppModel {
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
+        self.connect_id(&id, false, cx);
+    }
+
+    /// 打开指定会话的连接。`quiet` 为真时不弹 toast、失败也不写系统日志
+    /// （自动重连的每一次失败都写一行，无人值守时会把日志刷爆）。
+    pub fn connect_id(&mut self, id: &str, quiet: bool, cx: &mut Context<Self>) {
+        // 用户明确要连接：清掉「主动关闭」标记，被动断开后允许自动重连。
+        self.user_closed.remove(id);
+        if !quiet {
+            // 手动连接是一次新的意图：之前「被动断开过」的记录作废。
+            self.passive_lost.remove(id);
+        }
+        let id = id.to_string();
         let Some(s) = self.session(&id).cloned() else {
             return;
         };
@@ -1161,15 +1187,19 @@ impl AppModel {
         }
         // 串口为空是本地校验，直接提示，不必进后台任务
         if s.tab == Tab::Serial && s.params.serial.port.trim().is_empty() {
-            self.push_sys(&id, "打开失败：请先选择串口".into(), cx);
-            self.toast("请先选择串口", cx);
+            if !quiet {
+                self.push_sys(&id, "打开失败：请先选择串口".into(), cx);
+                self.toast("请先选择串口", cx);
+            }
             return;
         }
         // 网络参数能本地判定的错误（IP 格式、必填地址等）立即提示，不进入「连接中…」
         if s.tab == Tab::Net {
             if let Err(e) = s.params.net.validate() {
-                self.push_sys(&id, format!("打开失败：{e}"), cx);
-                self.toast(&e, cx);
+                if !quiet {
+                    self.push_sys(&id, format!("打开失败：{e}"), cx);
+                    self.toast(&e, cx);
+                }
                 return;
             }
         }
@@ -1218,6 +1248,7 @@ impl AppModel {
                 }
                 match result {
                     Ok(info) => {
+                        model.passive_lost.remove(&sid);
                         model.patch_session(&sid, cx, |s| {
                             s.status = if info.waiting {
                                 ConnStatus::Waiting
@@ -1231,16 +1262,24 @@ impl AppModel {
                             .as_deref()
                             .map(|l| format!("（本地 {l}）"))
                             .unwrap_or_default();
-                        model.push_sys(&sid, format!("已打开：{}{local}", info.label), cx);
+                        let prefix = if quiet {
+                            "已自动重连："
+                        } else {
+                            "已打开："
+                        };
+                        model.push_sys(&sid, format!("{prefix}{}{local}", info.label), cx);
                     }
                     Err(e) => {
                         // 打开失败不应在历史页留下空的自动日志库
                         model.registry.raw_discard_auto(&sid, util::now_ms());
-                        model.push_sys(&sid, format!("打开失败：{e}"), cx);
-                        model.toast(&e, cx);
+                        if !quiet {
+                            model.push_sys(&sid, format!("打开失败：{e}"), cx);
+                            model.toast(&e, cx);
+                        }
                     }
                 }
                 model.sync_timers(cx);
+                model.sync_reconnects(cx);
                 cx.notify();
             })
             .ok();
@@ -1251,17 +1290,25 @@ impl AppModel {
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id.clone();
+        self.disconnect_id(&id, cx);
+    }
+
+    /// 关闭指定会话的连接（用户主动操作：不触发自动重连）。
+    pub fn disconnect_id(&mut self, id: &str, cx: &mut Context<Self>) {
         // 若还在后台打开连接，取消“想要连接”的标记，后台完成时会自行收尾。
-        self.connecting.remove(&id);
-        self.stop_loops_of(&id);
-        self.registry.close(&id);
-        self.patch_session(&id, cx, |s| {
+        self.connecting.remove(id);
+        self.user_closed.insert(id.to_string());
+        self.passive_lost.remove(id);
+        self.stop_reconnect(id);
+        self.stop_loops_of(id);
+        self.registry.close(id);
+        self.patch_session(id, cx, |s| {
             s.status = ConnStatus::Idle;
             s.label.clear();
             s.send.timer = false;
         });
-        self.push_sys(&id, "已关闭连接".to_string(), cx);
-        self.registry.raw_close_auto(&id, util::now_ms());
+        self.push_sys(id, "已关闭连接".to_string(), cx);
+        self.registry.raw_close_auto(id, util::now_ms());
         self.sync_timers(cx);
         cx.notify();
     }
@@ -1333,6 +1380,9 @@ impl AppModel {
                 self.push_sys(&session, format!("连接已关闭：{reason}"), cx);
                 self.registry.raw_close_auto(&session, util::now_ms());
                 self.sync_timers(cx);
+                // 被动断开：记下来，开了「自动重连」就按间隔继续尝试
+                self.passive_lost.insert(session.clone());
+                self.sync_reconnects(cx);
             }
         }
         cx.notify();
@@ -1499,10 +1549,18 @@ impl AppModel {
             return;
         }
         let eol = util::eol_text(&item.eol);
+        // 发送编码：默认沿用接收编码，关掉「使用接收编码」后用发送卡自己的编码
+        let enc = if s.send.use_recv_encoding {
+            &s.recv.encoding
+        } else {
+            &s.send.encoding
+        };
         let payload = match if item.hex {
             util::parse_hex(&item.text)
         } else {
-            Registry::encode_text(&item.text, &s.recv.encoding)
+            // 发送框里的换行按「换行符」设置统一转换后再编码
+            let text = util::apply_newline(&item.text, &s.send.newline);
+            Registry::encode_text(&text, enc)
         } {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -1719,6 +1777,84 @@ impl AppModel {
 
         let known: Vec<String> = sessions.iter().map(|(sid, _, _)| sid.clone()).collect();
         self.timers.retain(|sid, _| known.contains(sid));
+    }
+
+    // ── 自动重连 ────────────────────────────────────────────────────────
+
+    /// 该会话现在是否应该重连：开了开关、是被动断开的、且仍未连上。
+    ///
+    /// 只覆盖串口与 TCP 客户端：TCP 服务端断开后本来就在监听，UDP 没有「连接」可重连。
+    fn wants_reconnect(&self, s: &Session) -> bool {
+        if !s.send.auto_reconnect
+            || s.status != ConnStatus::Idle
+            || self.user_closed.contains(&s.id)
+            || !self.passive_lost.contains(&s.id)
+        {
+            return false;
+        }
+        match s.tab {
+            Tab::Serial => true,
+            Tab::Net => s.params.net.mode == NetMode::TcpClient,
+        }
+    }
+
+    /// 停掉某个会话的重连任务。
+    pub fn stop_reconnect(&mut self, id: &str) {
+        self.reconnects.remove(id);
+    }
+
+    /// 按会话状态同步自动重连任务（结构与 [`Self::sync_timers`] 一致）。
+    pub fn sync_reconnects(&mut self, cx: &mut Context<Self>) {
+        let sessions: Vec<(String, bool, u64)> = self
+            .sessions
+            .iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    self.wants_reconnect(s),
+                    s.send.reconnect_ms.max(100) as u64,
+                )
+            })
+            .collect();
+
+        for (sid, want, ms) in &sessions {
+            let current = self.reconnects.get(sid).map(|(m, _)| *m);
+            if *want && current != Some(*ms) {
+                self.reconnects.remove(sid);
+                let sid_c = sid.clone();
+                let interval = *ms;
+                let task = cx.spawn(async move |this, cx| loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(interval))
+                        .await;
+                    let keep = this
+                        .update(cx, |model, cx| {
+                            let Some(s) = model.session(&sid_c).cloned() else {
+                                return false;
+                            };
+                            if !model.wants_reconnect(&s) {
+                                return false;
+                            }
+                            // 上一次尝试还在后台进行：这一轮跳过，等下一次
+                            if model.connecting.contains(&sid_c) {
+                                return true;
+                            }
+                            model.connect_id(&sid_c, true, cx);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                });
+                self.reconnects.insert(sid.clone(), (*ms, task));
+            } else if !*want && current.is_some() {
+                self.reconnects.remove(sid);
+            }
+        }
+
+        let known: Vec<String> = sessions.iter().map(|(sid, _, _)| sid.clone()).collect();
+        self.reconnects.retain(|sid, _| known.contains(sid));
     }
 
     // ── 录制 ────────────────────────────────────────────────────────────

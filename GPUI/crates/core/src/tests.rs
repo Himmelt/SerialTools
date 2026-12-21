@@ -1125,6 +1125,13 @@ fn encode_is_case_insensitive_and_covers_common_encodings() {
     assert!(Registry::encode_text("x", "no-such-encoding").is_err());
 }
 
+#[test]
+fn big5_is_a_supported_send_and_receive_encoding() {
+    // 编码下拉新增 BIG5：收发两端都要认这个编码名
+    assert!(Registry::encode_text("中", "BIG5").is_ok());
+    assert_eq!(decode_bytes(&[0xA4, 0xA4], "BIG5"), "中");
+}
+
 // ── 配置与持久化 ────────────────────────────────────────────────────────
 
 #[test]
