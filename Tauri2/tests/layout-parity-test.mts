@@ -490,4 +490,27 @@ check('自定义断帧：开关前有铅笔按钮，配置收在弹窗里', () =
   );
 });
 
+check('右栏：发送预设 / 历史发送两张卡各自填满所在格的高度', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const layoutRs = read('GPUI/crates/app-gpui/src/layout.rs');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+
+  // Tauri2：两张卡都是右栏的 flex 项（按比例分高度），内容区再吃掉卡内剩余高度
+  assert.ok(rightTsx.includes('style={{ flex: ratio, minHeight: PANE.presetMinH }}'), 'Tauri2 预设卡没有按比例占高');
+  assert.ok(rightTsx.includes('style={{ flex: 1 - ratio, minHeight: PANE.presetMinH }}'), 'Tauri2 历史卡没有按比例占高');
+  assert.ok(css.includes('.rbody { padding: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }'), 'Tauri2 卡内内容区没有填满');
+
+  // GPUI：外层格子必须是 flex 列（div 默认 block，卡片的 flex_1 在块布局下不生效）
+  for (const id of ['pane-preset', 'pane-history']) {
+    const start = layoutRs.indexOf(`"${id}"`);
+    const wrapper = layoutRs.slice(start, layoutRs.indexOf('.child(', start));
+    assert.ok(wrapper.includes('.flex()') && wrapper.includes('.flex_col()'), `GPUI ${id} 不是 flex 列，卡片填不满`);
+  }
+  assert.ok(rightRs.includes('Card::new()'), 'GPUI 右栏没有用 Card');
+  const presets = rightRs.slice(rightRs.indexOf('pub fn render_presets'));
+  const history = rightRs.slice(rightRs.indexOf('fn render_history'));
+  assert.ok(/Card::new\(\)\s*\.grow\(\)/.test(presets), 'GPUI 预设卡没有 .grow()');
+  assert.ok(/Card::new\(\)\s*\.grow\(\)/.test(history), 'GPUI 历史卡没有 .grow()');
+});
+
 console.log(`\n全部通过：${passed} 项`);

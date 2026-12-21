@@ -559,6 +559,10 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
                     .child(
                         div()
                             .id("pane-preset")
+                            // 必须是 flex 列：GPUI 的 div 默认是 block 布局，
+                            // 块布局下卡片的 flex_1 不生效，卡片只会按内容撑高、填不满这一格
+                            .flex()
+                            .flex_col()
                             .flex_grow(state.preset_ratio.clamp(0.05, 0.95))
                             .flex_shrink_1()
                             .flex_basis(px(0.))
@@ -578,6 +582,9 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
                     .child(
                         div()
                             .id("pane-history")
+                            // 同上：flex 列才能让历史卡填满这一格
+                            .flex()
+                            .flex_col()
                             .flex_grow((1.0 - state.preset_ratio).clamp(0.05, 0.95))
                             .flex_shrink_1()
                             .flex_basis(px(0.))
