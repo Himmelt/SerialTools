@@ -5,6 +5,11 @@
 //! 窗口内先创建输入控件状态（需要 `Window`），再创建应用模型，最后创建外壳：
 //! 外壳把模型、输入状态、标题栏与三栏布局组装在一起，并把数据面接到日志面板。
 
+// Windows 下用 GUI 子系统：双击 exe 不再弹控制台黑框。
+// `not(test)`：`cargo test` 会把 bin 编成测试程序，测试输出仍然需要控制台；
+// 调试信息走 `debug_log`（`SERIALTOOLS_DEBUG_LOG=1` 写文件），不依赖控制台。
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use std::rc::Rc;
 use std::sync::Arc;
 
