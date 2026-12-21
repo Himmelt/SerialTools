@@ -192,11 +192,8 @@ pub struct PresetFormState {
 }
 
 impl PresetFormState {
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-        if !self.open {
-            self.hex = false;
-        }
+    pub fn open_form(&mut self) {
+        self.open = true;
     }
 
     pub fn close(&mut self) {
@@ -780,7 +777,7 @@ impl AppModel {
         self.page = Page::Session;
         self.capturing = None;
         self.baud_custom = false;
-        self.close_preset_form();
+        self.close_preset_form(cx);
         self.sync_timers(cx);
         self.schedule_persist(cx);
         cx.notify();
@@ -2157,8 +2154,8 @@ impl AppModel {
 
     // ── 预设 / 历史 ────────────────────────────────────────────────────
 
-    pub fn toggle_preset_form(&mut self, cx: &mut Context<Self>) {
-        self.preset_form.toggle();
+    pub fn open_preset_form(&mut self, cx: &mut Context<Self>) {
+        self.preset_form.open_form();
         cx.notify();
     }
 
@@ -2167,8 +2164,9 @@ impl AppModel {
         cx.notify();
     }
 
-    fn close_preset_form(&mut self) {
+    pub fn close_preset_form(&mut self, cx: &mut Context<Self>) {
         self.preset_form.close();
+        cx.notify();
     }
 
     pub fn add_preset(&mut self, name: String, text: String, hex: bool, cx: &mut Context<Self>) {
@@ -2191,8 +2189,7 @@ impl AppModel {
             checked: true,
         };
         self.patch_active(cx, |s| s.presets.push(preset));
-        self.close_preset_form();
-        cx.notify();
+        self.close_preset_form(cx);
     }
 
     pub fn request_remove_preset(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2539,7 +2536,7 @@ mod tests {
         let mut form = PresetFormState::default();
         let session = Session::default();
         let session_hex_before = session.send.hex;
-        form.toggle();
+        form.open_form();
         form.hex = true;
         assert!(form.open);
         assert!(form.hex);

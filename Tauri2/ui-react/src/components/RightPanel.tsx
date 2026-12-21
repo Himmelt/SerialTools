@@ -3,7 +3,8 @@ import { useStore } from '../store';
 import { PANE, type HistoryItem, type Preset, type SendItem } from '../types';
 import { fmtTs, itemKey } from '../utils';
 import { labelWidth } from '../layout';
-import { ConfirmDialog, Switch } from './ui';
+import { ConfirmDialog, FormDialog, IconButton, Switch } from './ui';
+import { AddIcon } from './icons';
 
 /* 右侧表单的标签列宽（按本组最长标签算，见 layout.ts） */
 const PRESET_LBL = labelWidth(['名称', '内容']);
@@ -172,42 +173,12 @@ export function RightPanel() {
       >
         <div className="card-h">
           <h4>发送预设</h4>
-          <button type="button" className="btn sm ghost" onClick={() => setFormOpen((v) => !v)}>
-            ＋ 新增预设
-          </button>
+          {/* 右上角只留一个「新增」图标按钮，说明走悬浮气泡 */}
+          <IconButton icon={<AddIcon />} title="新增预设" onClick={() => setFormOpen(true)} />
         </div>
         <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
-          {formOpen && (
-            <div className="pane">
-              <div className="row">
-                <span>名称</span>
-                <input className="input" value={name} placeholder="例如：读状态" onChange={(e) => setName(e.target.value)} />
-              </div>
-              <div className="row">
-                <span>内容</span>
-                <input
-                  className="input"
-                  value={text}
-                  placeholder="AT+STATUS? 或 01 03 00 00"
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') submitPreset();
-                  }}
-                />
-              </div>
-              <Switch checked={hex} onChange={setHex} label="按十六进制发送" />
-              <div className="cfg-actions">
-                <button type="button" className="btn primary sm" onClick={submitPreset}>
-                  添加
-                </button>
-                <button type="button" className="btn ghost sm" onClick={() => setFormOpen(false)}>
-                  取消
-                </button>
-              </div>
-            </div>
-          )}
           <div className="list">
-            {presets.length === 0 && <div className="empty">暂无预设，点「＋ 新增预设」添加</div>}
+            {presets.length === 0 && <div className="empty">暂无预设，点右上角的「＋」添加</div>}
             {presets.map((p) => (
               <ItemRow
                 key={p.id}
@@ -261,6 +232,47 @@ export function RightPanel() {
           <div className="hint">最近 {history.length} / 20 条 · 双击填充到发送窗口</div>
         </div>
       </section>
+
+      {/* 新增预设：收在弹窗里（预设卡右上角只留一个「＋」图标按钮） */}
+      <FormDialog
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title="新增预设"
+        description="内容为要发送的文本或十六进制字节串；名称留空时取内容前 16 个字符。"
+        actions={
+          <>
+            <button type="button" className="btn sm ghost" onClick={() => setFormOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn sm primary" onClick={submitPreset}>
+              添加
+            </button>
+          </>
+        }
+      >
+        <div className="row" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
+          <span>名称</span>
+          <input
+            className="input"
+            value={name}
+            placeholder="例如：读状态"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div className="row" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
+          <span>内容</span>
+          <input
+            className="input"
+            value={text}
+            placeholder="AT+STATUS? 或 01 03 00 00"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitPreset();
+            }}
+          />
+        </div>
+        <Switch checked={hex} onChange={setHex} label="按十六进制发送" />
+      </FormDialog>
 
       <ConfirmDialog
         open={!!deleting}

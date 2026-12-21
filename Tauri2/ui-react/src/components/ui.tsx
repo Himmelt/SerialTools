@@ -333,13 +333,14 @@ export function ShortcutsDialog({
   );
 }
 
-/** 表单弹窗：标题 + 说明 + 若干表单行 + 关闭按钮。 */
+/** 表单弹窗：标题 + 说明 + 若干表单行 + 操作按钮。 */
 export function FormDialog({
   open,
   onClose,
   title,
   description,
   wide,
+  actions,
   children,
 }: {
   open: boolean;
@@ -349,6 +350,8 @@ export function FormDialog({
   description: string;
   /** 加宽：给十六进制标记这类长输入留位置 */
   wide?: boolean;
+  /** 自定义底部操作按钮；不传时只放一个「关闭」 */
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -369,11 +372,13 @@ export function FormDialog({
           </DialogPrimitive.Description>
           {children}
           <div className="dlg-actions">
-            <DialogPrimitive.Close asChild>
-              <button type="button" className="btn sm" onClick={onClose}>
-                关闭
-              </button>
-            </DialogPrimitive.Close>
+            {actions ?? (
+              <DialogPrimitive.Close asChild>
+                <button type="button" className="btn sm" onClick={onClose}>
+                  关闭
+                </button>
+              </DialogPrimitive.Close>
+            )}
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

@@ -1230,6 +1230,12 @@ impl AppShell {
             window.prevent_default();
             return;
         }
+        if self.model.read(cx).preset_form.open && ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            self.model.update(cx, |m, cx| m.close_preset_form(cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.model.read(cx).capturing.is_some() {
             if let Some(combo) = util::combo_from_keystroke(&ev.keystroke) {
                 self.model.update(cx, |m, cx| m.capture_shortcut(combo, cx));
@@ -1903,6 +1909,7 @@ impl Render for AppShell {
         let export_dialog = self.model.read(cx).export_dialog.clone();
         let toast = self.model.read(cx).toast_text().cloned();
         let framing_open = self.model.read(cx).custom_framing_open;
+        let preset_open = self.model.read(cx).preset_form.open;
         let confirm_el = confirm
             .as_ref()
             .map(|request| self.render_confirm(request, cx));
@@ -1910,6 +1917,8 @@ impl Render for AppShell {
             .as_ref()
             .map(|state| self.render_export_dialog(state, cx));
         let framing_el = framing_open.then(|| self.render_custom_framing_dialog(cx));
+        let preset_el =
+            preset_open.then(|| right_panel::preset_dialog(&self.model, &self.inputs, cx));
 
         let shortcuts = self
             .shortcuts_open
@@ -1949,6 +1958,7 @@ impl Render for AppShell {
             .when_some(confirm_el, |this, el| this.child(el))
             .when_some(export_el, |this, el| this.child(el))
             .when_some(framing_el, |this, el| this.child(el))
+            .when_some(preset_el, |this, el| this.child(el))
             .when_some(shortcuts, |this, rows| {
                 this.child(modal::shortcuts_overlay(&rows, cx, close_shortcuts))
             })

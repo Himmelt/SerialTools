@@ -513,4 +513,30 @@ check('右栏：发送预设 / 历史发送两张卡各自填满所在格的高�
   assert.ok(/Card::new\(\)\s*\.grow\(\)/.test(history), 'GPUI 历史卡没有 .grow()');
 });
 
+check('右栏预设卡：新增预设收进弹窗，卡片右上角只留「新增」图标按钮，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const shellRs = read('GPUI/crates/app-gpui/src/window.rs');
+
+  // Tauri2：图标按钮 + 弹窗表单
+  assert.ok(
+    rightTsx.includes('<IconButton icon={<AddIcon />} title="新增预设"'),
+    'Tauri2 预设卡右上角不是「新增」图标按钮',
+  );
+  assert.ok(!rightTsx.includes('＋ 新增预设'), 'Tauri2 还留着「＋ 新增预设」文字按钮');
+  assert.ok(rightTsx.includes('<FormDialog'), 'Tauri2 新增预设没有收进弹窗');
+  assert.ok(!rightTsx.includes('{formOpen && ('), 'Tauri2 预设卡正文还留着内联表单');
+
+  // GPUI：图标按钮 + 弹窗表单
+  assert.ok(rightRs.includes('widgets::icon_button('), 'GPUI 预设卡没有图标按钮');
+  assert.ok(rightRs.includes('crate::icons::add('), 'GPUI 新增按钮没有用「新增」图标');
+  assert.ok(rightRs.includes('.hint("新增预设")'), 'GPUI 新增按钮没有悬浮提示');
+  assert.ok(!rightRs.includes('＋ 新增预设'), 'GPUI 还留着「＋ 新增预设」文字按钮');
+  assert.ok(rightRs.includes('pub fn preset_dialog'), 'GPUI 新增预设没有收进弹窗');
+  assert.ok(
+    shellRs.includes('right_panel::preset_dialog'),
+    'GPUI 外壳没有渲染新增预设弹窗',
+  );
+});
+
 console.log(`\n全部通过：${passed} 项`);

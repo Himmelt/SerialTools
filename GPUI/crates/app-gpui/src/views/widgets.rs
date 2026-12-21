@@ -211,7 +211,7 @@ pub fn icon_button(
     disabled: bool,
     cx: &App,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let theme = cx.design();
     let base = if active {
         theme.accent

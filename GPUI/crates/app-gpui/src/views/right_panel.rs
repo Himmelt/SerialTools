@@ -22,7 +22,7 @@ use crate::views::util;
 use crate::views::widgets;
 
 /// 渲染「发送预设」卡片。
-pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+pub fn render_presets(model: &Entity<AppModel>, _inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
     let Some(session) = app.active() else {
@@ -30,7 +30,6 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
     };
     let sid = session.id.clone();
     let presets = session.presets.clone();
-    let form_open = app.preset_form.open;
     let checked_count = presets.iter().filter(|p| p.checked).count();
     let total = presets.len();
 
@@ -42,18 +41,20 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
         .items_center()
         .justify_between()
         .child(widgets::card_title("发送预设", cx))
-        .child(widgets::text_button(
-            "preset-add-toggle",
-            if form_open {
-                "收起"
-            } else {
-                "＋ 新增预设"
-            },
-            cx,
-            move |_, _, cx| {
-                m_toggle_form.update(cx, |m, cx| m.toggle_preset_form(cx));
-            },
-        ));
+        // 卡片右上角只留一个「新增」图标按钮，说明走悬浮气泡
+        .child(
+            widgets::icon_button(
+                "preset-add",
+                crate::icons::add(16.),
+                false,
+                false,
+                cx,
+                move |_, _, cx| {
+                    m_toggle_form.update(cx, |m, cx| m.open_preset_form(cx));
+                },
+            )
+            .hint("新增预设"),
+        );
 
     let mut list = div().id("preset-list").flex().flex_col().gap(px(4.));
 
@@ -64,7 +65,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                 .text_center()
                 .text_size(px(11.5))
                 .text_color(theme.colors.dim_2)
-                .child("暂无预设，点「＋ 新增预设」添加"),
+                .child("暂无预设，点右上角的「＋」添加"),
         );
     }
 
@@ -92,7 +93,6 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                 .flex_1()
                 .min_h(px(0.))
                 .gap(px(8.))
-                .when(form_open, |this| this.child(preset_form(model, inputs, cx)))
                 .child(
                     div()
                         .id("preset-scroll")
@@ -119,10 +119,12 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
         .into_any_element()
 }
 
-fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
+/// 「新增预设」弹窗：名称 / 内容 / 按十六进制发送（对应 Tauri2 的 `PresetDialog`）。
+///
+/// 预设卡右上角只留一个「＋」图标按钮，表单收在这里（与「自定义断帧」弹窗同一套结构）。
+pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
-    let app = model.read(cx);
-    let hex = app.preset_form.hex;
+    let hex = model.read(cx).preset_form.hex;
     let m_cancel = model.clone();
     let m_hex = model.clone();
 
@@ -133,58 +135,89 @@ fn preset_form(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyEl
     let lbl = widgets::label_width(&["名称", "内容"]);
 
     div()
-        .id("preset-form")
+        .id("preset-overlay")
+        .absolute()
+        .inset_0()
         .flex()
-        .flex_col()
-        .gap(px(6.))
-        .p(px(8.))
-        .rounded(theme.metrics.radius_ctl)
-        .bg(theme.colors.panel_2)
-        .border_1()
-        .border_color(theme.colors.hairline)
-        .child(widgets::field_row(
-            "名称",
-            lbl,
-            cx,
-            text_input(&inputs.preset_name, cx),
-        ))
-        .child(widgets::field_row(
-            "内容",
-            lbl,
-            cx,
-            text_input(&inputs.preset_text, cx),
-        ))
-        .child(switch_row(
-            "preset-form-hex",
-            "按十六进制发送",
-            hex,
-            cx,
-            move |v, _, cx| {
-                m_hex.update(cx, |m, cx| m.set_preset_form_hex(v, cx));
-            },
-        ))
+        .items_center()
+        .justify_center()
+        .bg(theme.colors.overlay)
+        .occlude()
         .child(
             div()
+                .id("preset-dialog")
+                .occlude()
+                .w(px(420.))
                 .flex()
-                .items_center()
-                .gap(px(6.))
+                .flex_col()
+                .gap(px(12.))
+                .p(px(16.))
+                .rounded(theme.metrics.radius)
+                .bg(theme.colors.panel)
+                .border_1()
+                .border_color(theme.colors.hairline)
+                .shadow(theme.pop_shadows())
                 .child(
-                    StButton::new("preset-form-add")
-                        .primary()
-                        .small()
-                        .label("添加")
-                        .on_click(move |_, window, cx| {
-                            submit_preset_form(&m_add, &name_state, &text_state, window, cx);
-                        }),
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.text)
+                        .child("新增预设"),
                 )
                 .child(
-                    StButton::new("preset-form-cancel")
-                        .ghost()
-                        .small()
-                        .label("取消")
-                        .on_click(move |_, _, cx| {
-                            m_cancel.update(cx, |m, cx| m.toggle_preset_form(cx));
-                        }),
+                    div().text_size(px(12.)).text_color(theme.colors.dim).child(
+                        "内容为要发送的文本或十六进制字节串；名称留空时取内容前 16 个字符。",
+                    ),
+                )
+                .child(widgets::field_row(
+                    "名称",
+                    lbl,
+                    cx,
+                    text_input(&inputs.preset_name, cx),
+                ))
+                .child(widgets::field_row(
+                    "内容",
+                    lbl,
+                    cx,
+                    text_input(&inputs.preset_text, cx),
+                ))
+                .child(switch_row(
+                    "preset-form-hex",
+                    "按十六进制发送",
+                    hex,
+                    cx,
+                    move |v, _, cx| {
+                        m_hex.update(cx, |m, cx| m.set_preset_form_hex(v, cx));
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .pt(px(2.))
+                        .child(
+                            StButton::new("preset-form-cancel")
+                                .ghost()
+                                .label("取消")
+                                .on_click(move |_, _, cx| {
+                                    m_cancel.update(cx, |m, cx| m.close_preset_form(cx));
+                                }),
+                        )
+                        .child(
+                            StButton::new("preset-form-add")
+                                .primary()
+                                .label("添加")
+                                .on_click(move |_, window, cx| {
+                                    submit_preset_form(
+                                        &m_add,
+                                        &name_state,
+                                        &text_state,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        ),
                 ),
         )
         .into_any_element()
