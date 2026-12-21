@@ -21,14 +21,14 @@ import { localIpFromValue, localIpOptions, localIpValue } from '../net';
 const SERIAL_LBL = labelWidth(['端口', '波特率', '数据位', '停止位']);
 const SERIAL_LBL2 = labelWidth(['校验', '流控']);
 const NET_LBL = labelWidth(['模式', '监听地址', '远端 IP', '端口', '本地 IP', '本地端口']);
-const SEND_LBL = labelWidth(['结尾', '循环间隔']);
+const SEND_LBL = labelWidth(['结尾', '间隔']);
 /* 发送卡右半边的编码标签：两字，给下拉留出宽度 */
 const SEND_ENC_LBL = labelWidth(['编码']);
 /* 「换行符 / 结尾」各占一半，两个标签各自定宽 */
 const SEND_EOL_LBL = labelWidth(['结尾']);
 const SEND_NL_LBL = labelWidth(['换行符']);
-/* 最后一行「自动重连 + 重连间隔」：右半边的标签四个字 */
-const SEND_RC_LBL = labelWidth(['重连间隔']);
+/* 两个「间隔」（定时发送 / 自动重连）都在右半边，标签两字 */
+const SEND_IV_LBL = labelWidth(['间隔']);
 /* 接收卡右列的标签宽度：两字标签，给控件留出足够宽度 */
 const RECV_RLBL = labelWidth(['编码', '超时', '间隔']);
 /* 开关标签宽度（见 layout.ts 的 swLabelWidth）：定宽才能让同组的开关对齐。
@@ -487,7 +487,13 @@ export function SendCard() {
       {/* 行一：左半「HEX 发送」，右半暂时留空 */}
       <div className="recv-row">
         <div className="recv-cell">
-          <Switch checked={s.hex} onChange={(v) => set({ hex: v })} label="HEX 发送" align="end" />
+          <Switch
+            checked={s.hex}
+            onChange={(v) => set({ hex: v })}
+            label="HEX 发送"
+            title="发送内容按十六进制解析（如 AA 55 01 02）；HEX 发送同样在末尾追加结尾字节（\r\n → 0D 0A）"
+            align="end"
+          />
         </div>
         <div className="recv-cell" />
       </div>
@@ -529,54 +535,57 @@ export function SendCard() {
           </div>
         </div>
       </div>
-      {/* 「定时发送」挪到「循环间隔」前面：独占一行，开关靠右端 */}
-      <div className="recv-row full">
-        <Switch
-          checked={s.timer}
-          onChange={(v) => set({ timer: v })}
-          label="定时发送"
-          title="按「循环间隔」重复发送发送框里的内容"
-          align="end"
-        />
+      {/* 「定时发送」与它的间隔同一行：左边开关、右边间隔（秒，可带小数） */}
+      <div className="recv-row">
+        <div className="recv-cell">
+          <Switch
+            checked={s.timer}
+            onChange={(v) => set({ timer: v })}
+            label="定时发送"
+            title="按右侧「间隔」重复发送发送框里的内容"
+            align="end"
+          />
+        </div>
+        <div className="recv-cell" style={{ '--lbl-w': SEND_IV_LBL } as CSSProperties}>
+          <div className="row">
+            <span title="定时发送与右侧面板「循环发送」共用的间隔（秒，可带小数）">间隔</span>
+            <NumberField
+              value={s.loopMs / 1000}
+              min={0.01}
+              max={60}
+              step={0.1}
+              decimals={3}
+              unit="s"
+              onChange={(sec) => set({ loopMs: Math.round(sec * 1000) })}
+            />
+          </div>
+        </div>
       </div>
-      <div className="row">
-        <span>循环间隔</span>
-        <NumberField
-          value={s.loopMs}
-          min={10}
-          max={60000}
-          step={50}
-          unit="ms"
-          onChange={(n) => set({ loopMs: n })}
-        />
-      </div>
-      {/* 最后一行：左「自动重连」开关，右「重连间隔」 */}
+      {/* 最后一行：左「自动重连」开关，右「间隔」（秒，可带小数） */}
       <div className="recv-row">
         <div className="recv-cell">
           <Switch
             checked={s.autoReconnect}
             onChange={(v) => set({ autoReconnect: v })}
             label="自动重连"
-            title="端口被动断开后按「重连间隔」持续尝试重新连接（串口与 TCP 客户端；无人值守日志记录用）"
+            title="端口被动断开后按右侧「间隔」持续尝试重新连接（串口与 TCP 客户端；无人值守日志记录用）"
             align="end"
           />
         </div>
-        <div className="recv-cell" style={{ '--lbl-w': SEND_RC_LBL } as CSSProperties}>
+        <div className="recv-cell" style={{ '--lbl-w': SEND_IV_LBL } as CSSProperties}>
           <div className="row">
-            <span title="自动重连的尝试间隔">重连间隔</span>
+            <span title="自动重连的尝试间隔（秒，可带小数）">间隔</span>
             <NumberField
-              value={s.reconnectMs}
-              min={100}
-              max={60000}
-              step={100}
-              unit="ms"
-              onChange={(n) => set({ reconnectMs: n })}
+              value={s.reconnectMs / 1000}
+              min={0.1}
+              max={60}
+              step={0.1}
+              decimals={3}
+              unit="s"
+              onChange={(sec) => set({ reconnectMs: Math.round(sec * 1000) })}
             />
           </div>
         </div>
-      </div>
-      <div className="hint">
-        HEX 发送同样追加结尾字节（\r\n → 0D 0A）；「换行符」把发送框里的换行统一成所选字节；循环间隔同时用于「定时发送」与右侧的「循环发送」。
       </div>
     </section>
   );

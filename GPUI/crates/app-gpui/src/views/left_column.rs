@@ -11,7 +11,9 @@ use gpui_kit::*;
 
 use serialtools_core::types::{ConnStatus, NetMode, Tab};
 
-use crate::components::{switch_row_cfg_end, switch_row_cfg_end_extra, Card, StButton, SwitchRow};
+use crate::components::{
+    switch_row_cfg_end, switch_row_cfg_end_extra, Card, HintExt as _, StButton, SwitchRow,
+};
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -473,15 +475,11 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
     let m_reconnect = model.clone();
     // 「使用接收编码」开启时发送编码不生效：下拉置灰（共享标记，下拉控件自己读）
     inputs.send_enc_locked.set(send.use_recv_encoding);
-    // 发送卡的标签最长 4 字（循环间隔）
-    let lbl = widgets::label_width(&["结尾", "循环间隔"]);
-    // 编码那一行在右半边，标签只有两字
+    // 右半边字段的标签都只有两字，各行按自己的标签定宽
     let enc_lbl = widgets::label_width(&["编码"]);
-    // 「换行符 / 结尾」各占一半，两个标签各自定宽
     let eol_lbl = widgets::label_width(&["结尾"]);
     let nl_lbl = widgets::label_width(&["换行符"]);
-    // 最后一行「自动重连 + 重连间隔」：右半边的标签四个字
-    let rc_lbl = widgets::label_width(&["重连间隔"]);
+    let iv_lbl = widgets::label_width(&["间隔"]);
 
     Card::new()
         // 发送卡撑满左栏剩余高度（与 Tauri2 的 `.card.grow` 一致）
@@ -503,7 +501,10 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                                 checked: send.hex,
                                 disabled: false,
                                 label_width: None,
-                                tip: None,
+                                tip: Some(
+                                    "发送内容按十六进制解析（如 AA 55 01 02）；HEX 发送同样在末尾追加结尾字节（\\r\\n → 0D 0A）"
+                                        .into(),
+                                ),
                             },
                             cx,
                             move |v, _, cx| {
@@ -528,32 +529,42 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     m_use_recv.update(cx, |m, cx| m.patch_send(cx, |s| s.use_recv_encoding = v));
                 },
             ),
-            field_row("编码", enc_lbl, cx, inputs.send_encoding.clone()),
+            field_row("编码", enc_lbl, cx, inputs.send_encoding.clone())
+                .id("send-encoding-row")
+                .hint("发送内容的编码（关闭「使用接收编码」后生效）"),
         ))
         .child(recv_pair_row(
-            field_row("换行符", nl_lbl, cx, inputs.newline.clone()),
-            field_row("结尾", eol_lbl, cx, inputs.eol.clone()),
+            field_row("换行符", nl_lbl, cx, inputs.newline.clone())
+                .id("send-newline-row")
+                .hint("把发送框里的换行统一成所选字节"),
+            field_row("结尾", eol_lbl, cx, inputs.eol.clone())
+                .id("send-eol-row")
+                .hint("发送时在内容末尾追加的字节"),
         ))
-        // 「定时发送」挪到「循环间隔」前面：独占一行，开关靠右端
-        .child(switch_row_cfg_end(
-            SwitchRow {
-                id: "send-timer".into(),
-                label: "定时发送".into(),
-                checked: send.timer,
-                disabled: false,
-                label_width: None,
-                tip: Some("按「循环间隔」重复发送发送框里的内容".into()),
-            },
-            cx,
-            move |v, _, cx| {
-                m_timer.update(cx, |m, cx| {
-                    m.patch_send(cx, |s| s.timer = v);
-                    m.sync_timers(cx);
-                });
-            },
+        // 「定时发送」与它的间隔同一行：左边开关、右边间隔（秒，可带小数）
+        .child(recv_pair_row(
+            switch_row_cfg_end(
+                SwitchRow {
+                    id: "send-timer".into(),
+                    label: "定时发送".into(),
+                    checked: send.timer,
+                    disabled: false,
+                    label_width: None,
+                    tip: Some("按右侧「间隔」重复发送发送框里的内容".into()),
+                },
+                cx,
+                move |v, _, cx| {
+                    m_timer.update(cx, |m, cx| {
+                        m.patch_send(cx, |s| s.timer = v);
+                        m.sync_timers(cx);
+                    });
+                },
+            ),
+            number_field("间隔", iv_lbl, &inputs.loop_ms, Some("s"), cx)
+                .id("send-loop-ms-row")
+                .hint("定时发送与右侧面板「循环发送」共用的间隔（秒，可带小数）"),
         ))
-        .child(number_field("循环间隔", lbl, &inputs.loop_ms, Some("ms"), cx))
-        // 最后一行：左「自动重连」开关，右「重连间隔」
+        // 最后一行：左「自动重连」开关，右「间隔」（秒，可带小数）
         .child(recv_pair_row(
             switch_row_cfg_end(
                 SwitchRow {
@@ -563,7 +574,7 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     disabled: false,
                     label_width: None,
                     tip: Some(
-                        "端口被动断开后按「重连间隔」持续尝试重新连接（串口与 TCP 客户端；无人值守日志记录用）"
+                        "端口被动断开后按右侧「间隔」持续尝试重新连接（串口与 TCP 客户端；无人值守日志记录用）"
                             .into(),
                     ),
                 },
@@ -575,11 +586,9 @@ fn send_card(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElem
                     });
                 },
             ),
-            number_field("重连间隔", rc_lbl, &inputs.reconnect_ms, Some("ms"), cx),
-        ))
-        .child(hint(
-            "HEX 发送同样追加结尾字节（\\r\\n → 0D 0A）；「换行符」把发送框里的换行统一成所选字节；循环间隔同时用于「定时发送」与右侧的「循环发送」。",
-            cx,
+            number_field("间隔", iv_lbl, &inputs.reconnect_ms, Some("s"), cx)
+                .id("send-reconnect-ms-row")
+                .hint("自动重连的尝试间隔（秒，可带小数）"),
         ))
         .into_any_element()
 }
@@ -597,9 +606,34 @@ pub fn parse_u32(text: &str, min: u32, max: u32) -> Option<u32> {
     (value >= min && value <= max).then_some(value)
 }
 
+/// 秒（可带小数）→ 毫秒；超出 `[min_ms, max_ms]` 或不是数字时返回 `None`。
+///
+/// 界面上的间隔以秒为单位显示，允许小数（如 `0.5` = 500 ms）。
+pub fn parse_seconds(text: &str, min_ms: u32, max_ms: u32) -> Option<u32> {
+    let value: f64 = text.trim().parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let ms = (value * 1000.0).round() as u64;
+    let (min, max) = (min_ms as u64, max_ms as u64);
+    (ms >= min && ms <= max).then_some(ms as u32)
+}
+
+/// 毫秒 → 秒的显示文本：去掉小数点后的尾随 0（`1000` → `1`，`500` → `0.5`）。
+pub fn fmt_seconds(ms: u32) -> String {
+    let s = ms as f64 / 1000.0;
+    let text = format!("{s:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() {
+        "0".into()
+    } else {
+        text.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_port, parse_u32};
+    use super::{fmt_seconds, parse_port, parse_seconds, parse_u32};
 
     #[test]
     fn parse_port_enforces_range() {
@@ -614,5 +648,28 @@ mod tests {
     fn parse_u32_enforces_range() {
         assert_eq!(parse_u32("50", 1, 5000), Some(50));
         assert_eq!(parse_u32("0", 1, 5000), None);
+    }
+
+    #[test]
+    fn parse_seconds_accepts_decimals_and_enforces_range() {
+        assert_eq!(parse_seconds("1", 10, 60_000), Some(1000));
+        assert_eq!(parse_seconds("0.5", 10, 60_000), Some(500));
+        assert_eq!(parse_seconds("1.234", 10, 60_000), Some(1234));
+        assert_eq!(parse_seconds("0.01", 10, 60_000), Some(10));
+        // 越界与非数字
+        assert_eq!(parse_seconds("0.001", 10, 60_000), None);
+        assert_eq!(parse_seconds("61", 10, 60_000), None);
+        assert_eq!(parse_seconds("abc", 10, 60_000), None);
+        assert_eq!(parse_seconds("", 10, 60_000), None);
+        assert_eq!(parse_seconds("-1", 10, 60_000), None);
+    }
+
+    #[test]
+    fn fmt_seconds_trims_trailing_zeros() {
+        assert_eq!(fmt_seconds(1000), "1");
+        assert_eq!(fmt_seconds(500), "0.5");
+        assert_eq!(fmt_seconds(1500), "1.5");
+        assert_eq!(fmt_seconds(10), "0.01");
+        assert_eq!(fmt_seconds(0), "0");
     }
 }

@@ -187,6 +187,7 @@ export function NumberField({
   max = 1e9,
   step = 1,
   unit,
+  decimals = 0,
   onChange,
 }: {
   value: number;
@@ -194,17 +195,20 @@ export function NumberField({
   max?: number;
   step?: number;
   unit?: string;
+  /** 允许的小数位数：0 表示只取整数（默认），>0 时保留对应位数 */
+  decimals?: number;
   onChange: (n: number) => void;
 }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
-  const clamp = (n: number) => Math.min(max, Math.max(min, Math.round(n)));
+  const factor = Math.pow(10, decimals);
+  const clamp = (n: number) => Math.min(max, Math.max(min, Math.round(n * factor) / factor));
   return (
     <div className="numfield">
       <input
         className="input"
         value={text}
-        inputMode="numeric"
+        inputMode={decimals > 0 ? 'decimal' : 'numeric'}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => {
           const n = Number(text);

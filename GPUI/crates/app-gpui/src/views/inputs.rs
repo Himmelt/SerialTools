@@ -203,8 +203,8 @@ impl Inputs {
             local_port: text_state(window, cx, "0"),
             idle_ms: number_state(window, cx, "20", 1, 5_000, 1),
             interval_ms: number_state(window, cx, "50", 1, 5_000, 1),
-            loop_ms: number_state(window, cx, "1000", 10, 60_000, 50),
-            reconnect_ms: number_state(window, cx, "1000", 100, 60_000, 100),
+            loop_ms: seconds_state(window, cx, "1", 10, 60_000, 100),
+            reconnect_ms: seconds_state(window, cx, "1", 100, 60_000, 100),
             net_host: text_state(window, cx, "127.0.0.1"),
             custom_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
             custom_end: text_state(window, cx, "如 0D 0A"),
@@ -266,6 +266,30 @@ fn number_state(
             .step(step as f64)
             .min(min as f64)
             .max(max as f64)
+    })
+}
+
+/// 秒（可带小数）的数值输入状态：上下限与步进按毫秒给出，内部换算成秒。
+///
+/// 与 [`number_state`] 的差别只在 `pattern`：允许一个小数点，
+/// 模型侧仍然是毫秒整数（由 `left_column::parse_seconds` 换算）。
+fn seconds_state(
+    window: &mut Window,
+    cx: &mut App,
+    placeholder: &str,
+    min_ms: u32,
+    max_ms: u32,
+    step_ms: u32,
+) -> Entity<InputState> {
+    let placeholder: SharedString = placeholder.to_string().into();
+    let pattern = regex::Regex::new(r"^\d+(\.\d+)?$").expect("秒数正则");
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .pattern(pattern)
+            .step(step_ms as f64 / 1000.0)
+            .min(min_ms as f64 / 1000.0)
+            .max(max_ms as f64 / 1000.0)
     })
 }
 

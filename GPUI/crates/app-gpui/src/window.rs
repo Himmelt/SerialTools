@@ -751,15 +751,16 @@ impl AppShell {
             |this, state, ev: &InputEvent, window, cx| {
                 let v = state.read(cx).value().to_string();
                 match ev {
+                    // 间隔以秒为单位输入（可带小数），模型里存毫秒
                     InputEvent::Change => {
-                        if let Some(ms) = left_column::parse_u32(&v, 10, 60_000) {
+                        if let Some(ms) = left_column::parse_seconds(&v, 10, 60_000) {
                             this.model.update(cx, |m, cx| {
                                 m.patch_send(cx, |s| s.loop_ms = ms);
                                 m.sync_timers(cx);
                             });
                         }
                     }
-                    InputEvent::Blur => match left_column::parse_u32(&v, 10, 60_000) {
+                    InputEvent::Blur => match left_column::parse_seconds(&v, 10, 60_000) {
                         Some(ms) => {
                             this.model.update(cx, |m, cx| {
                                 m.patch_send(cx, |s| s.loop_ms = ms);
@@ -771,7 +772,7 @@ impl AppShell {
                                 .model
                                 .read(cx)
                                 .active()
-                                .map(|s| s.send.loop_ms.to_string())
+                                .map(|s| left_column::fmt_seconds(s.send.loop_ms))
                                 .unwrap_or_default();
                             set_input(state, want, window, cx);
                         }
@@ -790,14 +791,14 @@ impl AppShell {
                 let v = state.read(cx).value().to_string();
                 match ev {
                     InputEvent::Change => {
-                        if let Some(ms) = left_column::parse_u32(&v, 100, 60_000) {
+                        if let Some(ms) = left_column::parse_seconds(&v, 100, 60_000) {
                             this.model.update(cx, |m, cx| {
                                 m.patch_send(cx, |s| s.reconnect_ms = ms);
                                 m.sync_reconnects(cx);
                             });
                         }
                     }
-                    InputEvent::Blur => match left_column::parse_u32(&v, 100, 60_000) {
+                    InputEvent::Blur => match left_column::parse_seconds(&v, 100, 60_000) {
                         Some(ms) => {
                             this.model.update(cx, |m, cx| {
                                 m.patch_send(cx, |s| s.reconnect_ms = ms);
@@ -809,7 +810,7 @@ impl AppShell {
                                 .model
                                 .read(cx)
                                 .active()
-                                .map(|s| s.send.reconnect_ms.to_string())
+                                .map(|s| left_column::fmt_seconds(s.send.reconnect_ms))
                                 .unwrap_or_default();
                             set_input(state, want, window, cx);
                         }
@@ -1047,8 +1048,8 @@ impl AppShell {
                 local_port: s.params.net.local_port.to_string(),
                 idle_ms: s.recv.frame_rules.idle.idle_ms.to_string(),
                 interval_ms: s.recv.frame_rules.interval.interval_ms.to_string(),
-                loop_ms: s.send.loop_ms.to_string(),
-                reconnect_ms: s.send.reconnect_ms.to_string(),
+                loop_ms: left_column::fmt_seconds(s.send.loop_ms),
+                reconnect_ms: left_column::fmt_seconds(s.send.reconnect_ms),
                 custom_start: s.recv.frame_rules.custom.start_hex.clone(),
                 custom_end: s.recv.frame_rules.custom.end_hex.clone(),
                 accent: m.settings().accent.clone(),

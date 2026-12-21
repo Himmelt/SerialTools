@@ -360,33 +360,43 @@ check('发送卡：独立发送编码（使用接收编码开关 + 编码下拉�
   );
 });
 
-check('发送卡：定时发送在循环间隔前，最后一行是自动重连 + 重连间隔，两端一致', () => {
+check('发送卡：定时发送与间隔同行、自动重连在最后一行，间隔单位为秒且可小数，两端一致', () => {
   const tsx = between(leftColTsx, 'export function SendCard()', 'const ACCENTS');
   const rs = between(leftColRs, 'fn send_card(', '/// 端口数字校验');
   assert.ok(tsx.includes('label="自动重连"'), 'Tauri2 发送卡没有「自动重连」开关');
   assert.ok(rs.includes('"自动重连"'), 'GPUI 发送卡没有「自动重连」开关');
-  assert.ok(tsx.includes('>重连间隔<'), 'Tauri2 发送卡没有「重连间隔」');
-  assert.ok(rs.includes('"重连间隔"'), 'GPUI 发送卡没有「重连间隔」');
   assert.ok(tsx.includes('set({ autoReconnect: v })'), 'Tauri2 没有写回 autoReconnect');
   assert.ok(rs.includes('s.auto_reconnect = v'), 'GPUI 没有写回 auto_reconnect');
-  // 定时发送挪到循环间隔前面（GPUI 里标签宽度常量也含「循环间隔」，按 number_field 定位）
+  // 两个间隔标签都叫「间隔」，单位是秒
+  assert.ok(!tsx.includes('>循环间隔<'), 'Tauri2 还留着「循环间隔」标签');
+  assert.ok(!rs.includes('"循环间隔"'), 'GPUI 还留着「循环间隔」标签');
+  assert.ok(!tsx.includes('>重连间隔<'), 'Tauri2 还留着「重连间隔」标签');
+  assert.ok(!rs.includes('"重连间隔"'), 'GPUI 还留着「重连间隔」标签');
+  assert.ok(tsx.includes('>间隔<'), 'Tauri2 发送卡没有「间隔」标签');
+  assert.ok(rs.includes('"间隔"'), 'GPUI 发送卡没有「间隔」标签');
+  assert.ok(tsx.includes('unit="s"'), 'Tauri2 间隔单位不是秒');
+  assert.ok(rs.includes('Some("s")'), 'GPUI 间隔单位不是秒');
+  // 允许小数：Tauri2 走 decimals，GPUI 走秒数输入状态
+  assert.ok(tsx.includes('decimals={3}'), 'Tauri2 间隔不允许小数');
+  assert.ok(inputsRs.includes('fn seconds_state'), 'GPUI 没有秒数输入状态');
+  // 定时发送与它的间隔同一行：开关排在它的间隔之前，自动重连排在后面
   assert.ok(
-    tsx.indexOf('label="定时发送"') < tsx.indexOf('>循环间隔<'),
-    'Tauri2 定时发送不在循环间隔前面',
+    rs.indexOf('"send-timer"') < rs.indexOf('number_field("间隔"'),
+    'GPUI 定时发送没有和间隔放在同一行',
   );
   assert.ok(
-    rs.indexOf('"定时发送"') < rs.indexOf('number_field("循环间隔"'),
-    'GPUI 定时发送不在循环间隔前面',
+    tsx.indexOf('label="定时发送"') < tsx.indexOf('>间隔<'),
+    'Tauri2 定时发送没有和间隔放在同一行',
   );
-  // 自动重连在最后一行：排在循环间隔之后
+  // 自动重连在最后一行：排在定时发送之后
   assert.ok(
-    tsx.indexOf('label="自动重连"') > tsx.indexOf('>循环间隔<'),
-    'Tauri2 自动重连不在最后一行',
+    tsx.indexOf('label="自动重连"') > tsx.indexOf('label="定时发送"'),
+    'Tauri2 自动重连不在定时发送之后',
   );
-  assert.ok(
-    rs.indexOf('"自动重连"') > rs.indexOf('number_field("循环间隔"'),
-    'GPUI 自动重连不在最后一行',
-  );
+  assert.ok(rs.indexOf('"自动重连"') > rs.indexOf('"定时发送"'), 'GPUI 自动重连不在定时发送之后');
+  // 说明文字全部进 tooltip：发送卡里不再有灰色说明行
+  assert.ok(!tsx.includes('className="hint"'), 'Tauri2 发送卡还留着灰色说明文字');
+  assert.ok(!rs.includes('.child(hint('), 'GPUI 发送卡还留着灰色说明文字');
   // 断开后按间隔重连：两端都要有重连同步入口
   assert.ok(store.includes('syncReconnects'), 'Tauri2 没有重连同步');
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');

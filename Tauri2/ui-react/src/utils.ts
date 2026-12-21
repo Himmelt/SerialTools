@@ -63,6 +63,25 @@ export function eolText(eol: string): string {
 }
 
 /**
+ * 秒（可带小数）→ 毫秒；超出 [minMs, maxMs] 或不是数字时返回 null。
+ * 界面上的间隔以秒为单位显示，允许小数（如 0.5 = 500 ms）。
+ */
+export function parseSeconds(text: string, minMs: number, maxMs: number): number | null {
+  const t = text.trim();
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  const ms = Math.round(Number(t) * 1000);
+  if (!Number.isFinite(ms) || ms < minMs || ms > maxMs) return null;
+  return ms;
+}
+
+/** 毫秒 → 秒的显示文本：去掉小数点后的尾随 0（1000 → "1"，500 → "0.5"）。 */
+export function fmtSeconds(ms: number): string {
+  const s = (ms / 1000).toFixed(3);
+  const trimmed = s.replace(/0+$/, '').replace(/\.$/, '');
+  return trimmed === '' ? '0' : trimmed;
+}
+
+/**
  * 把文本里的换行（\r\n / \n / \r）统一换成配置里的换行符写法。
  * 发送框里敲出来的换行默认是 \n，串口设备往往要 \r\n；
  * 未知写法（或空串）原样返回，避免把换行悄悄吃掉。
