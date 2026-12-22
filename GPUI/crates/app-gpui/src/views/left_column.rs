@@ -309,8 +309,10 @@ fn conn_card(
         .into_any_element()
 }
 
-/// 接收卡的一行：左边开关、右边字段，各占一半（两半正好对齐同一行）。
-fn recv_pair_row(left: impl IntoElement, right: impl IntoElement) -> Div {
+/// 一行两半：左边开关、右边字段，各占一半（两半正好对齐同一行）。
+///
+/// 接收卡 / 发送卡 / 条目弹窗共用，保证三处的分栏几何完全一致。
+pub fn recv_pair_row(left: impl IntoElement, right: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()

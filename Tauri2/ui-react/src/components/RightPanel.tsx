@@ -1,15 +1,20 @@
 import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore } from '../store';
 import { PANE, type HistoryItem, type Preset, type SendItem } from '../types';
-import { itemKey } from '../utils';
+import { applyNewline, inlineText, itemKey } from '../utils';
 import { labelWidth } from '../layout';
 import { ConfirmDialog, FormDialog, IconButton, NumberField, Select, Switch } from './ui';
 import { AddIcon, DeleteIcon, EditIcon, FillIcon, RepeatIcon, SendIcon, StopIcon } from './icons';
 
 /* 右侧表单的标签列宽（按本组最长标签算，见 layout.ts） */
 const PRESET_LBL = labelWidth(['名称', '内容']);
-/* 弹窗里的标签列宽：同一组（名称 / 内容 / 编码 / 换行符 / 结尾 / 间隔）共用一个宽度 */
-const DLG_LBL = labelWidth(['名称', '内容', '编码', '换行符', '结尾', '间隔']);
+/* 弹窗两半分栏：各半按自己的标签定宽（与左栏发送卡一致） */
+const DLG_NAME_LBL = labelWidth(['名称']);
+const DLG_CONTENT_LBL = labelWidth(['内容']);
+const DLG_ENC_LBL = labelWidth(['编码']);
+const DLG_NL_LBL = labelWidth(['换行符']);
+const DLG_EOL_LBL = labelWidth(['结尾']);
+const DLG_IV_LBL = labelWidth(['间隔']);
 
 /* 候选与发送卡保持一致 */
 const ENCODINGS = [
@@ -50,8 +55,14 @@ type DeleteTarget = { kind: 'preset' | 'history'; ref: string; label: string };
 /** 第一行文本：名称非空时显示名称，否则显示内容（HEX 不带结尾，文本带上结尾） */
 function itemLabel(item: SendItem): string {
   const name = item.name?.trim();
-  if (name) return name;
-  return item.hex ? item.text : `${item.text}${item.eol || ''}`;
+  /* 预览按这条自己的「换行符」转换，和实际发送的字节一致 */
+  const raw =
+    name ||
+    (item.hex
+      ? item.text
+      : `${applyNewline(item.text, item.newline)}${item.eol || ''}`);
+  /* 卡片上只显示一行：换行 / 制表符写成转义形式，放不下由 CSS 省略 */
+  return inlineText(raw);
 }
 
 function ItemRow({
@@ -171,6 +182,7 @@ export function RightPanel() {
     removeHistory,
     moveHistoryToPreset,
     sendItem,
+    loops,
     toast,
   } = useStore();
 
@@ -192,6 +204,14 @@ export function RightPanel() {
   const [dragRow, setDragRow] = useState<{ kind: 'preset' | 'history'; ref: string } | null>(null);
   /** 历史条目拖到了预设卡上方（视觉反馈） */
   const [overPresetCard, setOverPresetCard] = useState(false);
+  /** 拖动中的悬浮卡片：跟随指针的半透明卡片（左边缘与宽度取来源卡） */
+  const [ghost, setGhost] = useState<{
+    kind: 'preset' | 'history';
+    ref: string;
+    left: number;
+    width: number;
+    y: number;
+  } | null>(null);
 
   const topRef = useRef<HTMLElement | null>(null);
   const botRef = useRef<HTMLElement | null>(null);
@@ -206,6 +226,9 @@ export function RightPanel() {
     sx: number;
     sy: number;
     overCard: boolean;
+    /** 悬浮卡片的左边缘与宽度（取来源卡） */
+    left: number;
+    width: number;
   } | null>(null);
   /** 拖动结束的时刻：这一下 click / dblclick 要忽略 */
   const dragEndAt = useRef(0);
@@ -327,7 +350,19 @@ export function RightPanel() {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target.closest('button, input, label')) return;
-    dragRef.current = { kind, index, ref, active: false, sx: e.clientX, sy: e.clientY, overCard: false };
+    /* 悬浮卡片与来源卡同宽、左边缘对齐，垂直方向跟指针 */
+    const cardRect = (kind === 'preset' ? topRef.current : botRef.current)?.getBoundingClientRect();
+    dragRef.current = {
+      kind,
+      index,
+      ref,
+      active: false,
+      sx: e.clientX,
+      sy: e.clientY,
+      overCard: false,
+      left: cardRect?.left ?? 0,
+      width: cardRect?.width ?? 0,
+    };
 
     const onMove = (ev: PointerEvent) => {
       const st = dragRef.current;
@@ -337,6 +372,7 @@ export function RightPanel() {
         st.active = true;
         setDragRow({ kind: st.kind, ref: st.ref });
       }
+      setGhost({ kind: st.kind, ref: st.ref, left: st.left, width: st.width, y: ev.clientY });
       if (st.kind === 'preset') {
         const to = indexAt(presetListRef.current, ev.clientY);
         if (to >= 0 && to !== st.index) {
@@ -364,6 +400,7 @@ export function RightPanel() {
       dragRef.current = null;
       setDragRow(null);
       setOverPresetCard(false);
+      setGhost(null);
       if (!st || !st.active) return;
       /* 刚拖完：这一下 click / dblclick 不算 */
       dragEndAt.current = Date.now();
@@ -449,7 +486,7 @@ export function RightPanel() {
               一键发送勾选项
             </button>
             <div className="hint">
-              已勾选 {checkedCount} / {presets.length} 条 · 双击填充到发送窗口
+              已勾选 {checkedCount} / {presets.length} 条
             </div>
           </div>
         </div>
@@ -492,7 +529,7 @@ export function RightPanel() {
               />
             ))}
           </div>
-          <div className="hint">最近 {history.length} / 20 条 · 双击填充到发送窗口</div>
+          <div className="hint">最近 {history.length} / 20 条</div>
         </div>
       </section>
 
@@ -500,7 +537,7 @@ export function RightPanel() {
       <FormDialog
         open={formOpen}
         onClose={closeDialog}
-        title={editing ? '编辑预设' : '新增预设'}
+        title={editing ? '编辑' : '新增预设'}
         description="内容为要发送的文本或十六进制字节串；名称留空时条目首行显示内容。每条自带一套发送设置，发送与循环都以它为准。"
         actions={
           <>
@@ -513,7 +550,7 @@ export function RightPanel() {
           </>
         }
       >
-        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
+        <div className="row" style={{ '--lbl-w': DLG_NAME_LBL } as CSSProperties}>
           <span>名称</span>
           <input
             className="input"
@@ -522,52 +559,76 @@ export function RightPanel() {
             onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
+        {/* 三行配置：左右两半，与左栏发送卡同一套分栏（开关 / 控件各自贴到本半右端） */}
+        <div className="recv-row">
+          <div className="recv-cell">
+            <Switch
+              checked={hex}
+              onChange={setHex}
+              label="HEX 发送"
+              title="发送内容按十六进制解析（如 AA 55 01 02）；HEX 发送同样在末尾追加结尾字节"
+              align="end"
+            />
+          </div>
+          <div className="recv-cell" style={{ '--lbl-w': DLG_IV_LBL } as CSSProperties}>
+            <div className="row">
+              <span title="循环发送这一条的间隔（秒，可带小数）">间隔</span>
+              <NumberField
+                value={loopMs / 1000}
+                min={0.01}
+                max={60}
+                step={0.1}
+                decimals={3}
+                unit="s"
+                onChange={(sec) => setLoopMs(Math.round(sec * 1000))}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="recv-row">
+          <div className="recv-cell">
+            <Switch
+              checked={useRecvEncoding}
+              onChange={setUseRecvEncoding}
+              label="使用接收编码"
+              title="开启时发送沿用接收卡的编码；关闭后改用右侧的编码"
+              align="end"
+            />
+          </div>
+          <div className="recv-cell" style={{ '--lbl-w': DLG_ENC_LBL } as CSSProperties}>
+            <div className="row">
+              <span title="这条的发送编码（关闭「使用接收编码」后生效）">编码</span>
+              <Select
+                value={encoding}
+                onChange={setEncoding}
+                options={ENCODINGS}
+                disabled={useRecvEncoding}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="recv-row">
+          <div className="recv-cell" style={{ '--lbl-w': DLG_NL_LBL } as CSSProperties}>
+            <div className="row">
+              <span title="把内容里的换行统一成所选字节">换行符</span>
+              <Select value={newline} onChange={setNewline} options={NEWLINES} />
+            </div>
+          </div>
+          <div className="recv-cell" style={{ '--lbl-w': DLG_EOL_LBL } as CSSProperties}>
+            <div className="row">
+              <span title="发送时在内容末尾追加的字节">结尾</span>
+              <Select value={eol} onChange={setEol} options={EOLS} />
+            </div>
+          </div>
+        </div>
+        {/* 内容放在配置项下方：多行、软换行、比单行输入框高 */}
+        <div className="row" style={{ '--lbl-w': DLG_CONTENT_LBL } as CSSProperties}>
           <span>内容</span>
-          <input
-            className="input"
+          <textarea
+            className="input preset-content"
             value={text}
             placeholder="AT+STATUS? 或 01 03 00 00"
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submitPreset();
-            }}
-          />
-        </div>
-        <Switch checked={hex} onChange={setHex} label="HEX 发送" />
-        <Switch
-          checked={useRecvEncoding}
-          onChange={setUseRecvEncoding}
-          label="使用接收编码"
-          title="开启时发送沿用接收卡的编码；关闭后改用下面的编码"
-        />
-        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
-          <span>编码</span>
-          <Select
-            value={encoding}
-            onChange={setEncoding}
-            options={ENCODINGS}
-            disabled={useRecvEncoding}
-          />
-        </div>
-        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
-          <span title="把内容里的换行统一成所选字节">换行符</span>
-          <Select value={newline} onChange={setNewline} options={NEWLINES} />
-        </div>
-        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
-          <span title="发送时在内容末尾追加的字节">结尾</span>
-          <Select value={eol} onChange={setEol} options={EOLS} />
-        </div>
-        <div className="row" style={{ '--lbl-w': DLG_LBL } as CSSProperties}>
-          <span title="循环发送这一条的间隔（秒，可带小数）">间隔</span>
-          <NumberField
-            value={loopMs / 1000}
-            min={0.01}
-            max={60}
-            step={0.1}
-            decimals={3}
-            unit="s"
-            onChange={(sec) => setLoopMs(Math.round(sec * 1000))}
           />
         </div>
       </FormDialog>
@@ -587,6 +648,31 @@ export function RightPanel() {
           else removeHistory(d.ref);
         }}
       />
+
+      {/* 拖动中的悬浮卡片：跟随指针的半透明卡片（列表里的原行淡化为占位） */}
+      {ghost &&
+        (() => {
+          const it =
+            ghost.kind === 'preset'
+              ? presets.find((p) => p.id === ghost.ref)
+              : history.find((h) => h.key === ghost.ref);
+          if (!it) return null;
+          const label = itemLabel(it);
+          return (
+            <div
+              className="item-drag-ghost"
+              style={{ left: ghost.left, top: ghost.y - 15, width: ghost.width }}
+            >
+              <span className={`badge ${it.hex ? 'hex' : ''}`}>{it.hex ? 'HEX' : 'TEXT'}</span>
+              {loops.includes(`${sid}|${itemKey(it)}`) && (
+                <span className="badge loop">循环中</span>
+              )}
+              <span className="preset-text" title={label}>
+                {label}
+              </span>
+            </div>
+          );
+        })()}
     </aside>
   );
 }

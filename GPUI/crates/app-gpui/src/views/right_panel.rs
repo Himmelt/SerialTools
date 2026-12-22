@@ -15,11 +15,14 @@ use gpui_kit::*;
 
 use serialtools_core::types::SendItem;
 
-use crate::components::{switch_row, text_input, Card, HintExt, StButton};
+use crate::components::{
+    mono_textarea, switch_row_cfg_end, text_input, Card, HintExt, StButton, SwitchRow,
+};
 use crate::model::{AppModel, DragSource};
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
-use crate::views::widgets;
+use crate::views::left_column::recv_pair_row;
+use crate::views::{util, widgets};
 
 /// 渲染「发送预设」卡片。
 pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
@@ -145,7 +148,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                                 }),
                         )
                         .child(widgets::hint(
-                            &format!("已勾选 {checked_count} / {total} 条 · 双击填充到发送窗口"),
+                            &format!("已勾选 {checked_count} / {total} 条"),
                             cx,
                         )),
                 ),
@@ -182,8 +185,13 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
     let m_use_recv = model.clone();
     // 「使用接收编码」开启时编码下拉不生效：置灰（共享标记，下拉控件自己读）
     inputs.preset_enc_locked.set(form.use_recv_encoding);
-    // 表单标签最长 2 字
-    let lbl = widgets::label_width(&["名称", "内容", "编码", "结尾", "间隔"]);
+    // 两半分栏：各半按自己的标签定宽（与左栏发送卡一致）
+    let name_lbl = widgets::label_width(&["名称"]);
+    let content_lbl = widgets::label_width(&["内容"]);
+    let enc_lbl = widgets::label_width(&["编码"]);
+    let nl_lbl = widgets::label_width(&["换行符"]);
+    let eol_lbl = widgets::label_width(&["结尾"]);
+    let iv_lbl = widgets::label_width(&["间隔"]);
 
     div()
         .id("preset-overlay")
@@ -213,11 +221,7 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.colors.text)
-                        .child(if editing {
-                            "编辑预设"
-                        } else {
-                            "新增预设"
-                        }),
+                        .child(if editing { "编辑" } else { "新增预设" }),
                 )
                 .child(
                     div().text_size(px(12.)).text_color(theme.colors.dim).child(
@@ -226,70 +230,75 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
                 )
                 .child(widgets::field_row(
                     "名称",
-                    lbl,
+                    name_lbl,
                     cx,
                     text_input(&inputs.preset_name, cx),
                 ))
-                .child(widgets::field_row(
-                    "内容",
-                    lbl,
-                    cx,
-                    text_input(&inputs.preset_text, cx),
+                // 三行配置：左右两半，与左栏发送卡同一套分栏
+                // （开关 / 控件各自贴到本半的右端）
+                .child(recv_pair_row(
+                    switch_row_cfg_end(
+                        SwitchRow {
+                            id: "preset-form-hex".into(),
+                            label: "HEX 发送".into(),
+                            checked: hex,
+                            disabled: false,
+                            label_width: None,
+                            tip: Some(
+                                "发送内容按十六进制解析（如 AA 55 01 02）；HEX 发送同样在末尾追加结尾字节"
+                                    .into(),
+                            ),
+                        },
+                        cx,
+                        {
+                            let m_hex = m_hex.clone();
+                            move |v, _, cx| {
+                                m_hex.update(cx, |m, cx| m.set_preset_form_hex(v, cx));
+                            }
+                        },
+                    ),
+                    widgets::number_field("间隔", iv_lbl, &inputs.preset_loop_ms, Some("s"), cx)
+                        .id("preset-form-loop-row")
+                        .hint("循环发送这一条的间隔（秒，可带小数）"),
                 ))
-                .child(switch_row(
-                    "preset-form-hex",
-                    "HEX 发送",
-                    hex,
-                    cx,
-                    move |v, _, cx| {
-                        m_hex.update(cx, |m, cx| m.set_preset_form_hex(v, cx));
-                    },
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().flex_1().min_w(px(0.)).child(switch_row(
-                            "preset-form-use-recv",
-                            "使用接收编码",
-                            form.use_recv_encoding,
-                            cx,
+                .child(recv_pair_row(
+                    switch_row_cfg_end(
+                        SwitchRow {
+                            id: "preset-form-use-recv".into(),
+                            label: "使用接收编码".into(),
+                            checked: form.use_recv_encoding,
+                            disabled: false,
+                            label_width: None,
+                            tip: Some(
+                                "开启时发送沿用接收卡的编码；关闭后改用右侧的编码".into(),
+                            ),
+                        },
+                        cx,
+                        {
+                            let m_use_recv = m_use_recv.clone();
                             move |v, _, cx| {
                                 m_use_recv.update(cx, |m, cx| m.set_preset_form_use_recv(v, cx));
-                            },
-                        )))
-                        .child(div().flex_1().min_w(px(0.)).child(widgets::field_row(
-                            "编码",
-                            lbl,
-                            cx,
-                            inputs.preset_encoding.clone(),
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().flex_1().min_w(px(0.)).child(widgets::field_row(
-                            "换行符",
-                            lbl,
-                            cx,
-                            inputs.preset_newline.clone(),
-                        )))
-                        .child(div().flex_1().min_w(px(0.)).child(widgets::field_row(
-                            "结尾",
-                            lbl,
-                            cx,
-                            inputs.preset_eol.clone(),
-                        ))),
-                )
-                .child(widgets::number_field(
-                    "间隔",
-                    lbl,
-                    &inputs.preset_loop_ms,
-                    Some("s"),
+                            }
+                        },
+                    ),
+                    widgets::field_row("编码", enc_lbl, cx, inputs.preset_encoding.clone())
+                        .id("preset-form-encoding-row")
+                        .hint("这条的发送编码（关闭「使用接收编码」后生效）"),
+                ))
+                .child(recv_pair_row(
+                    widgets::field_row("换行符", nl_lbl, cx, inputs.preset_newline.clone())
+                        .id("preset-form-newline-row")
+                        .hint("把内容里的换行统一成所选字节"),
+                    widgets::field_row("结尾", eol_lbl, cx, inputs.preset_eol.clone())
+                        .id("preset-form-eol-row")
+                        .hint("发送时在内容末尾追加的字节"),
+                ))
+                // 内容放在配置项下方：多行、软换行、比单行输入框高
+                .child(widgets::field_row(
+                    "内容",
+                    content_lbl,
                     cx,
+                    div().h(px(120.)).child(mono_textarea(&inputs.preset_text, cx)),
                 ))
                 .child(
                     div()
@@ -324,11 +333,13 @@ pub fn preset_dialog(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) ->
         .into_any_element()
 }
 
-/// 预设弹窗「添加 / 保存」与内容框 Enter 的共同提交路径。
+/// 预设弹窗「添加 / 保存」按钮的提交路径。
+///
+/// 内容框是多行的：Enter 只换行、不提交。
 pub fn submit_preset_form(
     model: &Entity<AppModel>,
     name_state: &Entity<gpui_kit::component::input::InputState>,
-    text_state: &Entity<gpui_kit::component::input::InputState>,
+    text_state: &Entity<gpui_kit::component::input::TextareaState>,
     window: &mut gpui_kit::Window,
     cx: &mut App,
 ) {
@@ -341,6 +352,29 @@ pub fn submit_preset_form(
     model.update(cx, |m, cx| m.save_preset(name, text, cx));
     name_state.update(cx, |state, cx| state.set_value("", window, cx));
     text_state.update(cx, |state, cx| state.set_value("", window, cx));
+}
+
+/// 条目首行文本：名称非空显示名称，否则显示内容（HEX 不带结尾，文本带上结尾）。
+///
+/// 预览按这条自己的「换行符」转换后再显示，和实际发送的字节一致；
+/// 卡片上**只显示一行**：换行 / 制表符写成转义形式（`\r` `\n` `\t`），
+/// 一行放不下由行容器省略。行内与拖动悬浮卡片共用这一条规则。
+pub fn item_first_line(item: &SendItem) -> String {
+    let raw = match item.name.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => {
+            if item.hex {
+                item.text.clone()
+            } else {
+                format!(
+                    "{}{}",
+                    util::apply_newline(&item.text, &item.newline),
+                    item.eol
+                )
+            }
+        }
+    };
+    util::inline_escape(&raw)
 }
 
 /// 一条预设 / 历史条目：左边（仅预设）勾选框，右边两行——
@@ -381,16 +415,7 @@ fn item_row(
             DragSource::History { key: key.clone() },
         ),
     };
-    let first_line = match item.name.as_deref().map(str::trim) {
-        Some(n) if !n.is_empty() => n.to_string(),
-        _ => {
-            if item.hex {
-                item.text.clone()
-            } else {
-                format!("{}{}", item.text, item.eol)
-            }
-        }
-    };
+    let first_line = item_first_line(&item);
 
     let m_drag = model.clone();
     let m_click = model.clone();
@@ -719,15 +744,12 @@ pub fn render_history(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                         .overflow_y_scroll()
                         .child(list),
                 )
-                .child(widgets::hint(
-                    &format!("最近 {count} / 20 条 · 双击填充到发送窗口"),
-                    cx,
-                )),
+                .child(widgets::hint(&format!("最近 {count} / 20 条"), cx)),
         )
         .into_any_element()
 }
 
-fn badge(text: &str, hex: bool, cx: &App) -> Div {
+pub fn badge(text: &str, hex: bool, cx: &App) -> Div {
     let theme = cx.design();
     div()
         .flex_none()
@@ -741,4 +763,50 @@ fn badge(text: &str, hex: bool, cx: &App) -> Div {
         .text_color(if hex { theme.accent } else { theme.colors.dim })
         .bg(theme.colors.ctl)
         .child(text.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::item_first_line;
+    use serialtools_core::types::SendItem;
+
+    #[test]
+    fn first_line_shows_the_effective_newline_and_escapes_it() {
+        // 内容里是真实换行，这条的「换行符」是 \r：预览要显示 \r（实际发送的字节）
+        let item = SendItem {
+            text: "dd\nh".into(),
+            newline: "\\r".into(),
+            ..SendItem::default()
+        };
+        assert_eq!(item_first_line(&item), "dd\\rh");
+
+        // 换行符是 \r\n 时同理
+        let crlf = SendItem {
+            newline: "\\r\\n".into(),
+            ..item.clone()
+        };
+        assert_eq!(item_first_line(&crlf), "dd\\r\\nh");
+
+        // 结尾照旧跟在后面（本身已是转义写法）
+        let with_eol = SendItem {
+            eol: "\\r\\n".into(),
+            ..item.clone()
+        };
+        assert_eq!(item_first_line(&with_eol), "dd\\rh\\r\\n");
+
+        // 名称非空时显示名称
+        let named = SendItem {
+            name: Some("读状态".into()),
+            ..item.clone()
+        };
+        assert_eq!(item_first_line(&named), "读状态");
+
+        // HEX 条目不转换换行（发送时按十六进制解析）
+        let hex = SendItem {
+            hex: true,
+            text: "AA 55".into(),
+            ..SendItem::default()
+        };
+        assert_eq!(item_first_line(&hex), "AA 55");
+    }
 }

@@ -102,6 +102,17 @@ export function itemKey(it: { hex: boolean; text: string; eol?: string }): strin
   return `${it.hex ? 'H' : 'T'}:${it.text}|${it.eol ?? ''}`;
 }
 
+/**
+ * 卡片上只显示一行：把真实的换行 / 制表符换成转义写法（`\r` `\n` `\t`）。
+ *
+ * 条目内容可以是多行的（弹窗里是多行文本框），卡片首行不能被撑成多行，
+ * 所以显示时一律写成转义形式，其余字符原样保留。
+ * 与 GPUI `views/util.rs` 的 `inline_escape` 逐条对齐。
+ */
+export function inlineText(text: string): string {
+  return text.replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+}
+
 /* ---------------- 颜色工具：主题色派生 ---------------- */
 
 function hexToRgb(h: string): [number, number, number] {

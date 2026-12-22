@@ -25,6 +25,24 @@ pub fn now_stamp() -> String {
         .to_string()
 }
 
+/// 卡片上只显示一行：把真实的换行 / 制表符换成转义写法（`\r` `\n` `\t`）。
+///
+/// 条目内容可以是多行的（弹窗里是多行文本框），卡片首行不能被撑成多行，
+/// 所以显示时一律写成转义形式，其余字符原样保留。
+/// 与 `Tauri2/ui-react/src/utils.ts` 的 `inlineText` 逐条对齐。
+pub fn inline_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// 时间戳（毫秒）→ 本地日期时间 `2026-12-12 17:30`（历史文件列表用）。
 pub fn fmt_datetime(ms: u64) -> String {
     let Ok(ts) = jiff::Timestamp::from_millisecond(ms as i64) else {
@@ -154,5 +172,16 @@ mod tests {
             key_char: None,
         };
         assert!(combo_from_keystroke(&ks).is_none());
+    }
+
+    #[test]
+    fn inline_escape_keeps_the_label_on_one_line() {
+        // 真实换行 / 制表符写成转义形式，其余字符原样保留
+        assert_eq!(inline_escape("dd\nh\r\n"), "dd\\nh\\r\\n");
+        assert_eq!(inline_escape("a\tb"), "a\\tb");
+        assert_eq!(inline_escape("AT+STATUS?"), "AT+STATUS?");
+        // 已经写成转义写法的结尾（\\r\\n）不会被二次转义
+        assert_eq!(inline_escape("dd\\r\\n"), "dd\\r\\n");
+        assert!(!inline_escape("a\nb").contains('\n'));
     }
 }

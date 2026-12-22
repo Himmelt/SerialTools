@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyNewline, inlineText } from '../ui-react/src/utils.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
@@ -564,7 +565,7 @@ check('预设条目：左勾选框 + 两行（HEX/TEXT + 一行内容 / 一排�
   }
   assert.ok(rightTsx.includes('onEdit={() => openEdit(p)}'), 'Tauri2 预设条目没有接上编辑');
   assert.ok(rightTsx.includes('updatePreset(editing.id, value)'), 'Tauri2 编辑没有保存');
-  assert.ok(rightTsx.includes("title={editing ? '编辑预设' : '新增预设'}"), 'Tauri2 弹窗标题没有区分新增/编辑');
+  assert.ok(rightTsx.includes("title={editing ? '编辑' : '新增预设'}"), 'Tauri2 弹窗标题没有区分新增/编辑');
   assert.ok(css.includes('.preset-text {'), 'Tauri2 缺 .preset-text 样式');
   assert.ok(
     /text-overflow:\s*ellipsis/.test(block(css, '.preset-text')),
@@ -702,8 +703,8 @@ check('条目弹窗：HEX / 使用接收编码 + 编码 / 换行符 + 结尾 / �
   assert.ok(dlgRs.includes('inputs.preset_enc_locked'), 'GPUI 条目编码下拉没有随开关置灰');
 
   // 弹窗标题：编辑态与新增态区分（历史条目也用同一个弹窗）
-  assert.ok(rightTsx.includes("title={editing ? '编辑预设' : '新增预设'}"), 'Tauri2 弹窗标题不对');
-  assert.ok(dlgRs.includes('"编辑预设"') && dlgRs.includes('"新增预设"'), 'GPUI 弹窗标题不对');
+  assert.ok(rightTsx.includes("title={editing ? '编辑' : '新增预设'}"), 'Tauri2 弹窗标题不对');
+  assert.ok(dlgRs.includes('"编辑"') && dlgRs.includes('"新增预设"'), 'GPUI 弹窗标题不对');
 });
 
 check('条目拖动：预设按落点实时换位，历史拖进预设卡是「移动」（新增预设并从历史删除），两端一致', () => {
@@ -754,10 +755,9 @@ check('条目首行：名称非空显示名称，否则显示内容；名称留�
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
 
   assert.ok(rightTsx.includes('function itemLabel('), 'Tauri2 没有首行文本规则');
-  assert.ok(rightTsx.includes('if (name) return name;'), 'Tauri2 名称非空时没有显示名称');
   assert.ok(
-    rightTsx.includes("return item.hex ? item.text : `${item.text}${item.eol || ''}`;"),
-    'Tauri2 名称为空时没有退回内容',
+    rightTsx.includes('name ||'),
+    'Tauri2 没有「名称非空显示名称，否则显示内容」',
   );
   assert.ok(
     rightRs.includes('Some(n) if !n.is_empty() => n.to_string()'),
@@ -776,6 +776,177 @@ check('条目首行：名称非空显示名称，否则显示内容；名称留�
   // 弹窗说明一致
   assert.ok(rightTsx.includes('名称留空时条目首行显示内容'), 'Tauri2 弹窗说明不对');
   assert.ok(rightRs.includes('名称留空时条目首行显示内容'), 'GPUI 弹窗说明不对');
+});
+
+check('右栏底部提示：只留计数，不再写「双击填充到发送窗口」，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+
+  assert.ok(
+    !rightTsx.includes('· 双击填充到发送窗口'),
+    'Tauri2 右栏底部还留着双击提示（行上悬浮气泡不算）',
+  );
+  assert.ok(!rightRs.includes('· 双击填充到发送窗口'), 'GPUI 右栏底部还留着双击提示');
+  assert.ok(
+    rightTsx.includes('已勾选 {checkedCount} / {presets.length} 条'),
+    'Tauri2 预设卡没有计数提示',
+  );
+  assert.ok(rightRs.includes('已勾选 {checked_count} / {total} 条'), 'GPUI 预设卡没有计数提示');
+  assert.ok(rightTsx.includes('最近 {history.length} / 20 条'), 'Tauri2 历史卡没有计数提示');
+  assert.ok(rightRs.includes('最近 {count} / 20 条'), 'GPUI 历史卡没有计数提示');
+});
+
+check('条目拖动：两端都有跟随指针的半透明悬浮卡片（原行淡化），两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const shellRs = read('GPUI/crates/app-gpui/src/window.rs');
+
+  // Tauri2：固定定位的幽灵卡片 + 指针驱动
+  assert.ok(rightTsx.includes('className="item-drag-ghost"'), 'Tauri2 没有拖动悬浮卡片');
+  assert.ok(rightTsx.includes('setGhost('), 'Tauri2 悬浮卡片没有跟随指针');
+  const ghostCss = block(css, '.item-drag-ghost');
+  assert.equal(decl(ghostCss, 'position'), 'fixed', 'Tauri2 悬浮卡片不是固定定位');
+  assert.equal(decl(ghostCss, 'pointer-events'), 'none', 'Tauri2 悬浮卡片会挡住指针');
+  assert.equal(decl(ghostCss, 'opacity'), '0.92', 'Tauri2 悬浮卡片不是半透明');
+  assert.equal(decl(ghostCss, 'height'), '30px', 'Tauri2 悬浮卡片高度与 GPUI 不一致');
+
+  // GPUI：窗口级悬浮卡片 + 原行淡化
+  assert.ok(shellRs.includes('fn render_item_drag_card'), 'GPUI 没有拖动悬浮卡片');
+  assert.ok(shellRs.includes('.when_some(item_drag_card'), 'GPUI 外壳没有渲染拖动悬浮卡片');
+  assert.ok(shellRs.includes('.opacity(0.92)'), 'GPUI 悬浮卡片不是半透明');
+  assert.ok(shellRs.includes('.h(px(30.))'), 'GPUI 悬浮卡片高度不对');
+  assert.ok(rightRs.includes('.opacity(0.45)'), 'GPUI 拖动中的原行没有淡化');
+  // 悬浮卡片与行内共用同一条首行文本规则
+  assert.ok(
+    shellRs.includes('right_panel::item_first_line('),
+    'GPUI 悬浮卡片没有复用首行文本规则',
+  );
+  assert.ok(rightRs.includes('pub fn item_first_line'), 'GPUI 缺共用的首行文本规则');
+});
+
+check('条目弹窗：配置三行都是左右两半（与左栏发送卡同一套分栏），HEX 发送与间隔同行，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const dlgTsx = between(rightTsx, '<FormDialog', '</FormDialog>');
+  const dlgRs = between(rightRs, 'pub fn preset_dialog', 'pub fn submit_preset_form');
+
+  // Tauri2：外层发送卡同款 .recv-row / .recv-cell，开关右对齐到本半
+  assert.equal(
+    dlgTsx.split('className="recv-row"').length - 1,
+    3,
+    'Tauri2 条目弹窗不是三行两半分栏',
+  );
+  assert.equal(dlgTsx.split('align="end"').length - 1, 2, 'Tauri2 条目弹窗的两个开关没有右对齐');
+  const firstTsx = dlgTsx.indexOf('className="recv-row"');
+  const secondTsx = dlgTsx.indexOf('className="recv-row"', firstTsx + 1);
+  const firstRowTsx = dlgTsx.slice(firstTsx, secondTsx);
+  assert.ok(
+    firstRowTsx.includes('HEX 发送') && firstRowTsx.includes('间隔'),
+    'Tauri2 第一行不是「HEX 发送 + 间隔」',
+  );
+
+  // GPUI：复用左栏发送卡的两半分栏，开关右对齐到本半
+  assert.ok(
+    rightRs.includes('use crate::views::left_column::recv_pair_row;'),
+    'GPUI 条目弹窗没有复用发送卡的两半分栏',
+  );
+  assert.equal(dlgRs.split('recv_pair_row(').length - 1, 3, 'GPUI 条目弹窗不是三行两半分栏');
+  assert.equal(
+    dlgRs.split('switch_row_cfg_end(').length - 1,
+    2,
+    'GPUI 条目弹窗的两个开关没有右对齐',
+  );
+  const firstRs = dlgRs.indexOf('recv_pair_row(');
+  const secondRs = dlgRs.indexOf('recv_pair_row(', firstRs + 1);
+  const firstRowRs = dlgRs.slice(firstRs, secondRs);
+  assert.ok(
+    firstRowRs.includes('HEX 发送') && firstRowRs.includes('"间隔"'),
+    'GPUI 第一行不是「HEX 发送 + 间隔」',
+  );
+});
+
+check('条目弹窗：内容框在配置项下方、多行软换行、加高，Enter 只换行不提交，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const inputsRs = read('GPUI/crates/app-gpui/src/views/inputs.rs');
+  const shellRs = read('GPUI/crates/app-gpui/src/window.rs');
+  const dlgTsx = between(rightTsx, '<FormDialog', '</FormDialog>');
+  const dlgRs = between(rightRs, 'pub fn preset_dialog', 'pub fn submit_preset_form');
+
+  // Tauri2：多行文本框（默认软换行）+ 固定高度 + 排在三行配置之后
+  assert.ok(dlgTsx.includes('<textarea'), 'Tauri2 内容框不是多行文本框');
+  assert.ok(dlgTsx.includes('className="input preset-content"'), 'Tauri2 内容框没有自己的样式类');
+  assert.ok(
+    dlgTsx.indexOf('className="input preset-content"') > dlgTsx.lastIndexOf('className="recv-row"'),
+    'Tauri2 内容框没有排在配置项下方',
+  );
+  assert.equal(
+    decl(block(css, '.input.preset-content'), 'height'),
+    '120px',
+    'Tauri2 内容框高度不对',
+  );
+  assert.ok(!dlgTsx.includes('onKeyDown'), 'Tauri2 内容框还留着 Enter 提交');
+
+  // GPUI：多行状态（默认软换行）+ 固定高度 + 排在三行配置之后
+  assert.ok(
+    inputsRs.includes('pub preset_text: Entity<TextareaState>'),
+    'GPUI 内容框不是多行状态',
+  );
+  assert.ok(dlgRs.includes('mono_textarea(&inputs.preset_text'), 'GPUI 内容框没有用多行文本框');
+  assert.ok(dlgRs.includes('div().h(px(120.))'), 'GPUI 内容框高度不对');
+  assert.ok(
+    dlgRs.indexOf('mono_textarea(&inputs.preset_text') > dlgRs.lastIndexOf('recv_pair_row('),
+    'GPUI 内容框没有排在配置项下方',
+  );
+  assert.ok(
+    !shellRs.includes('right_panel::submit_preset_form'),
+    'GPUI 还留着内容框 Enter 提交（窗口层不该再订阅内容框）',
+  );
+});
+
+check('条目首行：按这条的换行符转换后写成转义形式，卡片保持一行、超出省略，两端一致', () => {
+  const rightTsx = read('Tauri2/ui-react/src/components/RightPanel.tsx');
+  const rightRs = read('GPUI/crates/app-gpui/src/views/right_panel.rs');
+  const utilsTs = read('Tauri2/ui-react/src/utils.ts');
+  const utilRs = read('GPUI/crates/app-gpui/src/views/util.rs');
+
+  // Tauri2：先按条目的换行符转换，再转义显示（行为直接验证）
+  assert.ok(utilsTs.includes('export function inlineText'), 'Tauri2 缺转义函数');
+  assert.ok(rightTsx.includes('return inlineText(raw);'), 'Tauri2 首行没有走转义');
+  assert.ok(
+    rightTsx.includes('applyNewline(item.text, item.newline)'),
+    'Tauri2 预览没有按条目的换行符转换',
+  );
+  assert.equal(
+    inlineText(applyNewline('dd\nh', '\\r')),
+    'dd\\rh',
+    'Tauri2 预览没有显示这条实际发送的换行',
+  );
+  assert.equal(inlineText('dd\nh\r\n'), 'dd\\nh\\r\\n', 'Tauri2 换行没有写成转义形式');
+  assert.equal(inlineText('a\tb'), 'a\\tb', 'Tauri2 制表符没有写成转义形式');
+  assert.equal(inlineText('dd\\r\\n'), 'dd\\r\\n', 'Tauri2 把已经写成转义的结尾二次转义了');
+  assert.ok(!inlineText('a\nb').includes('\n'), 'Tauri2 转义后还留着真实换行');
+  const presetText = block(css, '.preset-text');
+  assert.equal(decl(presetText, 'white-space'), 'nowrap', 'Tauri2 条目文本没有强制单行');
+  assert.ok(/text-overflow:\s*ellipsis/.test(presetText), 'Tauri2 条目文本没有省略');
+
+  // GPUI：同样的转换 + 转义 + 单行 + 省略
+  assert.ok(utilRs.includes('pub fn inline_escape'), 'GPUI 缺转义函数');
+  assert.ok(
+    utilRs.includes('fn inline_escape_keeps_the_label_on_one_line'),
+    'GPUI 缺转义函数的单测',
+  );
+  assert.ok(rightRs.includes('util::inline_escape(&raw)'), 'GPUI 首行没有走转义');
+  assert.ok(
+    rightRs.includes('util::apply_newline(&item.text, &item.newline)'),
+    'GPUI 预览没有按条目的换行符转换',
+  );
+  assert.ok(
+    rightRs.includes('fn first_line_shows_the_effective_newline_and_escapes_it'),
+    'GPUI 缺首行预览的单测',
+  );
+  assert.ok(rightRs.includes('.whitespace_nowrap()'), 'GPUI 条目文本没有强制单行');
+  assert.ok(rightRs.includes('.text_ellipsis()'), 'GPUI 条目文本没有省略');
 });
 
 console.log(`\n全部通过：${passed} 项`);

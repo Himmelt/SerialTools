@@ -155,8 +155,8 @@ pub struct Inputs {
     pub custom_end: Entity<InputState>,
     /// 新增预设：名称
     pub preset_name: Entity<InputState>,
-    /// 新增预设：内容
-    pub preset_text: Entity<InputState>,
+    /// 新增预设：内容（多行、软换行）
+    pub preset_text: Entity<TextareaState>,
     /// 预设弹窗：这条自己的循环间隔（秒）
     pub preset_loop_ms: Entity<InputState>,
     /// 主题色十六进制输入
@@ -228,7 +228,7 @@ impl Inputs {
             custom_start: text_state(window, cx, "如 AA 55，留空从缓冲开头成帧"),
             custom_end: text_state(window, cx, "如 0D 0A"),
             preset_name: text_state(window, cx, "例如：读状态"),
-            preset_text: text_state(window, cx, "AT+STATUS? 或 01 03 00 00"),
+            preset_text: new_textarea_state(window, cx, "AT+STATUS? 或 01 03 00 00"),
             preset_loop_ms: seconds_state(window, cx, "1", 10, 60_000, 100),
             accent: text_state(window, cx, "#5b4be0"),
             baud_custom: text_state(window, cx, "自定义波特率"),

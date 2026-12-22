@@ -18,7 +18,7 @@ use serialtools_core::types::{FrameInclude, NetMode, Tab, ThemeMode};
 
 use crate::components::{switch_row_cfg, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
-use crate::model::{AppModel, ConfirmRequest, ExportDialogState, ExportFlag, Page};
+use crate::model::{AppModel, ConfirmRequest, DragSource, ExportDialogState, ExportFlag, Page};
 use crate::theme::DesignTheme as _;
 use crate::title_bar::{render_title_bar, TitleBarHost, TITLE_BAR_HEIGHT};
 use crate::views::inputs::{
@@ -468,6 +468,70 @@ impl AppShell {
         )
     }
 
+    /// 拖动中的右栏条目悬浮卡片：跟随指针的半透明卡片（列表里的原行淡化为占位）。
+    ///
+    /// 与侧栏会话拖动同一套做法：左边缘与宽度取预设卡的位置，垂直方向跟指针。
+    fn render_item_drag_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let app = self.model.read(cx);
+        let drag = app.item_drag.as_ref().filter(|d| d.moved)?;
+        let session = app.active()?;
+        let item = match &drag.source {
+            DragSource::Preset { id } => {
+                session.presets.iter().find(|p| &p.id == id)?.to_send_item()
+            }
+            DragSource::History { key } => session
+                .history
+                .iter()
+                .find(|h| &h.key == key)?
+                .to_send_item(),
+        };
+        let looping = app.is_looping(&session.id, &item);
+        let label = right_panel::item_first_line(&item);
+        let theme = cx.design();
+        let card = self.inputs.preset_card_bounds.get();
+        let left = f32::from(card.origin.x);
+        let width = f32::from(card.size.width);
+        let top = drag.pointer_y - 15.0;
+        Some(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .rounded(theme.metrics.radius_sm)
+                .bg(theme.colors.panel)
+                .border_1()
+                .border_color(theme.colors.hairline)
+                .shadow(theme.pop_shadows())
+                .opacity(0.92)
+                .child(right_panel::badge(
+                    if item.hex { "HEX" } else { "TEXT" },
+                    item.hex,
+                    cx,
+                ))
+                .when(looping, |this| {
+                    this.child(right_panel::badge("循环中", true, cx))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .text_color(theme.colors.text)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .child(label),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// 侧栏会话拖动排序使用窗口级事件：指针离开侧栏后仍能收到移动 / 松手。
     fn session_drag_events_canvas(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.model.read(cx).session_dragging() {
@@ -893,27 +957,6 @@ impl AppShell {
         )
         .detach();
 
-        // 新增预设：内容框 Enter 与「添加」按钮走同一提交逻辑。
-        let preset_text = self.inputs.preset_text.clone();
-        cx.subscribe_in(
-            &preset_text,
-            window,
-            |this, state, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. })
-                    && this.model.read(cx).preset_form.open
-                {
-                    right_panel::submit_preset_form(
-                        &this.model,
-                        &this.inputs.preset_name,
-                        state,
-                        window,
-                        cx,
-                    );
-                }
-            },
-        )
-        .detach();
-
         // 预设弹窗：这条自己的循环间隔（秒输入，模型存毫秒）
         let preset_loop_ms = self.inputs.preset_loop_ms.clone();
         cx.subscribe_in(
@@ -1217,7 +1260,7 @@ impl AppShell {
         let prefill = self.model.read(cx).preset_form.prefill.clone();
         if let Some((name, text)) = prefill {
             set_input(&self.inputs.preset_name, &name, window, cx);
-            set_input(&self.inputs.preset_text, &text, window, cx);
+            set_textarea(&self.inputs.preset_text, &text, window, cx);
             // 发送设置同样回填（新增 = 默认值，编辑 = 这一条的设置）
             let form = self.model.read(cx).preset_form.clone();
             set_select(&self.inputs.preset_encoding, &form.encoding, cx);
@@ -2098,6 +2141,7 @@ impl Render for AppShell {
         let session_drag_events = self.session_drag_events_canvas(cx);
         let item_drag_events = self.item_drag_events_canvas(cx);
         let drag_card = self.render_session_drag_card(cx);
+        let item_drag_card = self.render_item_drag_card(cx);
         let close_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.shortcuts_open = false;
             cx.notify();
@@ -2118,6 +2162,7 @@ impl Render for AppShell {
             .when_some(session_drag_events, |this, el| this.child(el))
             .when_some(item_drag_events, |this, el| this.child(el))
             .when_some(drag_card, |this, el| this.child(el))
+            .when_some(item_drag_card, |this, el| this.child(el))
             .when(resizing.is_some(), |this| {
                 this.child(
                     div()
