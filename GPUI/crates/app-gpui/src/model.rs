@@ -21,7 +21,7 @@ use gpui_kit::*;
 use serialtools_core::event::{CoreEvent, Notifier, RxBatch};
 use serialtools_core::types::{
     AppConfig, ConnStatus, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
-    SerialParams, Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab,
+    SerialParams, Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab, ThemeMode,
 };
 use serialtools_core::{
     next_line_id, ExportFormat, ExportOptions, HistoryFile, PortItem, RawRecord, RecordKind,
@@ -2609,6 +2609,20 @@ impl AppModel {
             panel.update(cx, |panel, cx| panel.set_settings(&settings, cx));
         }
         self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    /// 系统外观变化时调用：只有「自动（跟随系统）」模式需要重新应用主题与面板配色。
+    pub fn sync_system_theme(&mut self, cx: &mut Context<Self>) {
+        if self.settings.theme != ThemeMode::Auto {
+            return;
+        }
+        theme::apply_theme(&mut **cx, &self.settings);
+        let settings = self.settings.clone();
+        let panels: Vec<Entity<LogPanel>> = self.panels.values().cloned().collect();
+        for panel in panels {
+            panel.update(cx, |panel, cx| panel.set_settings(&settings, cx));
+        }
         cx.notify();
     }
 

@@ -197,15 +197,21 @@ pub fn clock(size: f32) -> Svg {
 }
 const SUN: &[u8] = include_bytes!("../assets/fluent/sun.svg");
 const MOON: &[u8] = include_bytes!("../assets/fluent/moon.svg");
+const AUTO_THEME: &[u8] = include_bytes!("../assets/fluent/auto-theme.svg");
 
-/// 亮色主题。
+/// 亮色主题（太阳）。
 pub fn sun(size: f32) -> Svg {
     glyph(SUN, size)
 }
 
-/// 暗色主题。
+/// 暗色主题（月牙 + 左上两颗星）。
 pub fn moon(size: f32) -> Svg {
     glyph(MOON, size)
+}
+
+/// 自动主题（斜线分开的半个太阳 / 半个月亮）。
+pub fn auto_theme(size: f32) -> Svg {
+    glyph(AUTO_THEME, size)
 }
 
 // ── 日志工具栏（20×20）──────────────────────────────────────────────────

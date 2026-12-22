@@ -325,18 +325,18 @@ fn appearance(
             "主题",
             vec![widgets::segmented(
                 "cfg-theme",
-                &[("light", "浅色"), ("dark", "暗色")],
-                if settings.theme == ThemeMode::Dark {
-                    "dark"
-                } else {
-                    "light"
+                &[("light", "浅色"), ("dark", "暗色"), ("auto", "自动")],
+                match settings.theme {
+                    ThemeMode::Light => "light",
+                    ThemeMode::Dark => "dark",
+                    ThemeMode::Auto => "auto",
                 },
                 cx,
                 move |value, _, cx| {
-                    let mode = if value == "dark" {
-                        ThemeMode::Dark
-                    } else {
-                        ThemeMode::Light
+                    let mode = match value {
+                        "dark" => ThemeMode::Dark,
+                        "auto" => ThemeMode::Auto,
+                        _ => ThemeMode::Light,
                     };
                     m_theme.update(cx, |m, cx| m.update_settings(cx, |s| s.theme = mode));
                 },

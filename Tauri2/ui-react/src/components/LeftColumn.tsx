@@ -855,6 +855,7 @@ export function ConfigPage() {
                 <div className="seg">
                   <button type="button" className={settings.theme === 'light' ? 'on' : ''} onClick={() => set({ theme: 'light' })}>浅色</button>
                   <button type="button" className={settings.theme === 'dark' ? 'on' : ''} onClick={() => set({ theme: 'dark' })}>暗色</button>
+                  <button type="button" className={settings.theme === 'auto' ? 'on' : ''} title="跟随系统浅色 / 暗色" onClick={() => set({ theme: 'auto' })}>自动</button>
                 </div>
               </section>
 

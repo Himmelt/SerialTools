@@ -247,7 +247,8 @@ pub struct AppShell {
     /// 缓存的页面 / 标题栏信息：`LayoutHost` / `TitleBarHost` 的只读方法不带上下文，
     /// 每帧渲染前刷新这几个字段
     page: Page,
-    dark: bool,
+    /// 当前主题模式（亮色 / 暗色 / 自动）
+    mode: ThemeMode,
     /// 设置页的取色器 / 滑块状态（首次打开设置页时创建）
     controls: SettingsControls,
     /// 快捷键说明弹窗是否打开
@@ -270,7 +271,7 @@ impl AppShell {
             ports_sig: None,
             local_ips_sig: None,
             page: Page::Session,
-            dark: false,
+            mode: ThemeMode::Light,
             controls: SettingsControls::new(),
             shortcuts_open: false,
         }
@@ -280,7 +281,7 @@ impl AppShell {
     fn refresh_cache(&mut self, cx: &App) {
         let app = self.model.read(cx);
         self.page = app.page();
-        self.dark = app.settings().theme == ThemeMode::Dark;
+        self.mode = app.settings().theme;
     }
 
     /// 用户确认后真正关闭窗口。
@@ -718,6 +719,14 @@ impl AppShell {
         // 模型变化 → 外壳重绘
         let model = self.model.clone();
         cx.observe(&model, |_this, _model, cx| cx.notify()).detach();
+
+        // 系统外观变化（亮 / 暗切换）→ 自动模式下重新应用主题
+        let model_theme = self.model.clone();
+        window
+            .observe_window_appearance(move |_window, cx| {
+                model_theme.update(cx, |m, cx| m.sync_system_theme(cx));
+            })
+            .detach();
 
         // 发送框
         let draft = self.inputs.draft.clone();
@@ -2086,16 +2095,17 @@ impl TitleBarHost for AppShell {
         cx.notify();
     }
 
-    fn is_dark(&self) -> bool {
-        self.dark
+    fn theme_mode(&self) -> ThemeMode {
+        self.mode
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {
             m.update_settings(cx, |s| {
                 s.theme = match s.theme {
-                    ThemeMode::Dark => ThemeMode::Light,
                     ThemeMode::Light => ThemeMode::Dark,
+                    ThemeMode::Dark => ThemeMode::Auto,
+                    ThemeMode::Auto => ThemeMode::Light,
                 }
             })
         });

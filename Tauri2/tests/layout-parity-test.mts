@@ -543,6 +543,11 @@ check('右栏预设卡：新增预设收进弹窗，卡片右上角只留「新�
   assert.ok(rightRs.includes('.hint("新增预设")'), 'GPUI 新增按钮没有悬浮提示');
   assert.ok(!rightRs.includes('＋ 新增预设'), 'GPUI 还留着「＋ 新增预设」文字按钮');
   assert.ok(rightRs.includes('pub fn preset_dialog'), 'GPUI 新增预设没有收进弹窗');
+  // 预设卡头包了一层 flex 行容器，标题行必须 flex_1 撑满，否则按钮会紧挨标题而不是靠右
+  assert.ok(
+    /let header = div\(\)\s*\.flex\(\)\s*\.flex_1\(\)\s*\.items_center\(\)\s*\.justify_between\(\)/.test(rightRs),
+    'GPUI 预设卡标题行没有撑满卡片宽度，「新增预设」按钮没有靠右对齐',
+  );
   assert.ok(
     shellRs.includes('right_panel::preset_dialog'),
     'GPUI 外壳没有渲染新增预设弹窗',

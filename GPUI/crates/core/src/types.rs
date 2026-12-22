@@ -593,6 +593,8 @@ pub enum ThemeMode {
     Light,
     #[default]
     Dark,
+    /// 跟随系统：由外壳按当前系统外观决定亮色 / 暗色。
+    Auto,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1040,6 +1042,13 @@ mod tests {
         assert_eq!(s.log_max_lines, 3000);
         assert_eq!(s.side_w, 196.0);
         assert_eq!(s.theme, ThemeMode::Light);
+    }
+
+    #[test]
+    fn theme_mode_accepts_auto() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"auto"}"#).unwrap();
+        assert_eq!(s.theme, ThemeMode::Auto);
+        assert_eq!(serde_json::to_value(ThemeMode::Auto).unwrap(), "auto");
     }
 
     #[test]

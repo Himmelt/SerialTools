@@ -905,39 +905,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const root = document.documentElement;
     const s = settings;
-    const dark = s.theme === 'dark';
-    root.setAttribute('data-theme', s.theme);
-    root.setAttribute('data-shadow', s.cardShadow ? 'on' : 'off');
+    /* 自动模式跟随系统外观：监听 prefers-color-scheme，系统切换时实时重算 */
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark = s.theme === 'dark' || (s.theme === 'auto' && mq.matches);
+      root.setAttribute('data-theme', dark ? 'dark' : 'light');
+      root.setAttribute('data-shadow', s.cardShadow ? 'on' : 'off');
 
-    root.style.setProperty('--accent', s.accent);
-    root.style.setProperty('--accent-hover', dark ? shade(s.accent, 1.15) : shade(s.accent, 0.88));
-    root.style.setProperty('--on-accent', onAccent(s.accent));
-    root.style.setProperty('--ring', rgba(s.accent, dark ? 0.4 : 0.28));
-    root.style.setProperty('--tint-tx', rgba(s.accent, dark ? 0.14 : 0.08));
+      root.style.setProperty('--accent', s.accent);
+      root.style.setProperty('--accent-hover', dark ? shade(s.accent, 1.15) : shade(s.accent, 0.88));
+      root.style.setProperty('--on-accent', onAccent(s.accent));
+      root.style.setProperty('--ring', rgba(s.accent, dark ? 0.4 : 0.28));
+      root.style.setProperty('--tint-tx', rgba(s.accent, dark ? 0.14 : 0.08));
 
-    /* 日志方向标签配色（配置页独立设置） */
-    root.style.setProperty('--tag-tx', s.tagTxFg);
-    root.style.setProperty('--tag-rx', s.tagRxFg);
-    root.style.setProperty('--tag-sys', s.tagSysFg);
+      /* 日志方向标签配色（配置页独立设置） */
+      root.style.setProperty('--tag-tx', s.tagTxFg);
+      root.style.setProperty('--tag-rx', s.tagRxFg);
+      root.style.setProperty('--tag-sys', s.tagSysFg);
 
-    const r = s.radius;
-    root.style.setProperty('--radius', `${r}px`);
-    root.style.setProperty('--radius-ctl', `${Math.round(r * 0.7)}px`);
-    root.style.setProperty('--radius-sm', `${Math.round(r * 0.55)}px`);
+      const r = s.radius;
+      root.style.setProperty('--radius', `${r}px`);
+      root.style.setProperty('--radius-ctl', `${Math.round(r * 0.7)}px`);
+      root.style.setProperty('--radius-sm', `${Math.round(r * 0.55)}px`);
 
-    /* 密度与细节：全部来自设置项，风格预设只是写同一批值 */
-    root.style.setProperty('--ctl-h', `${s.ctlH}px`);
-    root.style.setProperty('--gap', `${s.gap}px`);
-    root.style.setProperty('--gap-pane', `${s.paneGap}px`);
-    root.style.setProperty('--row-gap', `${s.rowGap}px`);
-    root.style.setProperty('--ln-radius', `${s.logRadius}px`);
-    root.style.setProperty('--ln-pad', `${s.logPadY}px 8px`);
-    root.style.setProperty('--card-border', s.cardBorder ? '1px solid var(--hairline)' : '1px solid transparent');
-    root.style.setProperty('--tag-bg', s.tagSolid ? 'var(--ctl)' : 'transparent');
-    root.style.setProperty('--tag-color', s.tagSolid ? 'var(--text)' : 'var(--dim)');
-    root.style.setProperty('--ln-bg-rx', s.logTint ? 'var(--tint-rx)' : 'transparent');
-    root.style.setProperty('--ln-bg-tx', s.logTint ? 'var(--tint-tx)' : 'transparent');
-    root.style.setProperty('--btn-pill', s.pillButtons ? '1' : '0');
+      /* 密度与细节：全部来自设置项，风格预设只是写同一批值 */
+      root.style.setProperty('--ctl-h', `${s.ctlH}px`);
+      root.style.setProperty('--gap', `${s.gap}px`);
+      root.style.setProperty('--gap-pane', `${s.paneGap}px`);
+      root.style.setProperty('--row-gap', `${s.rowGap}px`);
+      root.style.setProperty('--ln-radius', `${s.logRadius}px`);
+      root.style.setProperty('--ln-pad', `${s.logPadY}px 8px`);
+      root.style.setProperty('--card-border', s.cardBorder ? '1px solid var(--hairline)' : '1px solid transparent');
+      root.style.setProperty('--tag-bg', s.tagSolid ? 'var(--ctl)' : 'transparent');
+      root.style.setProperty('--tag-color', s.tagSolid ? 'var(--text)' : 'var(--dim)');
+      root.style.setProperty('--ln-bg-rx', s.logTint ? 'var(--tint-rx)' : 'transparent');
+      root.style.setProperty('--ln-bg-tx', s.logTint ? 'var(--tint-tx)' : 'transparent');
+      root.style.setProperty('--btn-pill', s.pillButtons ? '1' : '0');
+    };
+    apply();
+    if (s.theme !== 'auto') return;
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
   }, [settings]);
 
   /* ---------------- 启动：读配置、恢复选项卡、订阅事件 ---------------- */

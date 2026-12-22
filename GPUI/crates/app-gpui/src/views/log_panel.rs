@@ -28,7 +28,7 @@ use gpui_kit::*;
 
 use serialtools_core::event::RxBatch;
 use serialtools_core::search::{SearchFlag, SearchOptions, SearchQuery};
-use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings, ThemeMode};
+use serialtools_core::types::{LineDir, LogLine, RecvOptions, Settings};
 
 use crate::components::{search_input, HintExt};
 use crate::icons;
@@ -78,23 +78,24 @@ pub struct LogPalette {
 }
 
 impl LogPalette {
-    /// 按明暗主题取默认配色。
-    pub fn for_theme(theme: ThemeMode) -> Self {
-        match theme {
-            ThemeMode::Light => Self {
-                panel: color("#ffffff"),
-                text: color("#1c2130"),
-                dim: color("#9aa2b1"),
-                sys: color("#6b7385"),
-                hint: color("#d97706"),
-            },
-            ThemeMode::Dark => Self {
+    /// 按实际明暗取默认配色（自动模式已在调用前解析成 `dark`）。
+    pub fn for_dark(dark: bool) -> Self {
+        if dark {
+            Self {
                 panel: color("#1a1d25"),
                 text: color("#e3e7ef"),
                 dim: color("#6a7385"),
                 sys: color("#8b94a6"),
                 hint: color("#f59e0b"),
-            },
+            }
+        } else {
+            Self {
+                panel: color("#ffffff"),
+                text: color("#1c2130"),
+                dim: color("#9aa2b1"),
+                sys: color("#6b7385"),
+                hint: color("#d97706"),
+            }
         }
     }
 }
@@ -142,14 +143,19 @@ struct RowStyle {
 }
 
 impl RowStyle {
+    #[cfg(test)]
     fn new(settings: &Settings) -> Self {
+        Self::new_with_dark(
+            settings,
+            settings.theme == serialtools_core::types::ThemeMode::Dark,
+        )
+    }
+
+    fn new_with_dark(settings: &Settings, dark: bool) -> Self {
         let font_size = settings.log_font_size.clamp(8.0, 40.0);
         let line_h = (font_size * LINE_HEIGHT_RATIO).round().max(1.0);
         let tag_font = font_size * 0.88;
-        let tint_alpha = match settings.theme {
-            ThemeMode::Light => 0.08,
-            ThemeMode::Dark => 0.12,
-        };
+        let tint_alpha = if dark { 0.12 } else { 0.08 };
         let tag_fg = [
             parse_color(&settings.tag_rx_fg, "#0f766e"),
             parse_color(&settings.tag_tx_fg, "#5b4be0"),
@@ -662,8 +668,9 @@ impl LogPanel {
     /// 用给定设置创建。
     pub fn with_settings(settings: Settings, cx: &mut Context<Self>) -> Self {
         let (inbox, rx) = LogInbox::new();
-        let style = RowStyle::new(&settings);
-        let palette = LogPalette::for_theme(settings.theme);
+        let dark = cx.design().dark;
+        let style = RowStyle::new_with_dark(&settings, dark);
+        let palette = LogPalette::for_dark(dark);
         let buffer = Rc::new(RefCell::new(LogBuffer::new(settings.log_max_lines)));
         let pump = Self::start_pump(rx, cx);
         Self {
@@ -920,8 +927,9 @@ impl LogPanel {
         let text_changed = self.invis != settings.invis;
         self.settings = settings.clone();
         self.invis = settings.invis;
-        self.style = RowStyle::new(settings);
-        self.palette = LogPalette::for_theme(settings.theme);
+        let dark = cx.design().dark;
+        self.style = RowStyle::new_with_dark(settings, dark);
+        self.palette = LogPalette::for_dark(dark);
         let evicted = self
             .buffer
             .borrow_mut()

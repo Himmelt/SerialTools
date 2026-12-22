@@ -152,7 +152,7 @@ export interface HistoryItem extends SendItem {
 }
 
 export type StyleId = 'v1' | 'v2' | 'v3' | 'v4';
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'auto';
 
 /** 可自定义的快捷键动作（鼠标类操作不在此列） */
 export type ShortcutId =

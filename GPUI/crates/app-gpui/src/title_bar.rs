@@ -20,6 +20,8 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use serialtools_core::types::ThemeMode;
+
 use crate::components::HintExt;
 use crate::icons;
 use crate::theme::DesignTheme as _;
@@ -84,12 +86,12 @@ pub trait TitleBarHost: Sized + 'static {
     /// 打开 / 关闭快捷键说明弹窗。
     fn toggle_shortcuts(&mut self, _cx: &mut Context<Self>) {}
 
-    /// 当前是否为暗色主题。
-    fn is_dark(&self) -> bool {
-        false
+    /// 当前主题模式（亮色 / 暗色 / 自动）。
+    fn theme_mode(&self) -> ThemeMode {
+        ThemeMode::Light
     }
 
-    /// 切换明暗主题。
+    /// 切换主题模式（亮色 → 暗色 → 自动 → 亮色）。
     fn toggle_theme(&mut self, _cx: &mut Context<Self>) {}
 }
 
@@ -137,7 +139,7 @@ pub fn render_title_bar<H: TitleBarHost>(
     let right_collapsed = host.right_collapsed();
     let maximized = window.is_maximized();
     let show_theme = host.show_theme_toggle();
-    let is_dark = host.is_dark();
+    let theme_mode = host.theme_mode();
 
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
@@ -217,9 +219,9 @@ pub fn render_title_bar<H: TitleBarHost>(
             this.child(tool_button(
                 "title-bar-toggle-theme",
                 false,
-                "切换明暗主题",
+                theme_tooltip(theme_mode),
                 colors,
-                theme_icon(is_dark),
+                theme_icon(theme_mode),
                 on_toggle_theme,
             ))
         })
@@ -362,12 +364,21 @@ fn restore_icon(size: f32, colors: BarColors, group: &'static str) -> AnyElement
         .into_any_element()
 }
 
-/// 明暗主题图标（Tauri2 的 `SunIcon` / `MoonIcon`）。
-fn theme_icon(dark: bool) -> Svg {
-    if dark {
-        icons::moon(18.)
-    } else {
-        icons::sun(18.)
+/// 主题按钮图标（与 Tauri2 的 `SunIcon` / `MoonIcon` / `AutoIcon` 同源）。
+fn theme_icon(mode: ThemeMode) -> Svg {
+    match mode {
+        ThemeMode::Light => icons::sun(18.),
+        ThemeMode::Dark => icons::moon(18.),
+        ThemeMode::Auto => icons::auto_theme(18.),
+    }
+}
+
+/// 主题按钮悬浮提示：显示当前模式与点击后的下一态。
+fn theme_tooltip(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::Light => "主题：亮色（点击切换到暗色）",
+        ThemeMode::Dark => "主题：暗色（点击切换到自动）",
+        ThemeMode::Auto => "主题：自动 · 跟随系统（点击切换到亮色）",
     }
 }
 
@@ -390,6 +401,7 @@ fn tool_button<F>(
     id: &'static str,
     on: bool,
     hint: &'static str,
+
     colors: BarColors,
     icon: Svg,
     on_click: F,

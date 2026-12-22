@@ -208,11 +208,12 @@ impl Palette {
         }
     }
 
-    /// 按明暗取配色。
-    pub fn for_mode(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Light => Self::light(),
-            ThemeMode::Dark => Self::dark(),
+    /// 按实际明暗取配色（自动模式已在调用前解析成 `dark`）。
+    pub fn for_dark(dark: bool) -> Self {
+        if dark {
+            Self::dark()
+        } else {
+            Self::light()
         }
     }
 }
@@ -336,14 +337,18 @@ pub struct AppTheme {
 }
 
 impl AppTheme {
-    /// 由完整配置构造主题。
-    pub fn from_settings(settings: &Settings) -> Self {
-        let mut theme = Self::from_values(&StyleValues {
-            theme: settings.theme,
-            accent: settings.accent.clone(),
-            radius: settings.radius,
-            density: settings.density.clone(),
-        });
+    /// 由完整配置构造主题；`system_dark` 是系统当前外观（`theme = auto` 时采用）。
+    pub fn from_settings(settings: &Settings, system_dark: bool) -> Self {
+        let dark = resolved_dark(settings.theme, system_dark);
+        let mut theme = Self::from_values_with_dark(
+            &StyleValues {
+                theme: settings.theme,
+                accent: settings.accent.clone(),
+                radius: settings.radius,
+                density: settings.density.clone(),
+            },
+            dark,
+        );
 
         let c = theme.colors;
         theme.tag_tx_fg = parse_hex_or(&settings.tag_tx_fg, theme.accent);
@@ -362,10 +367,9 @@ impl AppTheme {
         theme
     }
 
-    /// 由风格预设值构造主题（标签色取主题默认值）。
-    pub fn from_values(values: &StyleValues) -> Self {
-        let dark = values.theme == ThemeMode::Dark;
-        let colors = Palette::for_mode(values.theme);
+    /// 由风格预设值构造主题（标签色取主题默认值）；`dark` 是解析后的实际明暗。
+    fn from_values_with_dark(values: &StyleValues, dark: bool) -> Self {
+        let colors = Palette::for_dark(dark);
         let accent = parse_hex_or(&values.accent, hex(0x5b4be0));
         let on_accent = on_accent(accent);
 
@@ -438,8 +442,18 @@ impl DesignTheme for App {
 ///
 /// 入口函数。`gpui_kit::init(cx)` 之后调用一次，之后每次外观设置变化再调用一次。
 pub fn apply_theme(cx: &mut App, settings: &Settings) {
-    let theme = AppTheme::from_settings(settings);
+    let system_dark = matches!(cx.window_appearance(), WindowAppearance::Dark);
+    let theme = AppTheme::from_settings(settings, system_dark);
     install(cx, theme);
+}
+
+/// 把配置里的主题模式解析成实际明暗。
+pub fn resolved_dark(mode: ThemeMode, system_dark: bool) -> bool {
+    match mode {
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+        ThemeMode::Auto => system_dark,
+    }
 }
 
 /// 取出某套风格预设的外观值。

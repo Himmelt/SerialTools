@@ -47,6 +47,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
 
     let header = div()
         .flex()
+        .flex_1()
         .items_center()
         .justify_between()
         .child(widgets::card_title("发送预设", cx))
