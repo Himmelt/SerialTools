@@ -132,7 +132,7 @@ body {
   pointer-events: none;
 }
 
-/* 竖向分界线：中间一个短握把，悬停/拖动时变成整条强调色细线 */
+/* 竖向分界线：居中竖排的三个小圆点（dbx 式静态握把），无悬停 / 拖动样式变化 */
 .gutter {
   flex: none;
   width: var(--gap-pane);
@@ -144,15 +144,12 @@ body {
   content: "";
   position: absolute;
   left: 50%; top: 50%;
-  width: 3px; height: 40px;
-  margin: -20px 0 0 -1.5px;
-  border-radius: 2px;
+  width: 3px; height: 3px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
   background: var(--track);
   opacity: 0.85;
-  transition: background 0.12s, opacity 0.12s;
-}
-.gutter:hover::after, .gutter.drag::after {
-  background: var(--accent); opacity: 1;
+  box-shadow: 0 -5px 0 var(--track), 0 5px 0 var(--track);
 }
 .gutter.disabled { cursor: default; pointer-events: none; }
 .gutter.disabled::after { display: none; }

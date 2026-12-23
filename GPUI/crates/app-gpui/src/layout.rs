@@ -337,9 +337,6 @@ pub fn placeholder(title: &str, cx: &App) -> AnyElement {
 
 #[derive(Clone, Copy)]
 struct GutterColors {
-    idle: Hsla,
-    hover: Hsla,
-    active: Hsla,
     handle: Hsla,
 }
 
@@ -390,9 +387,6 @@ pub fn render_layout<H: LayoutHost>(host: &H, cx: &mut Context<H>) -> AnyElement
 
     let theme = cx.theme();
     let colors = GutterColors {
-        idle: transparent_black(),
-        hover: theme.accent.opacity(0.18),
-        active: theme.accent.opacity(0.32),
         handle: theme.muted_foreground.opacity(0.55),
     };
 
@@ -619,12 +613,14 @@ fn pane_column(
         .child(content)
 }
 
-/// 一条分界线：中间一个短握把，悬停 / 拖动时整条变成强调色。
+/// 一条分界线：居中三个小圆点（竖向分隔条竖排、横向分隔条横排）。
+///
+/// 纯静态握把：不做悬停变色、拖动高亮或展开动画，只保留拖拽改尺寸的功能。
 fn gutter<F>(
     id: &'static str,
     kind: ResizeKind,
     enabled: bool,
-    active: bool,
+    _active: bool,
     size: Pixels,
     colors: GutterColors,
     on_down: F,
@@ -645,17 +641,36 @@ where
         base.w(size).h_full()
     };
 
+    // 三个 3px 圆点、点距 2px：竖向分隔条竖排，横向分隔条横排
+    let dot = || {
+        div()
+            .w(px(3.))
+            .h(px(3.))
+            .rounded(px(1.5))
+            .bg(colors.handle)
+    };
     let handle = if kind.is_vertical() {
-        div().w(px(40.)).h(px(3.)).rounded(px(2.)).bg(colors.handle)
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(dot())
+            .child(dot())
+            .child(dot())
     } else {
-        div().w(px(3.)).h(px(40.)).rounded(px(2.)).bg(colors.handle)
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            .child(dot())
+            .child(dot())
+            .child(dot())
     };
 
     sized
-        .bg(if active { colors.active } else { colors.idle })
         .when(enabled, |this| {
             this.cursor(kind.cursor())
-                .hover(|style| style.bg(colors.hover))
                 .on_mouse_down(MouseButton::Left, on_down)
                 .child(handle)
         })
