@@ -47,23 +47,35 @@ const KeyboardIcon = () => (
 const SunIcon = () => (
   <OfficeIcon><path d="M10 2c.28 0 .5.22.5.5v1a.5.5 0 0 1-1 0v-1c0-.28.22-.5.5-.5m0 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m0-1a3 3 0 1 1 0-6 3 3 0 0 1 0 6m7.5-2.5a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1zM10 16c.28 0 .5.22.5.5v1a.5.5 0 0 1-1 0v-1c0-.28.22-.5.5-.5m-6.5-5.5a.5.5 0 0 0 0-1H2.46a.5.5 0 0 0 0 1zm.65-6.35c.2-.2.5-.2.7 0l1 1a.5.5 0 1 1-.7.7l-1-1a.5.5 0 0 1 0-.7m.7 11.7a.5.5 0 0 1-.7-.7l1-1a.5.5 0 0 1 .7.7zm11-11.7a.5.5 0 0 0-.7 0l-1 1a.5.5 0 0 0 .7.7l1-1a.5.5 0 0 0 0-.7m-.7 11.7a.5.5 0 0 0 .7-.7l-1-1a.5.5 0 0 0-.7.7z" /></OfficeIcon>
 );
-/* 月亮 + 两颗星：weather_moon_20_regular（缩到右下） + 左上两颗四角星 */
+/* 月亮 + 两颗星：月牙由内外两段拟合圆弧描边拼成（宽 .95，圆头），左上两颗四角星 */
 const MoonIcon = () => (
   <OfficeIcon>
-    <g transform="translate(4 3.3) scale(.78)">
-      <path d="M15.5 13.5A6.98 6.98 0 0 1 4 14.39c2.83-1.09 4.56-2.42 5.6-4.4 1.04-2 1.33-4.16.75-6.9q1.36.17 2.58.87a7 7 0 0 1 2.55 9.54M5.45 16.92A7.98 7.98 0 1 0 9.88 2.04a.6.6 0 0 0-.61.73c.69 2.82.43 4.88-.55 6.76-.94 1.78-2.55 3.03-5.55 4.1a.6.6 0 0 0-.3.9 8 8 0 0 0 2.59 2.39" />
-    </g>
-    <path d="M4.9 2.7 5.3 4.2 6.8 4.6 5.3 5 4.9 6.5 4.5 5 3 4.6 4.5 4.2ZM8 6.45 8.24 7.26 9.05 7.5 8.24 7.74 8 8.55 7.76 7.74 6.95 7.5 7.76 7.26Z" />
+    <path
+      d="M11.72 5.68A5.744 5.744 0 1 1 6.64 14.57A6.745 6.745 0 0 0 11.72 5.68"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={0.95}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path d="M4.9 2.5 5.38 4.12 7 4.6 5.38 5.08 4.9 6.7 4.42 5.08 2.8 4.6 4.42 4.12ZM8.15 6.15 8.46 7.14 9.45 7.45 8.46 7.76 8.15 8.75 7.84 7.76 6.85 7.45 7.84 7.14Z" />
   </OfficeIcon>
 );
-/* 自动（跟随系统）：圆被 "/" 斜线分开，左上半个太阳（带射线），右下半个月亮 */
+/* 自动（跟随系统）：左上角小太阳 + 右下角圆弧弯月（暗色图标的两颗星换成太阳） */
 const AutoIcon = () => (
-  <svg className="panel-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M5.7 14.3A6.1 6.1 0 0 1 14.3 5.7" />
-    <path d="M5.7 14.3A6.1 6.1 0 0 0 14.3 5.7" />
-    <path d="M4.4 15.6 15.6 4.4" />
-    <path d="M3.2 10H1.9M10 3.2V1.9M5.1 5.1 4.2 4.2" />
-  </svg>
+  <OfficeIcon>
+    <path
+      d="M11.72 5.68A5.744 5.744 0 1 1 6.64 14.57A6.745 6.745 0 0 0 11.72 5.68"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={0.95}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <g transform="translate(2.1 2.1) scale(.38)">
+      <path d="M10 2c.28 0 .5.22.5.5v1a.5.5 0 0 1-1 0v-1c0-.28.22-.5.5-.5m0 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m0-1a3 3 0 1 1 0-6 3 3 0 0 1 0 6m7.5-2.5a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1zM10 16c.28 0 .5.22.5.5v1a.5.5 0 0 1-1 0v-1c0-.28.22-.5.5-.5m-6.5-5.5a.5.5 0 0 0 0-1H2.46a.5.5 0 0 0 0 1zm.65-6.35c.2-.2.5-.2.7 0l1 1a.5.5 0 1 1-.7.7l-1-1a.5.5 0 0 1 0-.7m.7 11.7a.5.5 0 0 1-.7-.7l1-1a.5.5 0 0 1 .7.7zm11-11.7a.5.5 0 0 0-.7 0l-1 1a.5.5 0 0 0 .7.7l1-1a.5.5 0 0 0 0-.7m-.7 11.7a.5.5 0 0 0 .7-.7l-1-1a.5.5 0 0 0-.7.7z" />
+    </g>
+  </OfficeIcon>
 );
 const THEME_NEXT: Record<Settings['theme'], Settings['theme']> = {
   light: 'dark',
@@ -71,9 +83,9 @@ const THEME_NEXT: Record<Settings['theme'], Settings['theme']> = {
   auto: 'light',
 };
 const THEME_TITLE: Record<Settings['theme'], string> = {
-  light: '主题：亮色（点击切换到暗色）',
-  dark: '主题：暗色（点击切换到自动）',
-  auto: '主题：自动 · 跟随系统（点击切换到亮色）',
+  light: '主题·亮色',
+  dark: '主题·暗色',
+  auto: '主题·自动',
 };
 /* 窗口控制：minimize / maximize / restore / dismiss */
 const MinimizeIcon = () => (

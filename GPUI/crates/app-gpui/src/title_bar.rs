@@ -373,12 +373,12 @@ fn theme_icon(mode: ThemeMode) -> Svg {
     }
 }
 
-/// 主题按钮悬浮提示：显示当前模式与点击后的下一态。
+/// 主题按钮悬浮提示：只显示当前模式。
 fn theme_tooltip(mode: ThemeMode) -> &'static str {
     match mode {
-        ThemeMode::Light => "主题：亮色（点击切换到暗色）",
-        ThemeMode::Dark => "主题：暗色（点击切换到自动）",
-        ThemeMode::Auto => "主题：自动 · 跟随系统（点击切换到亮色）",
+        ThemeMode::Light => "主题·亮色",
+        ThemeMode::Dark => "主题·暗色",
+        ThemeMode::Auto => "主题·自动",
     }
 }
 

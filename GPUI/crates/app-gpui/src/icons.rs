@@ -209,7 +209,7 @@ pub fn moon(size: f32) -> Svg {
     glyph(MOON, size)
 }
 
-/// 自动主题（斜线分开的半个太阳 / 半个月亮）。
+/// 自动主题（左上小太阳 + 右下圆弧弯月）。
 pub fn auto_theme(size: f32) -> Svg {
     glyph(AUTO_THEME, size)
 }
