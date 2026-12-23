@@ -53,6 +53,27 @@ pub fn empty_drawer(size: f32) -> Svg {
     glyph(EMPTY_DRAWER, size)
 }
 
+const INFO: &[u8] = include_bytes!("../assets/fluent/info.svg");
+
+/// 关于 / 信息图标。
+pub fn info(size: f32) -> Svg {
+    glyph(INFO, size)
+}
+
+const CLOUD_DOWNLOAD: &[u8] = include_bytes!("../assets/fluent/cloud-download.svg");
+
+/// 检查更新图标（云朵 + 下载箭头）。
+pub fn cloud_download(size: f32) -> Svg {
+    glyph(CLOUD_DOWNLOAD, size)
+}
+
+const GITHUB: &[u8] = include_bytes!("../assets/fluent/github.svg");
+
+/// GitHub 图标。
+pub fn github(size: f32) -> Svg {
+    glyph(GITHUB, size)
+}
+
 // ── 标题栏（20×20）──────────────────────────────────────────────────────
 
 const LOGO: &[u8] = include_bytes!("../assets/fluent/logo.svg");

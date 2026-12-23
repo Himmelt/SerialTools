@@ -18,7 +18,9 @@ use serialtools_core::types::{FrameInclude, NetMode, Tab, ThemeMode};
 
 use crate::components::{switch_row_cfg, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
-use crate::model::{AppModel, ConfirmRequest, DragSource, ExportDialogState, ExportFlag, Page};
+use crate::model::{
+    AppModel, ConfirmRequest, DragSource, ExportDialogState, ExportFlag, Page, SettingsTab,
+};
 use crate::theme::DesignTheme as _;
 use crate::title_bar::{render_title_bar, TitleBarHost, TITLE_BAR_HEIGHT};
 use crate::views::inputs::{
@@ -2111,6 +2113,14 @@ impl TitleBarHost for AppShell {
                 }
             })
         });
+    }
+
+    fn open_about(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            m.set_settings_tab(SettingsTab::About, cx);
+            m.set_page(Page::Config, cx);
+        });
+        cx.notify();
     }
 }
 

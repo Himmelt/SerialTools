@@ -70,7 +70,7 @@ body {
   width: 34px; height: 34px;
   padding: 0;
   border: 0; border-radius: 50%;
-  background: transparent; color: var(--dim);
+  background: transparent; color: var(--text);
   cursor: pointer; font-size: 13px;
   display: grid; place-items: center;
 }
@@ -741,6 +741,9 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .chip:hover { background: var(--ctl-hover); color: var(--text); }
 .chip.on { background: var(--accent); color: var(--on-accent); }
 .cfg-actions { display: flex; gap: 8px; }
+.about-info { display: flex; flex-direction: column; gap: 6px; }
+.about-name { font-size: 16px; font-weight: 600; color: var(--text); }
+.about-version { color: var(--dim); font-size: 12px; }
 
 /* 设置页：左侧分类导航 + 右侧内容 */
 .cfg-shell { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 22px; min-height: 0; flex: 1; }

@@ -1,5 +1,7 @@
 export type Tab = 'serial' | 'net';
 
+export type ConfigTab = 'appearance' | 'storage' | 'log' | 'shortcuts' | 'about';
+
 export type NetMode = 'tcp-client' | 'tcp-server' | 'udp';
 
 export interface SerialParams {

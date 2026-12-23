@@ -89,14 +89,15 @@ pub trait TitleBarHost: Sized + 'static {
 
     /// 切换主题模式（亮色 → 暗色 → 自动 → 亮色）。
     fn toggle_theme(&mut self, _cx: &mut Context<Self>) {}
+
+    /// 打开设置页的「关于」页签。
+    fn open_about(&mut self, _cx: &mut Context<Self>) {}
 }
 
 #[derive(Clone, Copy)]
 struct BarColors {
-    /// 正文色（`--text`）
+    /// 正文色（`--text`），标题栏图标按钮统一使用
     foreground: Hsla,
-    /// 次要色（`--dim`），标题栏按钮的默认色
-    muted: Hsla,
     /// 悬浮底色（`--hover`）
     hover: Hsla,
     /// 标题栏底色（`--panel`）
@@ -120,7 +121,6 @@ pub fn render_title_bar<H: TitleBarHost>(
     let theme = cx.design();
     let colors = BarColors {
         foreground: theme.colors.text,
-        muted: theme.colors.dim,
         hover: theme.colors.hover,
         bar_bg: theme.colors.panel,
         hairline: theme.colors.hairline,
@@ -140,6 +140,11 @@ pub fn render_title_bar<H: TitleBarHost>(
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
     let on_toggle_theme = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_theme(cx));
+    let on_update = cx.listener(|_this, _: &ClickEvent, _window, _cx| {});
+    let on_github = cx.listener(|_this, _: &ClickEvent, _window, cx| {
+        cx.open_url("https://github.com/Himmelt/SerialTools");
+    });
+    let on_about = cx.listener(|this, _: &ClickEvent, _window, cx| this.open_about(cx));
     let on_shortcuts = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_shortcuts(cx));
     let on_minimize = cx.listener(|_this, _: &ClickEvent, window, _cx| window.minimize_window());
     let on_maximize = cx.listener(|_this, _: &ClickEvent, window, _cx| window.zoom_window());
@@ -213,7 +218,31 @@ pub fn render_title_bar<H: TitleBarHost>(
                 on_toggle_theme,
             ))
         })
-        // 右栏折叠：放在主题按钮右侧（与 Tauri2 顺序一致：快捷键 → 主题 → 右栏）
+        // 更新 / GitHub / 关于：放在主题按钮右侧（快捷键 → 主题 → 更新 → GitHub → 关于 → 右栏）
+        .child(tool_button(
+            "title-bar-update",
+            false,
+            "检查更新（暂未开放）",
+            colors,
+            icons::cloud_download(18.),
+            on_update,
+        ))
+        .child(tool_button(
+            "title-bar-github",
+            false,
+            "GitHub 仓库",
+            colors,
+            icons::github(18.),
+            on_github,
+        ))
+        .child(tool_button(
+            "title-bar-about",
+            false,
+            "关于",
+            colors,
+            icons::info(18.),
+            on_about,
+        ))
         .child(tool_button(
             "title-bar-toggle-right",
             !right_collapsed,
@@ -338,7 +367,7 @@ fn restore_icon(size: f32, colors: BarColors, group: &'static str) -> AnyElement
                 .left(px(0.))
                 .top(px(0.)),
             group,
-            colors.muted,
+            colors.foreground,
             colors.foreground,
         ))
         .child(
@@ -355,7 +384,7 @@ fn restore_icon(size: f32, colors: BarColors, group: &'static str) -> AnyElement
                 .left(px(0.))
                 .top(px(0.)),
             group,
-            colors.muted,
+            colors.foreground,
             colors.foreground,
         ))
         .into_any_element()
@@ -393,7 +422,7 @@ fn button_icon(svg: Svg, group: &'static str, base: Hsla, hover: Hsla) -> AnyEle
 /// 标题栏工具按钮：普通可点击元素，不上报 control area。
 ///
 /// 配色对齐 Tauri2 `.tb-btn` / `.tb-btn.on`：
-/// 默认次要色、选中（展开）时用强调色、悬浮时换成悬浮底色 + 正文色。
+/// 默认与悬浮都使用正文色（不再由灰变黑），选中（展开）时用强调色。
 fn tool_button<F>(
     id: &'static str,
     on: bool,
@@ -406,7 +435,7 @@ fn tool_button<F>(
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    let base = if on { colors.accent } else { colors.muted };
+    let base = if on { colors.accent } else { colors.foreground };
     let hover_text = if on { colors.accent } else { colors.foreground };
     div()
         .id(id)
@@ -427,12 +456,12 @@ where
         .hint(hint)
 }
 
-/// 窗口控制按钮的图标：次要色 → 悬浮时正文色（关闭按钮悬浮时转白）。
+/// 窗口控制按钮的图标：默认与悬浮都使用正文色（关闭按钮悬浮时转白）。
 fn control_icon(svg: Svg, group: &'static str, danger: bool, colors: BarColors) -> AnyElement {
     button_icon(
         svg,
         group,
-        colors.muted,
+        colors.foreground,
         if danger {
             colors.on_danger
         } else {
@@ -466,7 +495,7 @@ where
         .items_center()
         .justify_center()
         .cursor(CursorStyle::PointingHand)
-        .text_color(colors.muted)
+        .text_color(colors.foreground)
         .hover(|style| {
             if danger {
                 style.bg(close_hover_bg()).text_color(colors.on_danger)

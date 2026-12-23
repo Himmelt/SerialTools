@@ -18,6 +18,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   DEFAULT_SHORTCUTS,
+  type ConfigTab,
   type HistoryItem,
   type LineDir,
   type Preset,
@@ -64,6 +65,8 @@ export interface Store {
   active: Session | undefined;
   page: 'session' | 'config' | 'history';
   setPage: (p: 'session' | 'config' | 'history') => void;
+  configTab: ConfigTab;
+  setConfigTab: (t: ConfigTab) => void;
   setActive: (id: string) => void;
   addSession: () => void;
   closeSession: (id: string) => Promise<void>;
@@ -157,6 +160,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState('');
   const [page, setPage] = useState<'session' | 'config' | 'history'>('session');
+  const [configTab, setConfigTab] = useState<ConfigTab>('appearance');
   const [ports, setPorts] = useState<PortItem[]>([]);
   const [loops, setLoops] = useState<string[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -1057,6 +1061,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     active,
     page,
     setPage,
+    configTab,
+    setConfigTab,
     setActive,
     addSession,
     closeSession,

@@ -67,6 +67,7 @@ fn main() {
             log::pick_save_path,
             log::default_dirs,
             log::open_folder,
+            log::open_url,
             log::history_list,
             log::history_delete,
             log::history_open,

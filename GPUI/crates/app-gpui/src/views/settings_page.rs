@@ -1,4 +1,4 @@
-//! 设置页：外观 / 数据与存储 / 日志外观 / 快捷键四个页签。
+//! 设置页：外观 / 数据与存储 / 日志外观 / 快捷键 / 关于五个页签。
 //!
 //! 行为参照 `Tauri2/ui-react/src/components/LeftColumn.tsx` 的 `ConfigPage`：
 //! 改动即时生效并写入配置文件；外观页的四套风格预设只是把同一批密度参数
@@ -114,6 +114,7 @@ pub fn render_settings_page(
         SettingsTab::Storage => storage(model, controls, cx),
         SettingsTab::Log => log_style(model, controls, cx),
         SettingsTab::Shortcuts => shortcuts(model, cx),
+        SettingsTab::About => about(cx),
     };
 
     Card::new()
@@ -957,6 +958,38 @@ fn shortcuts(model: &Entity<AppModel>, cx: &App) -> AnyElement {
                 )
                 .into_any_element(),
         )
+        .into_any_element()
+}
+
+fn about(cx: &App) -> AnyElement {
+    let theme = cx.design();
+    div()
+        .id("cfg-about-page")
+        .flex()
+        .flex_col()
+        .child(section(
+            "关于",
+            vec![div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.text)
+                        .child("SerialTools"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.colors.dim)
+                        .child("版本 0.1.0"),
+                )
+                .child(hint("串口 / TCP / UDP 调试与日志记录工具。", cx))
+                .into_any_element()],
+            cx,
+        ))
         .into_any_element()
 }
 

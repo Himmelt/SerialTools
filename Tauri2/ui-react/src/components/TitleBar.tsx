@@ -39,6 +39,30 @@ const PanelLeftIcon = () => (
 const PanelRightIcon = () => (
   <OfficeIcon><path d="M18 6a3 3 0 0 0-3-3H5a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3zm-6.5-2v11H5a2 2 0 0 1-2-2V6c0-1.1.9-2 2-2zm1 0H15a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2.5z" /></OfficeIcon>
 );
+/* 检查更新：云朵 + 下载箭头（与 GPUI 的 cloud-download.svg 同源） */
+const CloudDownloadIcon = () => (
+  <OfficeIcon>
+    <g fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6.1 15.4h7.7a3.2 3.2 0 0 0 .5-6.36 4.6 4.6 0 0 0-8.84-1.24A3.8 3.8 0 0 0 6.1 15.4Z" />
+      <path d="M10 8.7v4.5M8.3 11.6l1.7 1.7 1.7-1.7" />
+    </g>
+  </OfficeIcon>
+);
+/* GitHub 标记（与 GPUI 的 github.svg 同源） */
+const GithubIcon = () => (
+  <OfficeIcon>
+    <path transform="translate(2 2)" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+  </OfficeIcon>
+);
+/* info_20_regular（与 GPUI 的 info.svg 同源） */
+const InfoIcon = () => (
+  <OfficeIcon>
+    <g fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="10" cy="10" r="7" />
+      <path d="M10 9.2v4.2M10 6.4v.1" />
+    </g>
+  </OfficeIcon>
+);
 /* keyboard_20_regular */
 const KeyboardIcon = () => (
   <OfficeIcon><path d="M5 12.5c0-.28.22-.5.5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5M11.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m3.75-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M5.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m2.25 1.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0m2.25.75A.75.75 0 1 0 10 9a.75.75 0 0 0 0 1.5m3.76-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M8.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5M2 5.5C2 4.67 2.67 4 3.5 4h13c.83 0 1.5.67 1.5 1.5v8c0 .83-.67 1.5-1.5 1.5h-13A1.5 1.5 0 0 1 2 13.5zM3.5 5a.5.5 0 0 0-.5.5v8c0 .28.22.5.5.5h13a.5.5 0 0 0 .5-.5v-8a.5.5 0 0 0-.5-.5z" /></OfficeIcon>
@@ -116,7 +140,7 @@ function shortcutRows(settings: Settings): ShortcutRow[] {
 }
 
 export function TitleBar() {
-  const { settings, updateSettings } = useStore();
+  const { settings, updateSettings, setPage, setConfigTab } = useStore();
   const [scOpen, setScOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
 
@@ -174,6 +198,28 @@ export function TitleBar() {
         onClick={() => updateSettings({ theme: THEME_NEXT[settings.theme] })}
       >
         {settings.theme === 'light' ? <SunIcon /> : settings.theme === 'dark' ? <MoonIcon /> : <AutoIcon />}
+      </button>
+      <button type="button" className="tb-btn" title="检查更新（暂未开放）">
+        <CloudDownloadIcon />
+      </button>
+      <button
+        type="button"
+        className="tb-btn"
+        title="GitHub 仓库"
+        onClick={() => void api.openUrl('https://github.com/Himmelt/SerialTools')}
+      >
+        <GithubIcon />
+      </button>
+      <button
+        type="button"
+        className="tb-btn"
+        title="关于"
+        onClick={() => {
+          setConfigTab('about');
+          setPage('config');
+        }}
+      >
+        <InfoIcon />
       </button>
       <button
         type="button"

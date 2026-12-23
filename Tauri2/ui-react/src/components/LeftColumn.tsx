@@ -6,6 +6,7 @@ import {
   DENSITY_KEYS,
   SHORTCUT_LABELS,
   STYLE_PRESETS,
+  type ConfigTab,
   type NetMode,
   type Settings,
   type ShortcutId,
@@ -750,19 +751,17 @@ function ShortcutCard({
   );
 }
 
-type ConfigTab = 'appearance' | 'storage' | 'log' | 'shortcuts';
-
 const CONFIG_TABS: Array<{ id: ConfigTab; label: string }> = [
   { id: 'appearance', label: '软件外观' },
   { id: 'storage', label: '数据与存储' },
   { id: 'log', label: '日志外观' },
   { id: 'shortcuts', label: '快捷键' },
+  { id: 'about', label: '关于' },
 ];
 
 export function ConfigPage() {
-  const { settings, updateSettings } = useStore();
+  const { settings, updateSettings, configTab: tab, setConfigTab: setTab } = useStore();
   const [colorText, setColorText] = useState(settings.accent);
-  const [tab, setTab] = useState<ConfigTab>('appearance');
   const [selectedShortcut, setSelectedShortcut] = useState<ShortcutId | null>(null);
   const [defaults, setDefaults] = useState<{ logDir: string; recordDir: string } | null>(null);
 
@@ -1051,6 +1050,18 @@ export function ConfigPage() {
                   恢复默认快捷键
                 </button>
               </div>
+            </div>
+          )}
+          {tab === 'about' && (
+            <div className="cfg">
+              <section className="cfg-sec">
+                <h5>关于</h5>
+                <div className="about-info">
+                  <div className="about-name">SerialTools</div>
+                  <div className="about-version">版本 0.1.0</div>
+                  <div className="hint">串口 / TCP / UDP 调试与日志记录工具。</div>
+                </div>
+              </section>
             </div>
           )}
         </div>

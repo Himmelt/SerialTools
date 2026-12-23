@@ -70,6 +70,7 @@ export const api = {
   pickDir: () => invoke<string | null>('pick_dir'),
   defaultDirs: () => invoke<{ logDir: string; recordDir: string }>('default_dirs'),
   openFolder: (path: string) => invoke<void>('open_folder', { path }),
+  openUrl: (url: string) => invoke<void>('open_url', { url }),
   historyList: () => invoke<HistoryFile[]>('history_list'),
   historyDelete: (path: string) => invoke<void>('history_delete', { path }),
   historyOpen: (path: string) => invoke<void>('history_open', { path }),

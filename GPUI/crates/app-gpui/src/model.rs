@@ -54,6 +54,7 @@ pub enum SettingsTab {
     Storage,
     Log,
     Shortcuts,
+    About,
 }
 
 impl SettingsTab {
@@ -63,11 +64,18 @@ impl SettingsTab {
             Self::Storage => "数据与存储",
             Self::Log => "日志外观",
             Self::Shortcuts => "快捷键",
+            Self::About => "关于",
         }
     }
 
-    pub fn all() -> [SettingsTab; 4] {
-        [Self::Appearance, Self::Storage, Self::Log, Self::Shortcuts]
+    pub fn all() -> [SettingsTab; 5] {
+        [
+            Self::Appearance,
+            Self::Storage,
+            Self::Log,
+            Self::Shortcuts,
+            Self::About,
+        ]
     }
 }
 

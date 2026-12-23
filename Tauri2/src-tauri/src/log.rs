@@ -252,6 +252,19 @@ pub fn open_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 用系统默认浏览器打开 http/https 链接。
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    #[cfg(windows)]
+    crate::webview2::shell_open(&url, false);
+    #[cfg(not(windows))]
+    let _ = &url;
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HistoryFile {
