@@ -3,8 +3,9 @@ import { api } from '../ipc';
 import { useStore } from '../store';
 import { displayName } from './Sidebar';
 import { PANE, type LogLine } from '../types';
-import { comboMatches, fmtTs } from '../utils';
+import { comboMatches, errText, fmtTs } from '../utils';
 import { computeVirtualWindow } from '../virtual';
+import { ExportDialog, defaultExportOptions, formToExportOptions, type ExportForm } from './ExportDialog';
 
 function body(line: LogLine, hex: boolean): string {
   if (line.dir === 'sys') return line.text;
@@ -116,13 +117,25 @@ const VIRTUAL_THRESHOLD = 200;
 const OVERSCAN = 16;
 
 export function LogPanel() {
-  const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toggleRecord, toast } = useStore();
+  const {
+    active,
+    settings,
+    updateSettings,
+    patchSession,
+    sendDraft,
+    clearLog,
+    toggleRecord,
+    recPausedIds,
+    toggleRecordPause,
+    setPaused,
+    toast,
+  } = useStore();
   const recv = active?.recv;
   const wrap = recv?.wrap ?? true;
   const ts = recv?.ts ?? true;
   const invis = recv?.invis ?? false;
   const paused = recv?.paused ?? false;
-  const pendingCount = active?.pendingCount ?? 0;
+  const recPaused = active ? recPausedIds.includes(active.id) : false;
   const draft = active?.draft ?? '';
   const recPath = active?.recPath;
   const [query, setQuery] = useState('');
@@ -208,10 +221,10 @@ export function LogPanel() {
 
   const lines = active?.lines ?? [];
 
-  /* Ctrl+P 暂停 / 继续显示（数据不丢，恢复后一次性补齐） */
+  /* Ctrl+P 暂停 / 继续显示（暂停期间不显示、不补发；原始数据仍落盘） */
   const togglePause = () => {
     if (!active) return;
-    patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, paused: !s.recv.paused } }));
+    setPaused(active.id, !paused);
   };
   const toggleWrap = () => {
     if (!active) return;
@@ -319,26 +332,26 @@ export function LogPanel() {
     [visible.length, scrollTop, viewportH, lineH]
   );
 
-  /* 导出 = 复制该会话的自动记录文件（内容与界面同步落盘，不受缓冲行数限制） */
-  const exportLog = async () => {
+  const [exportOpen, setExportOpen] = useState(false);
+
+  /* 导出当前会话的自动原始日志库（按对话框选项文本化） */
+  const exportLog = async (form: ExportForm, dest: string) => {
     if (!active) return;
     try {
-      const path = await api.pickSavePath(exportDefaultName());
-      if (!path) return;
-      const n = await api.logExportCopy(active.id, path);
-      toast(`已导出 ${(n / 1024).toFixed(1)} KB`);
+      const out = await api.exportSessionLog(active.id, dest, formToExportOptions(form));
+      toast(`已导出 ${(out.bytes / 1024).toFixed(1)} KB（${out.records} 条）`);
     } catch (e) {
-      toast(`导出失败：${String(e)}`);
+      toast(`导出失败：${errText(e)}`);
     }
   };
 
-  /* 用系统文件关联打开自动记录的日志文件 */
+  /* 用系统文件关联打开自动记录的日志文件（原始库文本化到临时文件） */
   const revealLog = async () => {
     if (!active) return;
     try {
-      await api.logReveal(active.id);
+      await api.logReveal(active.id, defaultExportOptions(recv?.encoding ?? 'utf-8'));
     } catch (e) {
-      toast(String(e).replace(/^Error:\s*/, ''));
+      toast(errText(e));
     }
   };
 
@@ -448,15 +461,13 @@ export function LogPanel() {
           >
             <ClockIcon />
           </button>
-          {paused && pendingCount > 0 && (
-            <span className="pause-info">已暂停 · {pendingCount} 条待显示</span>
-          )}
+          {paused && <span className="pause-info">已暂停显示（原始数据继续记录）</span>}
         </div>
         <div className="toolbar-row actions">
           <button
             type="button"
             className={`ibtn ${paused ? 'on' : ''}`}
-            title="暂停 / 继续显示（Ctrl+P）；数据仍会接收，恢复后补齐"
+            title="暂停 / 继续显示（Ctrl+P）；数据仍会接收并落盘，暂停期间不补显示"
             disabled={!active}
             onClick={togglePause}
           >
@@ -476,7 +487,7 @@ export function LogPanel() {
             className="ibtn"
             title="导出日志到文件"
             disabled={!active}
-            onClick={() => void exportLog()}
+            onClick={() => setExportOpen(true)}
           >
             <ExportIcon />
           </button>
@@ -491,6 +502,19 @@ export function LogPanel() {
           >
             {recPath ? <StopIcon /> : <RecordIcon />}
           </button>
+          {recPath && (
+            <button
+              type="button"
+              className={`ibtn ${recPaused ? 'on' : ''}`}
+              title={recPaused ? '继续录制' : '暂停录制'}
+              disabled={!active}
+              onClick={() => {
+                if (active) void toggleRecordPause(active.id);
+              }}
+            >
+              {recPaused ? <PlayIcon /> : <PauseIcon />}
+            </button>
+          )}
           <button
             type="button"
             className="ibtn"
@@ -636,6 +660,14 @@ export function LogPanel() {
           </button>
         </div>
       </div>
+
+      <ExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        defaultName={exportDefaultName()}
+        initialEncoding={recv?.encoding ?? 'utf-8'}
+        onConfirm={exportLog}
+      />
     </div>
   );
 }

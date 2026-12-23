@@ -7315,16 +7315,11 @@ dependencies = [
 name = "serialtools"
 version = "0.1.0"
 dependencies = [
- "encoding_rs",
- "if-addrs",
  "serde",
- "serde_json",
- "serialport",
- "socket2",
+ "serialtools-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
- "windows 0.62.2",
 ]
 
 [[package]]

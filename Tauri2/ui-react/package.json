@@ -7,14 +7,13 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:framing": "node --experimental-strip-types ../tests/framing-test.mts",
     "test:layout": "node --experimental-strip-types ../tests/layout-test.mts",
     "test:parity": "node --experimental-strip-types ../tests/layout-parity-test.mts",
     "test:localip": "node --experimental-strip-types ../tests/local-ip-test.mts",
     "test:persist": "node --experimental-strip-types ../tests/session-persist-test.mts",
     "test:virtual": "node --experimental-strip-types ../tests/virtual-test.mts",
     "test:seconds": "node --experimental-strip-types ../tests/seconds-test.mts",
-    "test": "npm run test:framing && npm run test:layout && npm run test:parity && npm run test:localip && npm run test:persist && npm run test:virtual && npm run test:seconds",
+    "test": "npm run test:layout && npm run test:parity && npm run test:localip && npm run test:persist && npm run test:virtual && npm run test:seconds",
     "preview": "vite preview"
   },
   "dependencies": {

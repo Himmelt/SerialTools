@@ -1,39 +1,24 @@
-//! 事件出口：后台线程 → 前端的唯一通道。
+//! 事件出口：把 core 的 `CoreEvent` 转成 Tauri 事件发给前端。
 //!
-//! 线程里不直接 `emit`，而是调用 `Notifier`；测试时把它换成 mpsc 通道，
-//! 就能用同一套连接逻辑做环回断言，不需要 Tauri 运行时。
+//! 断帧、解码、行组装都由 core 完成，这里只负责：
+//! - 把 RX 原始记录追加到该会话的自动原始日志库；
+//! - 把状态变化与已组装好的 `LogLine` 批次发给界面。
 
 use std::sync::Arc;
 
 use serde::Serialize;
+use serialtools_core::{ConnInfo, CoreEvent, LogLine, Notifier, RawRecord, Registry};
 use tauri::{AppHandle, Emitter};
 
-use crate::state::ConnInfo;
+use crate::state::{now_ms, sys_line_at};
 
+/// 一批日志行（含本地生成的 SYS 行）；`bytes` 只统计真正的接收字节。
 #[derive(Clone, Serialize)]
-pub(crate) struct RxEvent {
-    pub(crate) data: Vec<u8>,
-    pub(crate) ts: u64,
-}
-
-/// 后台线程只通过它通知前端；测试里换成通道即可驱动同一套连接逻辑。
-pub(crate) enum Notice {
-    Rx(RxEvent),
-    Opened(ConnInfo),
-    Closed(String),
-    /// TCP 服务端：客户端断开后回到“监听中”
-    Waiting(ConnInfo),
-}
-
-pub(crate) type Notifier = Arc<dyn Fn(Notice) + Send + Sync>;
-pub(crate) type ExitHook = Box<dyn FnOnce(Option<String>) + Send + 'static>;
-
-/// 事件载荷都带会话 id，前端据此把数据分发到对应选项卡。
-#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RxPayload {
     id: String,
-    data: Vec<u8>,
-    ts: u64,
+    lines: Vec<LogLine>,
+    bytes: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -49,44 +34,73 @@ struct ClosedPayload {
     reason: String,
 }
 
-pub(crate) fn notifier_for(app: &AppHandle, id: &str) -> Notifier {
+/// 在后台线程里追加一条 SYS 记录并投递显示。
+///
+/// 这里**不能**走 `Registry::log_local_raw`：被动断开时 core 的清理钩子在
+/// RX 顺序锁内回调 notifier，再去抢同一把锁会死锁。此时 RX 流水线已经 reset，
+/// 直接写原始库并在事件里补一条显示行即可。
+fn emit_sys(app: &AppHandle, registry: &Registry, session: &str, text: String) {
+    let ts = now_ms();
+    let _ = registry.raw_append(session, &[RawRecord::sys(ts, &text)]);
+    let line = sys_line_at(ts, text);
+    let _ = app.emit(
+        "core-rx",
+        RxPayload {
+            id: session.to_string(),
+            lines: vec![line],
+            bytes: 0,
+        },
+    );
+}
+
+pub(crate) fn notifier_for(app: &AppHandle, registry: Arc<Registry>, _id: &str) -> Notifier {
     let app = app.clone();
-    let id = id.to_string();
-    Arc::new(move |n| match n {
-        Notice::Rx(e) => {
+    Arc::new(move |ev: CoreEvent| match ev {
+        CoreEvent::Rx(batch) => {
+            // 原始字节先落到 SQLite 原始日志库，再交给界面（界面只是显示/裁剪）
+            if !batch.raw.is_empty() {
+                let _ = registry.raw_append(&batch.session, &batch.raw);
+            }
             let _ = app.emit(
-                "rx",
+                "core-rx",
                 RxPayload {
-                    id: id.clone(),
-                    data: e.data,
-                    ts: e.ts,
+                    id: batch.session,
+                    lines: batch.lines,
+                    bytes: batch.bytes,
                 },
             );
         }
-        Notice::Opened(i) => {
+        CoreEvent::Opened { session, info } => {
+            let text = format!("已连接：{}", info.label);
+            emit_sys(&app, &registry, &session, text);
             let _ = app.emit(
                 "conn-opened",
                 ConnPayload {
-                    id: id.clone(),
-                    info: i,
+                    id: session,
+                    info,
                 },
             );
         }
-        Notice::Closed(s) => {
-            let _ = app.emit(
-                "conn-closed",
-                ClosedPayload {
-                    id: id.clone(),
-                    reason: s,
-                },
-            );
-        }
-        Notice::Waiting(i) => {
+        CoreEvent::Waiting { session, info } => {
+            let text = format!("客户端已断开，回到监听中：{}", info.label);
+            emit_sys(&app, &registry, &session, text);
             let _ = app.emit(
                 "conn-waiting",
                 ConnPayload {
-                    id: id.clone(),
-                    info: i,
+                    id: session,
+                    info,
+                },
+            );
+        }
+        CoreEvent::Closed { session, reason } => {
+            let text = format!("连接已关闭：{reason}");
+            emit_sys(&app, &registry, &session, text);
+            registry.raw_close_auto(&session, now_ms());
+            let _ = app.emit(
+                "conn-closed",
+                ClosedPayload {
+                    id: session,
+                    reason,
                 },
             );
         }

@@ -13,6 +13,7 @@ import {
   onConnOpened,
   onConnWaiting,
   onRx,
+  onToast,
   type PortItem,
 } from './ipc';
 import {
@@ -20,40 +21,31 @@ import {
   DEFAULT_SHORTCUTS,
   type ConfigTab,
   type HistoryItem,
-  type LineDir,
   type Preset,
+  type RecvOptions,
   type SendItem,
   type Session,
   type Settings,
   type Tab,
   type LogLine,
 } from './types';
-import { applyNewline, decodeBytes, eolText, fmtTs, itemKey, parseHex, toHex, uid } from './utils';
+import { itemKey, uid } from './utils';
 import { HIST_LIMIT, makeSession, restoreSessions, snapshotSessions } from './session';
-import {
-  feedFrame,
-  forceFlush,
-  frameConfigSignature,
-  framingActive,
-  newFramerState,
-} from './framing';
-import type { FrameConfig } from './types';
-import type { FrameWait } from './framing';
 
-interface QueuedChunk {
-  id: string;
-  ts: number;
-  /** 原始字节，分帧器需要按字节边界匹配标记 */
-  data: Uint8Array;
-  bytes: number;
-  /** 已经由定时器/关闭动作切出的帧，flush 时直接成行 */
-  framed?: boolean;
+/** 错误对象转显示文本（Tauri 的 invoke 失败一般直接 reject 字符串） */
+function errText(e: unknown): string {
+  return String(e).replace(/^Error:\s*/, '');
 }
 
-interface LastLine {
-  ts: number;
-  dir: LineDir;
-  lineId: number;
+/** 会话展示名（与侧栏 / 录制文件名一致） */
+function sessionDisplayName(s: Session): string {
+  const custom = s.customName?.trim();
+  if (custom) return custom;
+  if (s.tab === 'serial') return s.params.serial.port || s.name;
+  const p = s.params.net;
+  if (p.mode === 'udp') return `UDP :${p.port}`;
+  if (p.mode === 'tcp-server') return `监听 :${p.port}`;
+  return `TCP :${p.port}`;
 }
 
 export interface Store {
@@ -80,6 +72,9 @@ export interface Store {
   sendDraft: (sid: string) => Promise<boolean>;
   clearLog: (sid: string) => void;
   toggleRecord: (sid: string, direct: boolean) => Promise<void>;
+  /** 正在暂停录制的会话 id 列表（运行时状态，不持久化） */
+  recPausedIds: string[];
+  toggleRecordPause: (sid: string) => Promise<void>;
   setPaused: (sid: string, on: boolean) => void;
   stopLoops: () => void;
   history: HistoryItem[];
@@ -105,45 +100,6 @@ export interface Store {
 }
 
 const Ctx = createContext<Store | null>(null);
-
-/* ---------------- 日志落盘（每会话一个自动记录文件 + 可选录制） ---------------- */
-
-interface LogFileState {
-  /** 文件里已写到哪一行（行 id） */
-  id: number;
-  /** 该行已写入的字符数（续写增量用） */
-  written: number;
-  /** 文件最后一行还没写换行符（等续写） */
-  pending: boolean;
-}
-
-/** 把 UI 行数组换算成文件增量：行与行之间用 \r\n 收尾，最后一行保持悬空等续写 */
-function fileDelta(lines: LogLine[], st: LogFileState | null): { delta: string; st: LogFileState } {
-  const prefix = (l: LogLine) => `${fmtTs(l.ts)}\t${l.dir.toUpperCase()}\t`;
-  /* 落盘保留结尾符：界面把 eol 单独渲染成标签，文件里仍是真实换行 */
-  const plain = (l: LogLine) => `${l.text}${l.eol ?? ''}`;
-  if (!lines.length) {
-    return { delta: st?.pending ? '\r\n' : '', st: { id: 0, written: 0, pending: false } };
-  }
-  const idx = st ? lines.findIndex((l) => l.id === st.id) : -1;
-  if (idx === -1) {
-    // 首次写入或清屏后重记：先收掉上一条悬空行，再全量写入（最后一行悬空）
-    let delta = st?.pending ? '\r\n' : '';
-    for (let i = 0; i < lines.length - 1; i++) delta += `${prefix(lines[i])}${plain(lines[i])}\r\n`;
-    const last = lines[lines.length - 1];
-    delta += `${prefix(last)}${plain(last)}`;
-    return { delta, st: { id: last.id, written: plain(last).length, pending: true } };
-  }
-  let delta = '';
-  const prev = lines[idx];
-  const prevText = plain(prev);
-  if (prevText.length > st!.written) delta += prevText.slice(st!.written);
-  for (let i = idx + 1; i < lines.length; i++) {
-    delta += `\r\n${prefix(lines[i])}${plain(lines[i])}`;
-  }
-  const last = lines[lines.length - 1];
-  return { delta, st: { id: last.id, written: plain(last).length, pending: true } };
-}
 
 /** 本地时间戳：2026-12-09 17-30-12-123 */
 function nowStamp(): string {
@@ -172,18 +128,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
-  const queueRef = useRef<QueuedChunk[]>([]);
-  const pendingRef = useRef<Map<string, QueuedChunk[]>>(new Map());
-  const frameStateRef = useRef<Map<string, ReturnType<typeof newFramerState>>>(new Map());
-  const frameTimerRef = useRef<Map<string, number>>(new Map());
-  /** 每个会话两条计时：空闲（每批重置）与间隔（从帧首字节起算） */
-  const frameWaitRef = useRef<Map<string, { idleAt: number | null; intervalAt: number | null }>>(
-    new Map()
-  );
-  const frameSigRef = useRef<Map<string, string>>(new Map());
-  const lastLineRef = useRef<Map<string, LastLine>>(new Map());
-  const lineSeq = useRef(0);
-  const rafRef = useRef(0);
+  const [recPausedIds, setRecPausedIds] = useState<string[]>([]);
+  const recPausedRef = useRef<Set<string>>(new Set());
   const sendingRef = useRef<Set<string>>(new Set());
   const loopsRef = useRef<Map<string, { id: number; sid: string; item: SendItem }>>(new Map());
   const timersRef = useRef<Map<string, { id: number; ms: number }>>(new Map());
@@ -197,271 +143,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const passiveLostRef = useRef<Set<string>>(new Set());
   const toastTimer = useRef(0);
   const persistTimer = useRef(0);
-  const fileLogState = useRef<Map<string, LogFileState>>(new Map());
-  const logChain = useRef<Map<string, Promise<unknown>>>(new Map());
   const legacyCommands = useRef<unknown[]>([]);
-  const scheduleRef = useRef<() => void>(() => {});
-
-  const getFrameState = useCallback((sid: string) => {
-    let st = frameStateRef.current.get(sid);
-    if (!st) {
-      st = newFramerState();
-      frameStateRef.current.set(sid, st);
-    }
-    return st;
-  }, []);
-
-  const clearFrameTimer = useCallback((sid: string) => {
-    const t = frameTimerRef.current.get(sid);
-    if (t) window.clearTimeout(t);
-    frameTimerRef.current.delete(sid);
-    frameWaitRef.current.delete(sid);
-  }, []);
-
-  /**
-   * 按空闲 / 间隔两条计时的较早者挂定时器；到点后按触发的规则收帧。
-   * 通过 scheduleRef 间接调用 flush，避免与 flush 形成闭包循环。
-   * 空闲计时每批数据重置（feedFrame 返回的 idleMs 从「现在」起算）；
-   * 间隔计时从帧首字节起算（feedFrame 返回剩余窗口）。
-   */
-  const armFrameTimer = useCallback((sid: string, wait: FrameWait) => {
-    const now = Date.now();
-    const idleAt = wait.idleMs != null ? now + wait.idleMs : null;
-    const intervalAt = wait.intervalMs != null ? now + wait.intervalMs : null;
-    const at = Math.min(idleAt ?? Infinity, intervalAt ?? Infinity);
-    const prev = frameTimerRef.current.get(sid);
-    if (prev) window.clearTimeout(prev);
-    if (!Number.isFinite(at)) {
-      frameTimerRef.current.delete(sid);
-      frameWaitRef.current.delete(sid);
-      return;
-    }
-    frameWaitRef.current.set(sid, { idleAt, intervalAt });
-    const t = window.setTimeout(() => {
-      frameTimerRef.current.delete(sid);
-      const due = frameWaitRef.current.get(sid);
-      frameWaitRef.current.delete(sid);
-      const st = frameStateRef.current.get(sid);
-      if (!st || !due) return;
-      const nowMs = Date.now();
-      const idleDue = due.idleAt != null && nowMs >= due.idleAt;
-      const f = forceFlush(st, idleDue ? 'idle' : 'interval');
-      if (!f) return;
-      queueRef.current.push({ id: sid, ts: f.ts, data: f.bytes, bytes: f.bytes.length, framed: true });
-      scheduleRef.current();
-    }, Math.max(0, at - now));
-    frameTimerRef.current.set(sid, t);
-  }, []);
-
-  const pushFrame = useCallback((sid: string, frame: { ts: number; bytes: Uint8Array }) => {
-    queueRef.current.push({
-      id: sid,
-      ts: frame.ts,
-      data: frame.bytes,
-      bytes: frame.bytes.length,
-      framed: true,
-    });
-  }, []);
-
-  /** 连接断开 / 会话关闭时把残余字节收成一帧 */
-  const closeFramer = useCallback(
-    (sid: string) => {
-      clearFrameTimer(sid);
-      const st = frameStateRef.current.get(sid);
-      if (st) {
-        const f = forceFlush(st, 'close');
-        if (f) pushFrame(sid, f);
-        frameStateRef.current.delete(sid);
-      }
-      frameSigRef.current.delete(sid);
-    },
-    [clearFrameTimer, pushFrame]
-  );
-
-  /* 规则变更时先把缓冲里的残余字节收成一帧，避免旧规则的数据被新规则吞掉 */
-  useEffect(() => {
-    for (const s of sessions) {
-      const sig = frameConfigSignature(s.recv.frameRules);
-      const old = frameSigRef.current.get(s.id);
-      if (old !== undefined && old !== sig) {
-        const f = forceFlush(getFrameState(s.id), 'config');
-        if (f) pushFrame(s.id, f);
-        clearFrameTimer(s.id);
-        scheduleRef.current();
-      }
-      frameSigRef.current.set(s.id, sig);
-    }
-  }, [sessions, getFrameState, pushFrame, clearFrameTimer]);
-
-  const enqueueLogOp = useCallback((sid: string, op: () => Promise<unknown>) => {
-    const prev = logChain.current.get(sid) ?? Promise.resolve();
-    const next = prev.then(op).catch(() => undefined);
-    logChain.current.set(sid, next);
-  }, []);
+  /** 已同步给 core 的 recv 选项（按对象引用判断是否需要再发） */
+  const syncedRecvRef = useRef<Map<string, RecvOptions>>(new Map());
+  /** RX 行队列：按 ~16ms 合并成批提交，避免满速时逐条 setState */
+  const rxQueueRef = useRef<Map<string, { lines: LogLine[]; bytes: number }>>(new Map());
+  const rxTimerRef = useRef(0);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(null), 2200);
-  }, []);
-
-  /* ---------------- 日志 ---------------- */
-
-  const pushLine = useCallback(
-    (sid: string, dir: LineDir, text: string, hexText: string, eol?: string) => {
-      const id = ++lineSeq.current;
-      lastLineRef.current.set(sid, { ts: Date.now(), dir, lineId: id });
-      setSessions((prev) =>
-        prev.map((s) => {
-          if (s.id !== sid) return s;
-          const cap = settingsRef.current.logMaxLines;
-          const lines = [...s.lines, { id, dir, ts: Date.now(), text, hexText, eol }];
-          return { ...s, lines: lines.length > cap ? lines.slice(lines.length - cap) : lines };
-        })
-      );
-    },
-    []
-  );
-
-  const sys = useCallback(
-    (sid: string, msg: string) => pushLine(sid, 'sys', msg, ''),
-    [pushLine]
-  );
-
-  /* 每次会话状态提交后，把新增/续写的日志行同步写入落盘文件 */
-  useEffect(() => {
-    for (const s of sessions) {
-      const st = fileLogState.current.get(s.id) ?? null;
-      const { delta, st: next } = fileDelta(s.lines, st);
-      fileLogState.current.set(s.id, next);
-      if (delta) {
-        const text = delta;
-        enqueueLogOp(s.id, () => api.logAppend(s.id, text));
-      }
-    }
-  }, [sessions, enqueueLogOp]);
-
-  const flush = useCallback(() => {
-    rafRef.current = 0;
-    const q = queueRef.current;
-    queueRef.current = [];
-    if (!q.length) return;
-
-    const byId = new Map<string, QueuedChunk[]>();
-    for (const it of q) {
-      const arr = byId.get(it.id);
-      if (arr) arr.push(it);
-      else byId.set(it.id, [it]);
-    }
-
-    setSessions((prev) =>
-      prev.map((s) => {
-        const items = byId.get(s.id);
-        if (!items) return s;
-        const bytes = items.reduce((n, it) => n + it.bytes, 0);
-
-        if (s.recv.paused) {
-          const pend = pendingRef.current.get(s.id) ?? [];
-          pend.push(...items);
-          pendingRef.current.set(s.id, pend);
-          return { ...s, rx: s.rx + bytes, pendingCount: pend.length };
-        }
-
-        const cfg: FrameConfig = s.recv.frameRules;
-        const framingOn = framingActive(cfg);
-        const st = getFrameState(s.id);
-        const frames: Array<{ ts: number; bytes: Uint8Array }> = [];
-        const raw: QueuedChunk[] = [];
-        let wait: FrameWait | null = null;
-
-        for (const it of items) {
-          if (it.framed) {
-            frames.push({ ts: it.ts, bytes: it.data });
-            continue;
-          }
-          if (framingOn) {
-            const r = feedFrame(st, it.data, it.ts, cfg);
-            for (const f of r.frames) frames.push(f);
-            wait = r.wait;
-          } else {
-            /* 三条规则都关闭：所有接收数据续写同一行 */
-            raw.push(it);
-          }
-        }
-        if (wait) armFrameTimer(s.id, wait);
-        else clearFrameTimer(s.id);
-
-        let lines = s.lines;
-        let last = lastLineRef.current.get(s.id);
-        const appendLine = (ts: number, bytes: Uint8Array, framed: boolean) => {
-          if (lines === s.lines) lines = s.lines.slice();
-          const id = ++lineSeq.current;
-          lines.push({ id, dir: 'rx', ts, text: decodeBytes(bytes, s.recv.encoding), hexText: toHex(bytes) });
-          if (framed) {
-            lastLineRef.current.delete(s.id);
-            last = undefined;
-          } else {
-            last = { ts, dir: 'rx', lineId: id };
-            lastLineRef.current.set(s.id, last);
-          }
-        };
-
-        for (const f of frames) appendLine(f.ts, f.bytes, true);
-        for (const it of raw) {
-          const canContinue =
-            last && last.dir === 'rx' && lines.length > 0 && lines[lines.length - 1].id === last.lineId;
-          if (canContinue && last) {
-            if (lines === s.lines) lines = s.lines.slice();
-            const idx = lines.length - 1;
-            const t = lines[idx];
-            lines[idx] = {
-              ...t,
-              text: t.text + decodeBytes(it.data, s.recv.encoding),
-              hexText: t.hexText ? `${t.hexText} ${toHex(it.data)}` : toHex(it.data),
-            };
-            last.ts = it.ts;
-            continue;
-          }
-          appendLine(it.ts, it.data, false);
-        }
-        const cap = settingsRef.current.logMaxLines;
-        if (lines.length > cap) lines = lines.slice(lines.length - cap);
-        return { ...s, lines, rx: s.rx + bytes };
-      })
-    );
-  }, [armFrameTimer, clearFrameTimer, getFrameState]);
-
-  const schedule = useCallback(() => {
-    if (rafRef.current) return;
-    rafRef.current = window.requestAnimationFrame(flush);
-  }, [flush]);
-
-  useEffect(() => {
-    scheduleRef.current = schedule;
-  }, [schedule]);
-
-  const setPaused = useCallback(
-    (sid: string, on: boolean) => {
-      setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, recv: { ...s.recv, paused: on } } : s)));
-      if (!on) {
-        const pend = pendingRef.current.get(sid);
-        if (pend && pend.length) {
-          queueRef.current.push(...pend);
-          pendingRef.current.delete(sid);
-          setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, pendingCount: 0 } : s)));
-          schedule();
-        }
-      }
-    },
-    [schedule]
-  );
-
-  const clearLog = useCallback((sid: string) => {
-    lastLineRef.current.delete(sid);
-    pendingRef.current.delete(sid);
-    setSessions((prev) =>
-      prev.map((s) => (s.id === sid ? { ...s, lines: [], rx: 0, tx: 0, pendingCount: 0 } : s))
-    );
   }, []);
 
   /* ---------------- 会话 ---------------- */
@@ -475,34 +167,159 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  /* ---------------- 日志（行由 core 组装，前端只做批合并与裁剪） ---------------- */
+
+  const appendBatches = useCallback(
+    (batches: Map<string, { lines: LogLine[]; bytes: number }>) => {
+      setSessions((prev) =>
+        prev.map((s) => {
+          const b = batches.get(s.id);
+          if (!b) return s;
+          const cap = settingsRef.current.logMaxLines;
+          let lines = s.lines;
+          for (const line of b.lines) {
+            if (lines === s.lines) lines = s.lines.slice();
+            const last = lines[lines.length - 1];
+            if (last && last.id === line.id) lines[lines.length - 1] = line;
+            else lines.push(line);
+          }
+          if (lines !== s.lines && lines.length > cap) lines = lines.slice(lines.length - cap);
+          return { ...s, lines, rx: s.rx + b.bytes, pendingCount: 0 };
+        })
+      );
+    },
+    []
+  );
+
+  const flushRx = useCallback(() => {
+    rxTimerRef.current = 0;
+    const q = rxQueueRef.current;
+    rxQueueRef.current = new Map();
+    if (!q.size) return;
+    appendBatches(q);
+  }, [appendBatches]);
+
+  /** 把一批日志行排进合并队列（~16ms 合并一次提交，对应 GPUI 的 LogInbox） */
+  const enqueueBatch = useCallback(
+    (sid: string, lines: LogLine[], bytes: number) => {
+      if (!lines.length && !bytes) return;
+      const cur = rxQueueRef.current.get(sid);
+      if (cur) {
+        if (lines.length) cur.lines.push(...lines);
+        cur.bytes += bytes;
+      } else {
+        rxQueueRef.current.set(sid, { lines: lines.slice(), bytes });
+      }
+      if (!rxTimerRef.current) rxTimerRef.current = window.setTimeout(flushRx, 16);
+    },
+    [flushRx]
+  );
+
+  /** 追加一条 SYS 行（由后端统一编号并写入原始日志库） */
+  const sys = useCallback(
+    async (sid: string, msg: string) => {
+      try {
+        const line = await api.logSys(sid, msg);
+        enqueueBatch(sid, [line], 0);
+      } catch {
+        /* 会话已关闭：忽略 */
+      }
+    },
+    [enqueueBatch]
+  );
+
+  /** 接收选项有变化时同步给 core（按对象引用去重） */
+  const syncRecv = useCallback((sid: string, recv: RecvOptions) => {
+    if (syncedRecvRef.current.get(sid) === recv) return;
+    syncedRecvRef.current.set(sid, recv);
+    void api.setRecvOptions(sid, recv).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    for (const s of sessions) syncRecv(s.id, s.recv);
+  }, [sessions, syncRecv]);
+
+  const setPaused = useCallback(
+    (sid: string, on: boolean) => {
+      const s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s) return;
+      const next: RecvOptions = { ...s.recv, paused: on };
+      patchSession(sid, { recv: next });
+      syncRecv(sid, next);
+      void sys(sid, on ? '已暂停显示（原始数据继续记录）' : '已恢复显示');
+    },
+    [patchSession, syncRecv, sys]
+  );
+
+  const clearLog = useCallback((sid: string) => {
+    rxQueueRef.current.delete(sid);
+    void api.clearSession(sid).catch(() => undefined);
+    setSessions((prev) =>
+      prev.map((s) => (s.id === sid ? { ...s, lines: [], rx: 0, tx: 0, pendingCount: 0 } : s))
+    );
+  }, []);
+
   /* 开始 / 停止录制；direct=false 时先弹另存为让用户选位置和文件名 */
   const toggleRecord = useCallback(
     async (sid: string, direct: boolean) => {
       const s = sessionsRef.current.find((x) => x.id === sid);
       if (!s) return;
-      try {
-        if (s.recPath) {
-          await api.logRecordStop(sid);
+      if (s.recPath) {
+        recPausedRef.current.delete(sid);
+        setRecPausedIds([...recPausedRef.current]);
+        try {
+          const out = await api.logRecordStop(sid);
           patchSession(sid, { recPath: undefined });
-          toast('录制已停止并保存');
-          return;
+          if (out) toast(`录制已保存：${out.path}（${out.records} 条）`);
+          else toast('录制已停止');
+        } catch (e) {
+          toast(`停止录制失败：${errText(e)}`);
         }
+        return;
+      }
+      try {
         const stamp = nowStamp();
         let path: string | undefined;
         if (!direct) {
           const safe = stamp.replace(/[\\/:*?"<>| ]/g, '-');
-          const picked = await api.pickSavePath(`record-${safe}-${sid}.log`);
+          const picked = await api.pickSavePath(`record-${safe}.db`);
           if (!picked) return;
           path = picked;
         }
-        const recPath = await api.logRecordStart(sid, stamp, path);
+        const recPath = await api.logRecordStart(sid, sessionDisplayName(s), stamp, path);
+        recPausedRef.current.delete(sid);
+        setRecPausedIds([...recPausedRef.current]);
         patchSession(sid, { recPath });
         toast(`录制中：${recPath}`);
       } catch (e) {
-        toast(`录制失败：${String(e)}`);
+        toast(`录制失败：${errText(e)}`);
       }
     },
     [patchSession, toast]
+  );
+
+  const toggleRecordPause = useCallback(
+    async (sid: string) => {
+      const s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s?.recPath) return;
+      const paused = recPausedRef.current.has(sid);
+      try {
+        if (paused) {
+          await api.logRecordResume(sid);
+          recPausedRef.current.delete(sid);
+          setRecPausedIds([...recPausedRef.current]);
+          toast('录制继续');
+        } else {
+          await api.logRecordPause(sid);
+          recPausedRef.current.add(sid);
+          setRecPausedIds([...recPausedRef.current]);
+          toast('录制已暂停');
+        }
+      } catch (e) {
+        toast(`${paused ? '继续' : '暂停'}录制失败：${errText(e)}`);
+      }
+    },
+    [toast]
   );
 
   const patchParams = useCallback((id: string, tab: Tab, patch: Record<string, unknown>) => {
@@ -544,7 +361,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       passiveLostRef.current.delete(id);
       stopReconnectOf(id);
       try {
-        await api.closeConn(id);
+        const line = await api.closeConn(id);
+        enqueueBatch(id, [line], 0);
       } catch {
         /* 关闭失败不影响界面状态 */
       }
@@ -554,9 +372,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         label: '',
         send: { ...s.send, timer: false },
       }));
-      sys(id, '已关闭连接');
     },
-    [patchSession, stopLoopsOf, stopReconnectOf, sys]
+    [enqueueBatch, patchSession, stopLoopsOf, stopReconnectOf]
   );
 
   const connect = useCallback(
@@ -569,38 +386,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (s.status !== 'idle' || connectingRef.current.has(id)) return;
       connectingRef.current.add(id);
       try {
+        const stamp = nowStamp();
+        const sessionName = sessionDisplayName(s);
         let info;
         if (s.tab === 'serial') {
           const p = s.params.serial;
           if (!p.port) throw new Error('请先选择串口');
-          info = await api.openSerial(id, {
-            port: p.port,
-            baud: Number(p.baud),
-            dataBits: Number(p.dataBits),
-            parity: p.parity,
-            stopBits: Number(p.stopBits),
-            flow: p.flow,
-          });
+          info = await api.openSerial(id, { ...p }, s.recv, sessionName, stamp);
         } else {
-          info = await api.openNet(id, { ...s.params.net });
+          info = await api.openNet(id, { ...s.params.net }, s.recv, sessionName, stamp);
         }
         passiveLostRef.current.delete(id);
         stopReconnectOf(id);
         patchSession(id, { status: info.waiting ? 'waiting' : 'connected', label: info.label });
-        /* 重开串口：按日期时间新建自动记录文件，不覆盖历史（必须在第一条日志写入前排队） */
-        enqueueLogOp(id, () => api.logReset(id, nowStamp()));
-        sys(id, `${quiet ? '已自动重连' : '已打开'}：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`);
+        await sys(
+          id,
+          `${quiet ? '已自动重连' : '已打开'}：${info.label}${info.local ? `（本地 ${info.local}）` : ''}`
+        );
       } catch (e) {
         /* 自动重连的失败不写日志也不弹提示，否则无人值守时会把日志刷爆 */
         if (!quiet) {
-          sys(id, `打开失败：${String(e)}`);
-          toast(String(e));
+          await sys(id, `打开失败：${errText(e)}`);
+          toast(errText(e));
         }
       } finally {
         connectingRef.current.delete(id);
       }
     },
-    [enqueueLogOp, patchSession, stopReconnectOf, sys, toast]
+    [patchSession, stopReconnectOf, sys, toast]
   );
 
   /** 该会话现在是否应该重连：开了开关、是被动断开的、且仍未连上 */
@@ -660,24 +473,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       stopReconnectOf(id);
       userClosedRef.current.delete(id);
       passiveLostRef.current.delete(id);
-      connectingRef.current.delete(id);
+      const wasConnecting = connectingRef.current.delete(id);
       try {
-        await api.dropSession(id);
+        await api.dropSession(id, wasConnecting);
       } catch {
         /* 忽略 */
       }
-      closeFramer(id);
-      schedule();
-      lastLineRef.current.delete(id);
-      pendingRef.current.delete(id);
-      fileLogState.current.delete(id);
+      syncedRecvRef.current.delete(id);
+      rxQueueRef.current.delete(id);
+      recPausedRef.current.delete(id);
+      setRecPausedIds([...recPausedRef.current]);
       setSessions((prev) => {
         const next = prev.filter((s) => s.id !== id);
         if (activeIdRef.current === id) setActiveId(next[0]?.id ?? '');
         return next;
       });
     },
-    [closeFramer, schedule, stopLoopsOf, stopReconnectOf]
+    [stopLoopsOf, stopReconnectOf]
   );
 
   const setActive = useCallback((id: string) => {
@@ -716,53 +528,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const s = sessionsRef.current.find((x) => x.id === sid);
       if (!s) return false;
       if (s.status === 'idle') {
-        sys(sid, '尚未建立连接');
+        void sys(sid, '尚未建立连接');
         return false;
       }
       if (s.status === 'waiting') {
-        sys(sid, '尚未有客户端接入');
+        void sys(sid, '尚未有客户端接入');
         return false;
       }
       if (sendingRef.current.has(sid)) {
-        sys(sid, '上一次发送尚未完成');
-        return false;
-      }
-
-      const eol = eolText(item.eol);
-      let dataBytes: number[];
-      try {
-        /* 全部取条目自己的发送设置：编码 / 换行符 / 结尾都不再读发送卡 */
-        const enc = item.useRecvEncoding ? s.recv.encoding : item.encoding;
-        dataBytes = item.hex
-          ? parseHex(item.text)
-          : await api.encodeText(applyNewline(item.text, item.newline), enc);
-      } catch (e) {
-        sys(sid, `发送内容有误：${String(e)}`);
-        return false;
-      }
-      /* 结尾字节照常发出；日志里单独存 eol，正文与 hexText 都不含它 */
-      const bytes = [...dataBytes, ...Array.from(eol, (ch) => ch.charCodeAt(0))];
-      if (!bytes.length) {
-        sys(sid, '没有可发送的内容');
+        void sys(sid, '上一次发送尚未完成');
         return false;
       }
 
       sendingRef.current.add(sid);
       try {
-        await api.send(sid, bytes);
-        const shown = item.hex ? toHex(dataBytes) : item.text;
-        pushLine(sid, 'tx', shown, toHex(dataBytes), eol || undefined);
-        setSessions((prev) => prev.map((x) => (x.id === sid ? { ...x, tx: x.tx + bytes.length } : x)));
+        /* 编码 / 换行 / HEX / 结尾字节 / TX 行落盘都在 core 侧完成 */
+        const out = await api.sendItem(sid, item, s.recv.encoding);
+        enqueueBatch(sid, [out.line], 0);
+        setSessions((prev) => prev.map((x) => (x.id === sid ? { ...x, tx: x.tx + out.bytes } : x)));
         record(sid, item);
         return true;
       } catch (e) {
-        sys(sid, `发送失败：${String(e)}`);
+        void sys(sid, errText(e));
         return false;
       } finally {
         sendingRef.current.delete(sid);
       }
     },
-    [pushLine, record, sys]
+    [enqueueBatch, record, sys]
   );
 
   const sendDraft = useCallback(
@@ -1004,31 +797,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const subs = await Promise.all([
         onRx((p) => {
-          const s = sessionsRef.current.find((x) => x.id === p.id);
-          if (!s) return;
-          const bytes = Uint8Array.from(p.data);
-          queueRef.current.push({ id: p.id, ts: p.ts, data: bytes, bytes: bytes.length });
-          schedule();
+          if (!sessionsRef.current.some((x) => x.id === p.id)) return;
+          enqueueBatch(p.id, p.lines, p.bytes);
         }),
         onConnOpened((p) => {
           patchSession(p.id, { status: 'connected', label: p.label });
-          sys(p.id, `已连接：${p.label}`);
         }),
         onConnWaiting((p) => {
-          closeFramer(p.id);
-          schedule();
-          patchSession(p.id, { status: 'waiting', label: p.label });
-          sys(p.id, `客户端已断开，回到监听中：${p.label}`);
+          stopLoopsOf(p.id);
+          patchSession(p.id, (s) => ({
+            ...s,
+            status: 'waiting',
+            label: p.label,
+            send: { ...s.send, timer: false },
+          }));
         }),
         onConnClosed((p) => {
-          closeFramer(p.id);
-          schedule();
           stopLoopsOf(p.id);
-          patchSession(p.id, (s) => ({ ...s, status: 'idle', label: '', send: { ...s.send, timer: false } }));
-          sys(p.id, `连接已关闭：${p.reason}`);
+          patchSession(p.id, (s) => ({
+            ...s,
+            status: 'idle',
+            label: '',
+            send: { ...s.send, timer: false },
+          }));
           /* 被动断开：记下来，开了「自动重连」就按间隔继续尝试 */
           passiveLostRef.current.add(p.id);
         }),
+        onToast((msg) => toast(msg)),
       ]);
       unlisteners.push(...subs);
 
@@ -1041,11 +836,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => {
       alive = false;
       unlisteners.forEach((u) => u());
-      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
-      for (const sid of Array.from(frameTimerRef.current.keys())) clearFrameTimer(sid);
+      if (rxTimerRef.current) window.clearTimeout(rxTimerRef.current);
       for (const sid of Array.from(reconnectRef.current.keys())) stopReconnectOf(sid);
     };
-  }, [clearFrameTimer, closeFramer, patchSession, refreshPorts, schedule, stopLoopsOf, stopReconnectOf, sys]);
+  }, [enqueueBatch, patchSession, refreshPorts, stopLoopsOf, stopReconnectOf, toast]);
 
   const active = useMemo(
     () => sessions.find((s) => s.id === activeId) ?? sessions[0],
@@ -1076,6 +870,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     sendDraft,
     clearLog,
     toggleRecord,
+    recPausedIds,
+    toggleRecordPause,
     setPaused,
     stopLoops: () => stopLoopsOf(activeIdRef.current),
     /* 历史与预设都挂在当前实例上，随会话一起持久化 */

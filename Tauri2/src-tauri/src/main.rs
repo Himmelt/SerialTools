@@ -1,33 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! SerialTools 入口：只负责装配与命令注册，具体逻辑在下列模块里。
+//! SerialTools 入口：只负责装配与命令注册。
 //!
-//! 依赖方向单向：main → 领域（serial / net / log / window …）→ 内核（state / event / io）。
-//! 领域之间互不引用，共用能力下沉到内核。
+//! 串口 / 网络 / 断帧 / 行组装 / 原始日志（SQLite）/ 配置 / 编码全部来自
+//! 共享的 `serialtools-core`；本 crate 只是 Tauri 外壳：薄命令包装、
+//! 窗口控制、对话框与事件桥。
 
-mod codec;
+mod conn;
 mod config;
 mod event;
-mod io;
-mod local_ip;
 mod log;
-mod net;
-mod serial;
 mod state;
 #[cfg(windows)]
 mod webview2;
-mod win_ports;
 mod window;
 
-#[cfg(test)]
-mod tests;
+use std::sync::Arc;
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
+use serialtools_core::Registry;
 use tauri::Manager;
-
-use state::AppState;
 
 fn main() {
     #[cfg(windows)]
@@ -35,51 +26,51 @@ fn main() {
         std::process::exit(1);
     }
 
+    let registry = Arc::new(Registry::new());
+    /* 启动时装载一次配置：填充 cache（日志/录制目录、编码等依赖它） */
+    let _ = registry.load_config();
+
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(window::on_window_event)
-        .manage(AppState {
-            sessions: Mutex::new(HashMap::new()),
-            config: Mutex::new(state::AppConfig::default()),
-            config_path: Mutex::new(None),
-            logs: Mutex::new(HashMap::new()),
-        })
+        .manage(registry)
         .setup(|app| {
-            config::load(app.handle())?;
             if let Some(w) = app.get_webview_window("main") {
                 window::fit_and_center(&w);
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            serial::list_ports,
-            serial::open_serial,
-            net::open_net,
-            local_ip::list_local_ips,
-            state::close_conn,
-            state::drop_session,
-            state::get_status,
-            io::send_data,
+            conn::list_ports,
+            conn::list_local_ips,
+            conn::open_serial,
+            conn::open_net,
+            conn::close_conn,
+            conn::drop_session,
+            conn::get_status,
+            conn::set_recv_options,
+            conn::clear_session,
+            conn::send_item,
             config::get_config,
             config::save_config,
             config::pick_dir,
-            log::save_log,
+            log::export_session_log,
+            log::export_raw_file,
+            log::log_reveal,
+            log::history_open,
+            log::history_list,
+            log::history_delete,
+            log::history_clear,
+            log::log_record_start,
+            log::log_record_stop,
+            log::log_record_pause,
+            log::log_record_resume,
+            log::log_sys,
+            log::log_path,
             log::pick_save_path,
             log::default_dirs,
             log::open_folder,
             log::open_url,
-            log::history_list,
-            log::history_delete,
-            log::history_open,
-            log::history_clear,
-            codec::encode_text,
-            log::default_log_path,
-            log::log_reset,
-            log::log_append,
-            log::log_record_start,
-            log::log_record_stop,
-            log::log_export_copy,
-            log::log_reveal,
             window::win_minimize,
             window::win_toggle_maximize,
             window::win_close,

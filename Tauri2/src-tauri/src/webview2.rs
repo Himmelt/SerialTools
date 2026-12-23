@@ -162,3 +162,17 @@ pub fn report_startup_failure(detail: &str) {
         open_download_page();
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn webview2_download_url_follows_locale() {
+        let u = |l: &str| crate::webview2::url_for_locale(l);
+        assert!(u("zh-CN").contains("/zh-cn/microsoft-edge/webview2/"));
+        assert!(u("zh_CN").contains("/zh-cn/")); // 下划线写法
+        assert!(u("zh-Hans-CN").contains("/zh-cn/")); // 三段的脚本子标签
+        assert!(u("en-US").contains("/en-us/"));
+        assert!(u("xx-YY").contains("/en-us/")); // 未知区域回退英文
+        assert!(u("").ends_with("#download-section"));
+    }
+}

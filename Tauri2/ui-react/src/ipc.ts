@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { NetParams, Settings } from './types';
+import type { LogLine, NetParams, RecvOptions, SendItem, SerialParams, Settings } from './types';
 
 export interface PortItem {
   name: string;
@@ -17,10 +17,11 @@ export interface ConnInfo {
   local?: string | null;
 }
 
+/** core 投递的一批已组装好的日志行；bytes 只统计接收字节 */
 export interface RxPayload {
   id: string;
-  data: number[];
-  ts: number;
+  lines: LogLine[];
+  bytes: number;
 }
 
 export interface ConnPayload extends ConnInfo {
@@ -45,27 +46,49 @@ export interface AppConfig {
   settings: Partial<Settings>;
 }
 
-export interface SerialOpenConfig {
-  port: string;
-  baud: number;
-  dataBits: number;
-  parity: string;
-  stopBits: number;
-  flow: string;
+export interface SendOutcome {
+  line: LogLine;
+  bytes: number;
+}
+
+export interface RecordStopOutcome {
+  path: string;
+  records: number;
+}
+
+export interface ExportUiOptions {
+  format: 'text' | 'hex';
+  encoding: string;
+  withTs: boolean;
+  withKind: boolean;
+  includeSys: boolean;
+  tzOffsetMinutes: number;
+}
+
+export interface ExportOutcome {
+  records: number;
+  bytes: number;
 }
 
 export const api = {
   listPorts: () => invoke<PortItem[]>('list_ports'),
   listLocalIps: () => invoke<string[]>('list_local_ips'),
-  openSerial: (id: string, cfg: SerialOpenConfig) => invoke<ConnInfo>('open_serial', { id, cfg }),
-  openNet: (id: string, cfg: NetParams) => invoke<ConnInfo>('open_net', { id, cfg }),
-  closeConn: (id: string) => invoke<void>('close_conn', { id }),
-  dropSession: (id: string) => invoke<void>('drop_session', { id }),
+  openSerial: (id: string, cfg: SerialParams, recv: RecvOptions, sessionName: string, stamp: string) =>
+    invoke<ConnInfo>('open_serial', { id, cfg, recv, sessionName, stamp }),
+  openNet: (id: string, cfg: NetParams, recv: RecvOptions, sessionName: string, stamp: string) =>
+    invoke<ConnInfo>('open_net', { id, cfg, recv, sessionName, stamp }),
+  closeConn: (id: string) => invoke<LogLine>('close_conn', { id }),
+  dropSession: (id: string, wasConnecting: boolean) =>
+    invoke<void>('drop_session', { id, wasConnecting }),
   getStatus: (id: string) => invoke<ConnInfo | null>('get_status', { id }),
-  send: (id: string, data: number[]) => invoke<number>('send_data', { id, data }),
+  setRecvOptions: (id: string, opts: RecvOptions) =>
+    invoke<void>('set_recv_options', { id, opts }),
+  clearSession: (id: string) => invoke<void>('clear_session', { id }),
+  sendItem: (id: string, item: SendItem, recvEncoding: string) =>
+    invoke<SendOutcome>('send_item', { id, item, recvEncoding }),
+  logSys: (id: string, text: string) => invoke<LogLine>('log_sys', { id, text }),
   getConfig: () => invoke<AppConfig>('get_config'),
   saveConfig: (config: AppConfig) => invoke<void>('save_config', { config }),
-  saveLog: (path: string, content: string) => invoke<void>('save_log', { path, content }),
   pickSavePath: (defaultName: string) => invoke<string | null>('pick_save_path', { defaultName }),
   pickDir: () => invoke<string | null>('pick_dir'),
   defaultDirs: () => invoke<{ logDir: string; recordDir: string }>('default_dirs'),
@@ -73,17 +96,20 @@ export const api = {
   openUrl: (url: string) => invoke<void>('open_url', { url }),
   historyList: () => invoke<HistoryFile[]>('history_list'),
   historyDelete: (path: string) => invoke<void>('history_delete', { path }),
-  historyOpen: (path: string) => invoke<void>('history_open', { path }),
+  historyOpen: (path: string, opts: ExportUiOptions) =>
+    invoke<void>('history_open', { path, opts }),
   historyClear: () => invoke<number>('history_clear'),
-  encodeText: (text: string, enc: string) => invoke<number[]>('encode_text', { text, enc }),
-  defaultLogPath: () => invoke<string>('default_log_path'),
-  logReset: (id: string, stamp: string) => invoke<string>('log_reset', { id, stamp }),
-  logAppend: (id: string, text: string) => invoke<void>('log_append', { id, text }),
-  logRecordStart: (id: string, stamp: string, path?: string) =>
-    invoke<string>('log_record_start', { id, stamp, path: path ?? null }),
-  logRecordStop: (id: string) => invoke<string | null>('log_record_stop', { id }),
-  logExportCopy: (id: string, dest: string) => invoke<number>('log_export_copy', { id, dest }),
-  logReveal: (id: string) => invoke<void>('log_reveal', { id }),
+  logPath: (id: string) => invoke<string | null>('log_path', { id }),
+  logRecordStart: (id: string, sessionName: string, stamp: string, path?: string) =>
+    invoke<string>('log_record_start', { id, sessionName, stamp, path: path ?? null }),
+  logRecordStop: (id: string) => invoke<RecordStopOutcome | null>('log_record_stop', { id }),
+  logRecordPause: (id: string) => invoke<void>('log_record_pause', { id }),
+  logRecordResume: (id: string) => invoke<void>('log_record_resume', { id }),
+  exportSessionLog: (id: string, dest: string, opts: ExportUiOptions) =>
+    invoke<ExportOutcome>('export_session_log', { id, dest, opts }),
+  exportRawFile: (path: string, dest: string, opts: ExportUiOptions) =>
+    invoke<ExportOutcome>('export_raw_file', { path, dest, opts }),
+  logReveal: (id: string, opts: ExportUiOptions) => invoke<void>('log_reveal', { id, opts }),
   winMinimize: () => invoke<void>('win_minimize'),
   winToggleMaximize: () => invoke<boolean>('win_toggle_maximize'),
   winClose: () => invoke<void>('win_close'),
@@ -92,7 +118,7 @@ export const api = {
 };
 
 export function onRx(fn: (p: RxPayload) => void): Promise<UnlistenFn> {
-  return listen<RxPayload>('rx', (e) => fn(e.payload));
+  return listen<RxPayload>('core-rx', (e) => fn(e.payload));
 }
 export function onConnOpened(fn: (p: ConnPayload) => void): Promise<UnlistenFn> {
   return listen<ConnPayload>('conn-opened', (e) => fn(e.payload));
@@ -102,4 +128,7 @@ export function onConnWaiting(fn: (p: ConnPayload) => void): Promise<UnlistenFn>
 }
 export function onConnClosed(fn: (p: ClosedPayload) => void): Promise<UnlistenFn> {
   return listen<ClosedPayload>('conn-closed', (e) => fn(e.payload));
+}
+export function onToast(fn: (msg: string) => void): Promise<UnlistenFn> {
+  return listen<string>('toast-msg', (e) => fn(e.payload));
 }

@@ -10,15 +10,5 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+serialtools-core = { path = "../../Core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-serialport = "4"
-encoding_rs = "0.8"
-# 绑定本地地址后再发起连接（std 的 TcpStream 没有这个能力）
-socket2 = "0.6"
-# 列出本机网卡地址（「本地 IP」下拉用）
-if-addrs = "0.13"
-
-[target.'cfg(windows)'.dependencies]
-# 查串口设备的友好名称（SetupAPI）：虚拟串口等 serialport 认不出的设备靠它补描述
-windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation"] }

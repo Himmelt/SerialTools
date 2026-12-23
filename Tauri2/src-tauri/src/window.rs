@@ -1,12 +1,18 @@
 //! 窗口：无边框自绘标题栏需要的命令，以及启动时的尺寸收敛。
 
+use std::sync::Arc;
+
+use serialtools_core::Registry;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// CloseRequested 拦截：还有接口在连接/监听时阻止关闭，交给前端弹确认框。
 /// 标题栏 ✕、Alt+F4、任务栏关闭都会走到这里。
 pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        let open = crate::state::open_session_count(window.app_handle());
+        let open = window
+            .app_handle()
+            .state::<Arc<Registry>>()
+            .open_count();
         if open > 0 {
             api.prevent_close();
             let _ = window.emit("close-confirm", open);

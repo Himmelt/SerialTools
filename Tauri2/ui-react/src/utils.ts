@@ -1,60 +1,5 @@
 import type { LineDir } from './types';
 
-/** 严格解析 HEX：只允许空白 / 逗号 / 0x 前缀，非法字符直接报错（回归 M4）。 */
-export function parseHex(input: string): number[] {
-  const out: number[] = [];
-  let i = 0;
-  const s = input;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ',' || c === '-') {
-      i++;
-      continue;
-    }
-    let digits = '';
-    if (c === '0' && (s[i + 1] === 'x' || s[i + 1] === 'X')) {
-      i += 2;
-      while (i < s.length && /[0-9a-fA-F]/.test(s[i]) && digits.length < 2) digits += s[i++];
-      if (!digits) throw new Error(`第 ${i} 处 "0x" 后缺少十六进制数字`);
-    } else {
-      while (i < s.length && /[0-9a-fA-F]/.test(s[i]) && digits.length < 2) digits += s[i++];
-    }
-    if (!digits) throw new Error(`含非法字符 "${s[i] ?? c}"，HEX 只允许 0-9 / A-F，可用空格或逗号分隔`);
-    if (digits.length === 1 && /[0-9a-fA-F]/.test(s[i] ?? '')) {
-      throw new Error(`"${digits}${s[i]}" 不是合法的字节，HEX 每字节需两位`);
-    }
-    out.push(parseInt(digits, 16));
-  }
-  return out;
-}
-
-export function toHex(bytes: number[] | Uint8Array): string {
-  const arr = Array.from(bytes as ArrayLike<number>);
-  if (!arr.length) return '';
-  return arr.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
-}
-
-const decoders = new Map<string, (b: Uint8Array) => string>();
-
-export function decodeBytes(bytes: Uint8Array, enc: string): string {
-  let dec = decoders.get(enc);
-  if (!dec) {
-    if (enc === 'ascii') {
-      dec = (b: Uint8Array) => Array.from(b, (x) => (x < 0x80 ? String.fromCharCode(x) : '·')).join('');
-    } else {
-      let td: TextDecoder;
-      try {
-        td = new TextDecoder(enc);
-      } catch {
-        td = new TextDecoder('utf-8');
-      }
-      dec = (b: Uint8Array) => td.decode(b);
-    }
-    decoders.set(enc, dec);
-  }
-  return dec(bytes);
-}
-
 export function eolText(eol: string): string {
   if (eol === '\\r\\n') return '\r\n';
   if (eol === '\\n') return '\n';
@@ -138,6 +83,16 @@ export function onAccent(hex: string): string {
 
 export function uid(prefix = 'id'): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** 本地时区相对 UTC 的分钟偏移（东八区为 +480），供原始日志导出使用 */
+export function tzOffsetMinutes(): number {
+  return -new Date().getTimezoneOffset();
+}
+
+/** Tauri invoke 失败一般是字符串；统一去掉 Error: 前缀 */
+export function errText(e: unknown): string {
+  return String(e).replace(/^Error:\s*/, '');
 }
 
 export function lineDirLabel(dir: LineDir): string {

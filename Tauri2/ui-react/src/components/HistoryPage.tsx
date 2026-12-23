@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, type HistoryFile } from '../ipc';
 import { useStore } from '../store';
+import { errText } from '../utils';
+import { ExportDialog, defaultExportOptions, formToExportOptions, type ExportForm } from './ExportDialog';
 
 const fmtSize = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -11,6 +13,7 @@ export function HistoryPage() {
   const { toast } = useStore();
   const [files, setFiles] = useState<HistoryFile[]>([]);
   const [busy, setBusy] = useState(false);
+  const [exportFile, setExportFile] = useState<HistoryFile | null>(null);
 
   const load = async () => {
     setBusy(true);
@@ -27,13 +30,31 @@ export function HistoryPage() {
     void load();
   }, []);
 
+  const openFile = async (f: HistoryFile) => {
+    try {
+      await api.historyOpen(f.path, defaultExportOptions('utf-8'));
+    } catch (e) {
+      toast(errText(e));
+    }
+  };
+
+  const exportFileTo = async (form: ExportForm, dest: string) => {
+    if (!exportFile) return;
+    try {
+      const out = await api.exportRawFile(exportFile.path, dest, formToExportOptions(form));
+      toast(`已导出 ${(out.bytes / 1024).toFixed(1)} KB（${out.records} 条）`);
+    } catch (e) {
+      toast(`导出失败：${errText(e)}`);
+    }
+  };
+
   const remove = async (f: HistoryFile) => {
     if (!window.confirm(`确定删除「${f.name}」？`)) return;
     try {
       await api.historyDelete(f.path);
       await load();
     } catch (e) {
-      toast(`删除失败：${String(e)}`);
+      toast(`删除失败：${errText(e)}`);
     }
   };
 
@@ -44,7 +65,7 @@ export function HistoryPage() {
       toast(`已清理 ${n} 个文件`);
       await load();
     } catch (e) {
-      toast(`清空失败：${String(e)}`);
+      toast(`清空失败：${errText(e)}`);
     }
   };
 
@@ -83,8 +104,11 @@ export function HistoryPage() {
                   {fmtSize(f.size)} · {fmtTime(f.modified)}
                 </span>
               </div>
-              <button type="button" className="btn sm ghost" onClick={() => void api.historyOpen(f.path)}>
+              <button type="button" className="btn sm ghost" onClick={() => void openFile(f)}>
                 打开
+              </button>
+              <button type="button" className="btn sm ghost" onClick={() => setExportFile(f)}>
+                导出
               </button>
               <button type="button" className="btn sm ghost" onClick={() => void remove(f)}>
                 删除
@@ -94,6 +118,14 @@ export function HistoryPage() {
           {!files.length && <div className="hint history-empty">{busy ? '正在读取…' : '暂无历史文件。'}</div>}
         </div>
       </div>
+
+      <ExportDialog
+        open={!!exportFile}
+        onClose={() => setExportFile(null)}
+        defaultName={exportFile ? `${exportFile.name.replace(/\.db$/i, '')}.log` : 'history.log'}
+        initialEncoding="utf-8"
+        onConfirm={exportFileTo}
+      />
     </section>
   );
 }

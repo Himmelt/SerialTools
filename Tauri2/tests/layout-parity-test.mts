@@ -7,7 +7,7 @@
  * 运行：node --experimental-strip-types tests/layout-parity-test.mts
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyNewline, inlineText } from '../ui-react/src/utils.ts';
@@ -324,9 +324,10 @@ check('发送卡：换行符（\\r / \\n / \\r\\n）在左、结尾（无 / \\r 
     eolRs.every((v, i) => v >= 0 && (i === 0 || v > eolRs[i - 1])),
     'GPUI 结尾候选顺序不对',
   );
-  // 发送时按换行符转换文本里的换行：换行符随条目走（草稿条目来自发送卡）
+  // 发送时按换行符转换文本里的换行：换行符随条目走（Tauri2 与 GPUI 都在共享 core 的 hex 工具上完成）
+  const tauriConn = read('Tauri2/src-tauri/src/conn.rs');
   assert.ok(
-    store.includes('applyNewline(item.text, item.newline)'),
+    tauriConn.includes('hex::apply_newline(&item.text, &item.newline)'),
     'Tauri2 发送没有按条目自己的换行符转换',
   );
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
@@ -352,10 +353,11 @@ check('发送卡：独立发送编码（使用接收编码开关 + 编码下拉�
     rs.includes('send_enc_locked'),
     'GPUI 发送编码下拉没有随开关置灰',
   );
-  // 发送时按开关选择编码：编码随条目走（草稿条目来自发送卡）
+  // 发送时按开关选择编码：编码随条目走（Tauri2 与 GPUI 共用同样的判断顺序）
+  const tauriConn = read('Tauri2/src-tauri/src/conn.rs');
   assert.ok(
-    store.includes('item.useRecvEncoding ? s.recv.encoding : item.encoding'),
-    'Tauri2 发送没有用条目自己的编码',
+    tauriConn.includes('if item.use_recv_encoding {'),
+    'Tauri2 发送没有用条目自己的编码开关',
   );
   const modelRs = read('GPUI/crates/app-gpui/src/model.rs');
   assert.ok(
@@ -413,18 +415,17 @@ check('发送卡：定时发送与间隔同行、自动重连在最后一行，�
   assert.ok(modelRs.includes('sync_reconnects'), 'GPUI 没有重连同步');
 });
 
-check('串口描述：两端的友好名称查询实现逐字一致', () => {
-  const tauriPorts = read('Tauri2/src-tauri/src/win_ports.rs');
-  const gpuiPorts = read('Core/src/win_ports.rs');
-  assert.equal(
-    gpuiPorts,
-    tauriPorts,
-    '两端的 win_ports.rs 不一致（串口描述会有一端缺描述）',
-  );
+check('串口描述：两端共用 Core 的友好名称查询实现', () => {
+  const corePorts = read('Core/src/win_ports.rs');
   // 友好名称里带口名，显示前要去掉尾部「 (COMx)」，否则会重复
   assert.ok(
-    tauriPorts.includes('fn strip_port_suffix'),
+    corePorts.includes('fn strip_port_suffix'),
     '缺少去掉尾部「 (COMx)」的处理',
+  );
+  // 两端不再各存一份：Tauri 壳直接依赖 Core，不应再保留 win_ports.rs
+  assert.ok(
+    !existsSync('Tauri2/src-tauri/src/win_ports.rs'),
+    'Tauri2 还留着重复的 win_ports.rs',
   );
 });
 
