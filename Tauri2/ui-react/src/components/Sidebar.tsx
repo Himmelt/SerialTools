@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useStore } from '../store';
 import type { Session, Tab } from '../types';
-import { AddIcon, GlobeIcon, HistoryIcon, PlugIcon, SettingsIcon } from './icons';
+import { AddIcon, DeleteIcon, GlobeIcon, HistoryIcon, PlugIcon, SettingsIcon } from './icons';
 import { ConfirmDialog } from './ui';
 
 export function displayName(s: Session): string {
@@ -27,7 +27,6 @@ export function Sidebar() {
     closeSession,
     patchSession,
     settings,
-    toast,
   } = useStore();
   const [pending, setPending] = useState<Session | null>(null);
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
@@ -45,9 +44,9 @@ export function Sidebar() {
     setEditing(null);
   };
 
-  const requestClose = (s: Session) => {
-    if (sessions.length <= 1) {
-      toast('至少保留一个选项卡');
+  const requestClose = (s: Session, force = false) => {
+    if (force) {
+      void closeSession(s.id);
       return;
     }
     if (s.status !== 'idle') {
@@ -106,14 +105,14 @@ export function Sidebar() {
               <span className="dot" />
               <span
                 className="x"
-                title="关闭选项卡"
+                title="关闭选项卡（Ctrl+点击直接关闭）"
                 onClick={(e) => {
                   e.stopPropagation();
-                  requestClose(s);
+                  requestClose(s, e.ctrlKey);
                 }}
                 onDoubleClick={(e) => e.stopPropagation()}
               >
-                ×
+                <DeleteIcon />
               </span>
             </button>
           );

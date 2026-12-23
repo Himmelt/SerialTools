@@ -20,20 +20,31 @@ export function Select({
   onChange,
   options,
   placeholder = '请选择...',
+  missingText,
   disabled,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: Option[];
   placeholder?: string;
+  /** 当前值不在候选里时仍显示当前值，并在后面追加这段灰色提示（如「 (无效)」）。 */
+  missingText?: string;
   disabled?: boolean;
 }) {
+  const missing = !!missingText && value !== '' && !options.some((o) => o.value === value);
   return (
     <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled}>
       <SelectPrimitive.Trigger className="select-trigger" type="button">
         {/* Radix 的 Value 会丢掉 className，所以用外层 span 承担 flex 布局 */}
         <span className="v">
-          <SelectPrimitive.Value placeholder={placeholder} />
+          {missing ? (
+            <>
+              {value}
+              <span className="invalid-tag">{missingText}</span>
+            </>
+          ) : (
+            <SelectPrimitive.Value placeholder={placeholder} />
+          )}
         </span>
         <SelectPrimitive.Icon className="chev" asChild>
           <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
@@ -115,18 +126,20 @@ export function IconButton({
   title,
   onClick,
   active,
+  danger,
   disabled,
 }: {
   icon: ReactNode;
   title: string;
   onClick: () => void;
   active?: boolean;
+  danger?: boolean;
   disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      className={`icon-btn${active ? ' on' : ''}`}
+      className={`icon-btn${active ? ' on' : ''}${danger ? ' danger' : ''}`}
       title={title}
       onClick={onClick}
       disabled={disabled}

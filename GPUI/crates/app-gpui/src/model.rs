@@ -1026,10 +1026,6 @@ impl AppModel {
 
     /// 请求关闭会话：无论是否已连接，都先弹确认框。
     pub fn request_close_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.sessions.len() <= 1 {
-            self.toast("至少保留一个选项卡", cx);
-            return;
-        }
         let Some(s) = self.session(id) else { return };
         let waiting = s.status == ConnStatus::Waiting;
         let open = s.status != ConnStatus::Idle || self.connecting.contains(id);
@@ -1079,11 +1075,6 @@ impl AppModel {
                 .map(|s| s.id.clone())
                 .unwrap_or_default();
             self.baud_custom = false;
-        }
-        if self.sessions.is_empty() {
-            let s = make_session("接口 1", &self.settings.presets);
-            self.active_id = s.id.clone();
-            self.sessions.push(s);
         }
         self.sync_timers(cx);
         self.schedule_persist(cx);

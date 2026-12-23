@@ -228,17 +228,40 @@ pub fn icon_button_with(
     cx: &App,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    icon_button_colored(id, group, icon, active, false, disabled, cx, handler)
+}
+
+/// 危险操作图标按钮：图标固定用错误红（悬停也保持红色），用于删除类按钮。
+pub fn icon_button_danger(
+    id: impl Into<ElementId>,
+    group: impl Into<SharedString>,
+    icon: Svg,
+    disabled: bool,
+    cx: &App,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    icon_button_colored(id, group, icon, false, true, disabled, cx, handler)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_button_colored(
+    id: impl Into<ElementId>,
+    group: impl Into<SharedString>,
+    icon: Svg,
+    active: bool,
+    danger: bool,
+    disabled: bool,
+    cx: &App,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let theme = cx.design();
     let group: SharedString = group.into();
-    let base = if active {
-        theme.accent
+    let (base, hover) = if danger {
+        (theme.colors.err, theme.colors.err)
+    } else if active {
+        (theme.accent, theme.accent)
     } else {
-        theme.colors.dim
-    };
-    let hover = if active {
-        theme.accent
-    } else {
-        theme.colors.text
+        (theme.colors.dim, theme.colors.text)
     };
     div()
         .id(id)

@@ -639,11 +639,10 @@ fn item_row(
                         .hint(edit_hint),
                     )
                     .child(
-                        widgets::icon_button_with(
+                        widgets::icon_button_danger(
                             ElementId::Name(format!("{row_key}-del").into()),
                             SharedString::from(format!("{row_key}-del")),
                             crate::icons::delete(16.),
-                            false,
                             false,
                             cx,
                             {

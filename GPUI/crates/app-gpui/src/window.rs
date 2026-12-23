@@ -1298,6 +1298,7 @@ impl AppShell {
             .map(|p| (p.name.clone(), p.desc.clone()))
             .collect();
         let ports_changed = self.ports_sig.as_ref() != Some(&ports_sig);
+        let switched = self.sync_key.as_ref() != Some(&key);
         // 主题色可被色块/取色器/预设直接修改，必须独立于会话切换条件同步
         set_input(&self.inputs.accent, &f.accent, window, cx);
         // 波特率：自定义值要同时出现在下拉候选与自定义输入框里，
@@ -1308,10 +1309,10 @@ impl AppShell {
             state.set_items(baud_options, cx);
         });
         set_select(&self.inputs.baud, &f.baud, cx);
-        // 本地 IP 下拉：候选 = 自动 + 本机地址（网卡变化时重建），
+        // 本地 IP 下拉：候选 = 自动 + 本机地址（网卡变化或切换会话时重建），
         // 当前值可能不在候选里（旧配置），补进候选避免显示成空
         let local_ips_changed = self.local_ips_sig.as_ref() != Some(&f.local_ips);
-        if local_ips_changed {
+        if local_ips_changed || switched {
             let options = local_ip_options(&f.local_host, &f.local_ips);
             self.inputs.local_host.update(cx, |state, cx| {
                 state.set_items(options, cx);
@@ -1319,7 +1320,6 @@ impl AppShell {
             self.local_ips_sig = Some(f.local_ips.clone());
         }
         set_select(&self.inputs.local_host, &f.local_host, cx);
-        let switched = self.sync_key.as_ref() != Some(&key);
         if switched {
             // 换了会话 / 切换了接口类型：收起还开着的下拉菜单
             self.close_selects(cx);
@@ -1356,12 +1356,12 @@ impl AppShell {
         set_select(&self.inputs.eol, &f.eol, cx);
         set_select(&self.inputs.newline, &f.newline, cx);
 
-        if ports_changed {
-            let options = port_options(&f.ports, &f.serial_port);
-            self.inputs.port.update(cx, |state, cx| {
-                state.set_items(options, cx);
-            });
-        }
+        // 端口候选只列系统实际枚举到的串口；配置里保存但不存在的端口由
+        // Select 触发器继续显示并追加灰色「(无效)」，不混进候选列表。
+        let options = port_options(&f.ports);
+        self.inputs.port.update(cx, |state, cx| {
+            state.set_items(options, cx);
+        });
         set_select(&self.inputs.port, &f.serial_port, cx);
 
         if let Some(rename_id) = f.renaming {

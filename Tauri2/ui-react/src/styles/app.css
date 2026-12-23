@@ -211,11 +211,12 @@ body {
 .sess.wait .dot { background: var(--warn); }
 .sess .x {
   width: 18px; height: 18px; flex: none;
-  border: 0; border-radius: 4px; background: transparent; color: var(--dim);
+  border: 0; border-radius: 4px; background: transparent; color: var(--err);
   cursor: pointer; font-size: 12px; display: grid; place-items: center; opacity: 0;
 }
+.sess .x svg { width: 14px; height: 14px; display: block; }
 .sess:hover .x { opacity: 1; }
-.sess .x:hover { background: var(--ctl-hover); color: var(--text); }
+.sess .x:hover { background: var(--ctl-hover); color: var(--err); }
 .sess.editing { padding: 0 6px 0 8px; }
 .sess-input {
   flex: 1; min-width: 0; height: 22px;
@@ -248,6 +249,12 @@ body {
 
 /* ---------------- 表单行与控件 ---------------- */
 .page { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; flex: 1; }
+.left-empty {
+  align-items: center; justify-content: center; gap: 10px;
+  color: var(--dim);
+}
+.left-empty svg { width: 48px; height: 48px; display: block; color: var(--dim-2); }
+.left-empty .hint { font-size: 12.5px; }
 /* 左栏的「连接 / 接收 / 发送」三张卡片之间也用分栏间距 */
 .layout > .left > .page { gap: var(--gap-pane); }
 /* 表单行容器：之前漏了这条规则，行与行之间没有间距，控件贴在一起 */
@@ -278,6 +285,8 @@ body {
   cursor: pointer;
 }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn.danger { color: var(--err); }
+.icon-btn.danger:hover { color: var(--err); }
 .icon-btn.on { color: var(--accent); border-color: var(--accent); }
 .icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .icon-btn svg { width: 16px; height: 16px; display: block; }
@@ -370,6 +379,7 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 }
 .select-trigger:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
 .select-trigger .v { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-trigger .v .invalid-tag { color: var(--dim); }
 .select-trigger .chev {
   flex: none; margin-left: auto;
   display: inline-flex; color: var(--dim);

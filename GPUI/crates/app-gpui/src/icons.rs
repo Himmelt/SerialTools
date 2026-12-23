@@ -46,6 +46,13 @@ pub fn history(size: f32) -> Svg {
     glyph(HISTORY, size)
 }
 
+const EMPTY_DRAWER: &[u8] = include_bytes!("../assets/fluent/empty-drawer.svg");
+
+/// 空抽屉（没有接口会话时的空状态图标）。
+pub fn empty_drawer(size: f32) -> Svg {
+    glyph(EMPTY_DRAWER, size)
+}
+
 // ── 标题栏（20×20）──────────────────────────────────────────────────────
 
 const LOGO: &[u8] = include_bytes!("../assets/fluent/logo.svg");

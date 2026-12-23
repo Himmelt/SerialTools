@@ -2,7 +2,7 @@
 //!
 //! 行为参照 `Tauri2/ui-react/src/components/Sidebar.tsx`：
 //! - 单击切换当前会话；双击标题进入重命名（回车 / 失焦 / 点击输入框外面都提交，Esc 取消）；
-//! - 仍在连接 / 监听的会话关闭前弹确认框；只剩一个会话时不允许关闭；
+//! - 关闭前弹确认框；按住 Ctrl 点击删除则直接关闭并移除（最后一个会话也允许删除）；
 //! - 收起态只显示图标与状态色。
 
 use std::rc::Rc;
@@ -324,17 +324,23 @@ fn session_row(
                 .justify_center()
                 .rounded(px(3.))
                 .text_size(px(13.))
-                .text_color(theme.colors.dim_2)
                 .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(theme.colors.ctl_hover).text_color(theme.colors.text))
+                .hover(|s| s.bg(theme.colors.ctl_hover))
                 // 点关闭按钮不启动选项卡拖动
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
+                .on_click(move |event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    m.update(cx, |m, cx| m.request_close_session(&close_id, cx));
+                    let force = event.modifiers().control;
+                    m.update(cx, |m, cx| {
+                        if force {
+                            m.close_session(&close_id, cx);
+                        } else {
+                            m.request_close_session(&close_id, cx);
+                        }
+                    });
                 })
-                .child("×")
-                .hint("关闭选项卡")
+                .child(icons::delete(14.).text_color(theme.colors.err))
+                .hint("关闭选项卡（Ctrl+点击直接关闭）")
         })
         .hint(hint)
         .into_any_element()

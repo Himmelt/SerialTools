@@ -94,9 +94,6 @@ export function ConnCard() {
     desc: p.desc || undefined,
     title: p.detail,
   }));
-  if (serial.port && !portOptions.some((o) => o.value === serial.port)) {
-    portOptions.unshift({ value: serial.port, label: serial.port });
-  }
   /* 标准波特率之外的自定义值也要出现在下拉里，否则切回下拉模式会显示成空 */
   const baudOptions: Option[] = BAUDS.map((b) => ({ value: b, label: b }));
   if (serial.baud && !BAUDS.includes(serial.baud)) {
@@ -126,6 +123,7 @@ export function ConnCard() {
                 value={serial.port}
                 onChange={(v) => patchParams(active.id, 'serial', { port: v })}
                 options={portOptions}
+                missingText=" (无效)"
               />
               <IconButton icon={<RefreshIcon />} title="刷新串口列表" onClick={refreshPorts} />
             </div>

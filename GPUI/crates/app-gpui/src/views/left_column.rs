@@ -14,6 +14,7 @@ use serialtools_core::types::{ConnStatus, NetMode, Tab};
 use crate::components::{
     switch_row_cfg_end, switch_row_cfg_end_extra, Card, HintExt as _, StButton, SwitchRow,
 };
+use crate::icons;
 use crate::model::AppModel;
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -23,7 +24,24 @@ use crate::views::widgets::{self, field_row, hint, input_field, number_field};
 pub fn render_left_column(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let app = model.read(cx);
     let Some(session) = app.active() else {
-        return crate::layout::placeholder("连接参数", cx);
+        let theme = cx.design();
+        return div()
+            .id("left-empty")
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .h_full()
+            .w_full()
+            .child(icons::empty_drawer(48.).text_color(theme.colors.dim_2))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.colors.dim)
+                    .child("请先添加一个接口"),
+            )
+            .into_any_element();
     };
     let id = session.id.clone();
     let tab = session.tab;

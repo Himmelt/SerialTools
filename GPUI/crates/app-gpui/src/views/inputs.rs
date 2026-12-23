@@ -88,20 +88,18 @@ pub fn newline_options() -> Vec<SelectOption> {
     ]
 }
 
-/// 每个会话对应一个端口的候选（端口列表刷新时重建）。
-pub fn port_options(list: &[serialtools_core::PortItem], current: &str) -> Vec<SelectOption> {
-    let mut out: Vec<SelectOption> = list
-        .iter()
+/// 串口下拉的候选：只列出系统实际枚举到的端口。
+///
+/// 配置里保存但已不存在的端口不混进候选列表；触发框会通过
+/// [`StSelectState::set_missing_suffix`] 继续显示当前配置并追加灰色「(无效)」。
+pub fn port_options(list: &[serialtools_core::PortItem]) -> Vec<SelectOption> {
+    list.iter()
         .map(|p| {
             // 口名当主文字，设备友好名作为灰色说明跟在后面：
             // 列表里是「COM1  HHD Software Bridged Serial Port」，选中后触发框里只有「COM1」。
             SelectOption::new(p.name.clone(), p.name.clone()).desc(p.desc.clone())
         })
-        .collect();
-    if !current.trim().is_empty() && !out.iter().any(|o| o.value.as_ref() == current) {
-        out.insert(0, SelectOption::simple(current));
-    }
-    out
+        .collect()
 }
 
 /// 波特率候选：标准值之外，当前会话的自定义值也要在候选里
@@ -214,6 +212,8 @@ impl Inputs {
         let conn_locked = Rc::new(Cell::new(false));
         let send_enc_locked = Rc::new(Cell::new(false));
         let preset_enc_locked = Rc::new(Cell::new(false));
+        let port = new_select_state(Vec::new(), None, Some(conn_locked.clone()), cx);
+        port.update(cx, |state, cx| state.set_missing_suffix(Some(" (无效)"), cx));
 
         Self {
             draft,
@@ -237,7 +237,7 @@ impl Inputs {
             preset_enc_locked: preset_enc_locked.clone(),
             preset_card_bounds: Rc::new(Cell::new(Bounds::default())),
             preset_row_bounds: Rc::new(RefCell::new(Vec::new())),
-            port: new_select_state(Vec::new(), None, Some(conn_locked.clone()), cx),
+            port,
             baud: new_select_state(baud_options(""), None, Some(conn_locked.clone()), cx),
             data_bits: new_select_state(data_bit_options(), None, Some(conn_locked.clone()), cx),
             parity: new_select_state(parity_options(), None, Some(conn_locked.clone()), cx),
@@ -329,25 +329,26 @@ mod tests {
     use super::{local_ip_options, port_options};
 
     #[test]
-    fn port_options_prepend_current_when_missing() {
+    fn port_options_only_list_real_ports() {
         let list = vec![serialtools_core::PortItem {
             name: "COM1".into(),
             desc: String::new(),
             detail: String::new(),
         }];
-        let options = port_options(&list, "COM9");
-        assert_eq!(&*options[0].value, "COM9");
-        assert_eq!(&*options[1].value, "COM1");
+        // 配置里保存的 COM9 已不存在：候选里只保留真实端口，旧值不出现在列表里。
+        let options = port_options(&list);
+        assert_eq!(options.len(), 1);
+        assert_eq!(&*options[0].value, "COM1");
     }
 
     #[test]
-    fn port_options_keep_current_when_present() {
+    fn port_options_keep_desc_for_real_port() {
         let list = vec![serialtools_core::PortItem {
             name: "COM1".into(),
             desc: "USB-SERIAL".into(),
             detail: String::new(),
         }];
-        let options = port_options(&list, "COM1");
+        let options = port_options(&list);
         assert_eq!(options.len(), 1);
         // 主文字只有口名，友好名是灰色说明
         assert_eq!(&*options[0].label, "COM1");

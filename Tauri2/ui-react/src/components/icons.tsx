@@ -121,3 +121,22 @@ export function EditIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+/** 空抽屉（没有接口会话时的空状态图标，与 GPUI 的 empty-drawer.svg 同源）。 */
+export function EmptyDrawerIcon({ className }: IconProps) {
+  return (
+    <svg
+      {...base}
+      className={className}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 5.75h16a.75.75 0 0 1 .75.75v2.5a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V6.5A.75.75 0 0 1 4 5.75Z" />
+      <path d="M5.25 9.75V18A1.5 1.5 0 0 0 6.75 19.5h10.5A1.5 1.5 0 0 0 18.75 18V9.75" />
+      <path d="M9.25 13h5.5" />
+    </svg>
+  );
+}

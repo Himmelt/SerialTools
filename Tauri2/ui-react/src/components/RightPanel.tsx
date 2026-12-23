@@ -158,6 +158,7 @@ function ItemRow({
           <IconButton
             icon={<DeleteIcon />}
             title={kind === 'preset' ? '删除此预设' : '删除'}
+            danger
             onClick={guard(() => onDelete?.())}
           />
         </div>

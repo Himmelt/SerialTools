@@ -105,6 +105,8 @@ pub struct StSelectState {
     open: bool,
     /// 未选中时的占位文字。
     placeholder: SharedString,
+    /// 当前值不在候选里时，仍显示当前值并在后面追加这段灰色提示（如「 (无效)」）。
+    missing_suffix: Option<SharedString>,
     /// 禁用标记：连接中 / 已连接时禁止改连接参数；`None` 表示始终可用。
     disabled: Option<Rc<Cell<bool>>>,
     /// 键盘高亮项下标（菜单展开时有效）。
@@ -139,6 +141,7 @@ impl StSelectState {
                 selected: selected.map(SharedString::from),
                 open: false,
                 placeholder: "请选择...".into(),
+                missing_suffix: None,
                 disabled,
                 highlight: 0,
                 bounds: Cell::new(Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.)))),
@@ -171,6 +174,28 @@ impl StSelectState {
         self.selected = Some(value.clone());
         self.highlight = self.selected_index().unwrap_or(0);
         cx.notify();
+    }
+
+    /// 配置「当前值不在候选里」时显示的灰色后缀（如「 (无效)」）。
+    pub fn set_missing_suffix(&mut self, suffix: Option<&str>, cx: &mut Context<Self>) {
+        let next = suffix.map(SharedString::from);
+        if self.missing_suffix == next {
+            return;
+        }
+        self.missing_suffix = next;
+        cx.notify();
+    }
+
+    /// 当前值不在候选列表里，但需要继续显示时返回它（不含后缀）。
+    fn missing_value(&self) -> Option<SharedString> {
+        if self.selected_index().is_some() {
+            return None;
+        }
+        self.missing_suffix.as_ref()?;
+        self.selected
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
     }
 
     /// 收起菜单（切换会话、连接状态变化时复位）。
@@ -382,8 +407,43 @@ impl Render for StSelectState {
         }
 
         let selected = self.selected_label();
-        let display = selected.clone().unwrap_or_else(|| self.placeholder.clone());
+        let missing_value = self.missing_value();
+        let has_value = selected.is_some() || missing_value.is_some();
         let entity_id = cx.entity_id();
+
+        let label = if let Some(value) = missing_value {
+            let suffix = self.missing_suffix.clone().unwrap_or_default();
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .truncate()
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.colors.dim)
+                        .child(suffix),
+                )
+        } else {
+            let display = selected.unwrap_or_else(|| self.placeholder.clone());
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .child(display)
+        };
 
         let trigger = div()
             .id(("select-trigger", entity_id))
@@ -404,7 +464,7 @@ impl Render for StSelectState {
                 theme.colors.hairline
             })
             .text_size(px(font::SIZE))
-            .text_color(if selected.is_some() {
+            .text_color(if has_value {
                 theme.colors.text
             } else {
                 theme.colors.dim
@@ -423,15 +483,7 @@ impl Render for StSelectState {
                 let entity = cx.entity();
                 move |bounds, _, cx| entity.update(cx, |state, _| state.bounds.set(bounds))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(display),
-            )
+            .child(label)
             .child(
                 icons::chevron_down(12.)
                     .flex_none()

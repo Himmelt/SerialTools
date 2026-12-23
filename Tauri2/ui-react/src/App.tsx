@@ -5,6 +5,7 @@ import { LogPanel } from './components/LogPanel';
 import { RightPanel } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { EmptyDrawerIcon } from './components/icons';
 import { ConfirmDialog } from './components/ui';
 import { api } from './ipc';
 import { StoreProvider, useStore } from './store';
@@ -195,11 +196,18 @@ function Shell() {
         ) : (
           <>
             <div className="col left">
-              <div className="page">
-                <ConnCard />
-                <RecvCard />
-                <SendCard />
-              </div>
+              {active ? (
+                <div className="page">
+                  <ConnCard />
+                  <RecvCard />
+                  <SendCard />
+                </div>
+              ) : (
+                <div className="page left-empty">
+                  <EmptyDrawerIcon />
+                  <div className="hint">请先添加一个接口</div>
+                </div>
+              )}
             </div>
             <div className="gutter" title="拖动调整左栏宽度" onPointerDown={startResize('left')} />
             <LogPanel />
