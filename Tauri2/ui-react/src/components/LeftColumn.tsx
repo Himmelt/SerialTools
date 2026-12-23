@@ -262,9 +262,6 @@ export function ConnCard() {
           {net.mode === 'tcp-server' && !net.host.trim() && (
             <div className="hint">未填主机时监听所有网卡（0.0.0.0）</div>
           )}
-          {net.mode === 'tcp-client' && (
-            <div className="hint">本地 IP / 端口用于指定出口地址，留空或 0 表示由系统自动选择。</div>
-          )}
         </div>
       )}
 

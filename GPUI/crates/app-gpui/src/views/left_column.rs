@@ -255,12 +255,6 @@ fn conn_card(
         if net.mode == NetMode::TcpServer && net.host.trim().is_empty() {
             body = body.child(hint("未填主机时监听所有网卡（0.0.0.0）", cx));
         }
-        if net.mode == NetMode::TcpClient {
-            body = body.child(hint(
-                "本地 IP / 端口用于指定出口地址，留空或 0 表示由系统自动选择。",
-                cx,
-            ));
-        }
     }
 
     let m_open = model.clone();
