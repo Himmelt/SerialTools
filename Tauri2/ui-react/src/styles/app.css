@@ -67,18 +67,17 @@ body {
 .io-stats i { font-style: normal; color: var(--dim-2); margin: 0 5px; }
 
 .tb-btn {
-  width: 34px; height: var(--titlebar-h);
-  padding: 4px 0;
-  border: 0; background: transparent; color: var(--dim);
-  /* 悬浮底色只绘制在内容区，上下留白，不盖住标题栏下方分割线 */
-  background-clip: content-box;
+  width: 34px; height: 34px;
+  padding: 0;
+  border: 0; border-radius: 50%;
+  background: transparent; color: var(--dim);
   cursor: pointer; font-size: 13px;
   display: grid; place-items: center;
 }
 .tb-btn:hover { background-color: var(--hover); color: var(--text); }
-/* 窗口控制：三个按钮加宽并紧挨在一起 */
+/* 窗口控制：三个按钮加宽、紧挨在一起，悬浮底色铺满整条标题栏高度（直角、不留白边） */
 .win-controls { display: flex; align-self: stretch; }
-.win-controls .tb-btn { width: 46px; }
+.win-controls .tb-btn { width: 46px; height: 100%; padding: 0; border-radius: 0; background-clip: border-box; }
 .tb-btn.winbtn.close:hover { background-color: #e81123; color: #fff; }
 /* 标题栏侧栏开关图标 */
 .panel-icon { width: 18px; height: 18px; display: block; }
@@ -238,7 +237,7 @@ body {
 .sess.add .ico { background: transparent; }
 .sess.add:hover { color: var(--text); border-color: var(--accent); background: var(--hover); }
 
-.side-bottom { padding: 0; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 2px; }
+.side-bottom { padding: 8px 0 0; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 2px; }
 
 /* 收起态：只留图标，标题一起隐藏 */
 .layout[data-side="collapsed"] .side .card-h,

@@ -41,16 +41,12 @@ const BAR_GAP: Pixels = px(12.);
 /// 标题栏左侧留白（Tauri2 `.titlebar { padding: 0 0 0 14px }`）。
 const BAR_PADDING_LEFT: Pixels = px(14.);
 
-/// 工具按钮宽度（Tauri2 `.tb-btn { width: 34px }`）。
+/// 工具按钮尺寸（Tauri2 `.tb-btn { width: 34px; height: 34px; border-radius: 50% }`）：
+/// 正方形 + 圆形悬浮底色，在 48px 标题栏里垂直居中。
 const TOOL_BUTTON_WIDTH: Pixels = px(34.);
 
 /// 窗口控制按钮宽度（Tauri2 `.win-controls .tb-btn { width: 46px }`）。
 const CONTROL_WIDTH: Pixels = px(46.);
-
-/// 按钮内容区高度（Tauri2 `.tb-btn { height: 48px; padding: 4px 0 }` +
-/// `background-clip: content-box`）：悬浮底色只画在中间这段 40px，
-/// 上下各留 4px，不盖住标题栏下方的分割线。
-const BUTTON_HEIGHT: Pixels = px(40.);
 
 /// 分隔线高度（Tauri2 `.tb-sep { height: 20px }`）。
 const SEPARATOR_HEIGHT: Pixels = px(20.);
@@ -207,14 +203,6 @@ pub fn render_title_bar<H: TitleBarHost>(
             icons::keyboard(18.),
             on_shortcuts,
         ))
-        .child(tool_button(
-            "title-bar-toggle-right",
-            !right_collapsed,
-            "折叠 / 展开右栏",
-            colors,
-            icons::panel_right(18.),
-            on_toggle_right,
-        ))
         .when(show_theme, |this| {
             this.child(tool_button(
                 "title-bar-toggle-theme",
@@ -225,6 +213,15 @@ pub fn render_title_bar<H: TitleBarHost>(
                 on_toggle_theme,
             ))
         })
+        // 右栏折叠：放在主题按钮右侧（与 Tauri2 顺序一致：快捷键 → 主题 → 右栏）
+        .child(tool_button(
+            "title-bar-toggle-right",
+            !right_collapsed,
+            "折叠 / 展开右栏",
+            colors,
+            icons::panel_right(18.),
+            on_toggle_right,
+        ))
         // 分隔线（Tauri2 `.tb-sep`）
         .child(
             div()
@@ -415,7 +412,8 @@ where
         .id(id)
         .group(id)
         .w(TOOL_BUTTON_WIDTH)
-        .h(BUTTON_HEIGHT)
+        .h(TOOL_BUTTON_WIDTH)
+        .rounded(px(17.))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -462,7 +460,7 @@ where
         .id(id)
         .group(id)
         .w(CONTROL_WIDTH)
-        .h(BUTTON_HEIGHT)
+        .h_full()
         .flex_shrink_0()
         .flex()
         .items_center()

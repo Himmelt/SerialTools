@@ -169,19 +169,19 @@ export function TitleBar() {
       </button>
       <button
         type="button"
-        className={`tb-btn ${!settings.rightCollapsed ? 'on' : ''}`}
-        title={settings.rightCollapsed ? '展开右侧栏（Ctrl+\）' : '收起右侧栏（Ctrl+\）'}
-        onClick={() => updateSettings({ rightCollapsed: !settings.rightCollapsed })}
-      >
-        <PanelRightIcon />
-      </button>
-      <button
-        type="button"
         className="tb-btn"
         title={THEME_TITLE[settings.theme]}
         onClick={() => updateSettings({ theme: THEME_NEXT[settings.theme] })}
       >
         {settings.theme === 'light' ? <SunIcon /> : settings.theme === 'dark' ? <MoonIcon /> : <AutoIcon />}
+      </button>
+      <button
+        type="button"
+        className={`tb-btn ${!settings.rightCollapsed ? 'on' : ''}`}
+        title={settings.rightCollapsed ? '展开右侧栏（Ctrl+\\）' : '收起右侧栏（Ctrl+\\）'}
+        onClick={() => updateSettings({ rightCollapsed: !settings.rightCollapsed })}
+      >
+        <PanelRightIcon />
       </button>
       <span className="tb-sep" />
       <div className="win-controls">

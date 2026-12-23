@@ -122,6 +122,7 @@ pub fn render_sidebar(
         .flex_col()
         .flex_none()
         .gap(px(LIST_GAP))
+        .pt(px(8.))
         .border_t_1()
         .border_color(theme.colors.hairline)
         .child({

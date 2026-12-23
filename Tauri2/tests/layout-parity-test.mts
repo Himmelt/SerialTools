@@ -127,9 +127,9 @@ check('列表行距：两端都是 2px', () => {
   assert.equal(rustConst(sidebarRs, 'LIST_GAP'), 2);
 });
 
-check('侧栏列表与底部：不再自带内边距', () => {
+check('侧栏列表不带内边距；底部与分隔线之间留 8px 上边距', () => {
   assert.equal(decl(block(css, '.sess-list'), 'padding'), '0');
-  assert.equal(decl(block(css, '.side-bottom'), 'padding'), '0');
+  assert.equal(decl(block(css, '.side-bottom'), 'padding'), '8px 0 0');
   assert.equal(decl(block(css, '.side-bottom'), 'gap'), '2px');
 });
 
