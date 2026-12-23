@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/core", "crates/app-gpui"]
+members = ["Core", "GPUI/crates/app-gpui", "Tauri2/src-tauri"]
+default-members = ["Core", "GPUI/crates/app-gpui"]
 resolver = "2"
 
 [workspace.package]

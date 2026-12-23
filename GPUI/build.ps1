@@ -41,7 +41,7 @@ else {
 
 # 2) 构建
 $profile = if ($Release) { 'release' } else { 'debug' }
-$cargoArgs = @('build')
+$cargoArgs = @('build', '-p', 'serialtools-gpui')
 if ($Release) { $cargoArgs += '--release' }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) {

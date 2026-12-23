@@ -22,9 +22,3 @@ if-addrs = "0.13"
 [target.'cfg(windows)'.dependencies]
 # 查串口设备的友好名称（SetupAPI）：虚拟串口等 serialport 认不出的设备靠它补描述
 windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation"] }
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-strip = true

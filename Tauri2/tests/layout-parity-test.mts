@@ -27,7 +27,7 @@ const sidebarRs = read('GPUI/crates/app-gpui/src/views/sidebar.rs');
 const leftColRs = read('GPUI/crates/app-gpui/src/views/left_column.rs');
 const settingsRs = read('GPUI/crates/app-gpui/src/views/settings_page.rs');
 const inputsRs = read('GPUI/crates/app-gpui/src/views/inputs.rs');
-const paneRs = read('GPUI/crates/core/src/types.rs');
+const paneRs = read('Core/src/types.rs');
 const typesTs = read('Tauri2/ui-react/src/types.ts');
 
 /** 取某个选择器规则块的内容（只认真正是规则头的那个匹配）。 */
@@ -415,7 +415,7 @@ check('发送卡：定时发送与间隔同行、自动重连在最后一行，�
 
 check('串口描述：两端的友好名称查询实现逐字一致', () => {
   const tauriPorts = read('Tauri2/src-tauri/src/win_ports.rs');
-  const gpuiPorts = read('GPUI/crates/core/src/win_ports.rs');
+  const gpuiPorts = read('Core/src/win_ports.rs');
   assert.equal(
     gpuiPorts,
     tauriPorts,
