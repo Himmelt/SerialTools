@@ -1,0 +1,170 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [[ "${tag}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-tauri:
+    needs: meta
+    if: needs.meta.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Tauri2/ui-react/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri
+          workspaces: '. -> target'
+
+      - uses: actions/cache@v4
+        id: node_modules
+        with:
+          path: Tauri2/ui-react/node_modules
+          key: ${{ runner.os }}-node22-${{ hashFiles('Tauri2/ui-react/package-lock.json', 'Tauri2/ui-react/package.json') }}
+
+      - name: Install frontend dependencies
+        if: steps.node_modules.outputs.cache-hit != 'true'
+        working-directory: Tauri2/ui-react
+        shell: pwsh
+        run: npm.cmd ci --registry=https://registry.npmjs.org/ --replace-registry-host=always --no-audit --no-fund
+
+      - name: Use crates.io instead of repo mirror
+        shell: pwsh
+        run: |
+          if (Test-Path .cargo/config.toml) { Remove-Item -Force .cargo/config.toml }
+
+      - name: Build Tauri shell
+        shell: pwsh
+        run: .\build.ps1 -Release -App tauri
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tauri-exe
+          path: dist/serialtools-tauri.exe
+          if-no-files-found: error
+
+  build-gpui:
+    needs: meta
+    if: needs.meta.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui
+          workspaces: '. -> target'
+
+      - name: Use crates.io instead of repo mirror
+        shell: pwsh
+        run: |
+          if (Test-Path .cargo/config.toml) { Remove-Item -Force .cargo/config.toml }
+
+      - name: Build GPUI shell
+        shell: pwsh
+        run: .\build.ps1 -Release -App gpui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-exe
+          path: dist/serialtools-gpui.exe
+          if-no-files-found: error
+
+  release:
+    needs: [meta, build-tauri, build-gpui]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Rename assets and generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          mv dist/serialtools-tauri.exe "dist/SerialTools-${version}-win-x64-tauri.exe"
+          mv dist/serialtools-gpui.exe "dist/SerialTools-${version}-win-x64-gpui.exe"
+          (cd dist && sha256sum *.exe > SHA256SUMS.txt)
+
+      - name: Generate release notes from commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${{ needs.meta.outputs.version }}"
+          prev=""
+          if git rev-parse -q --verify "${tag}^" >/dev/null; then
+            prev="$(git tag --merged "${tag}^" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          fi
+          {
+            echo "## 更新内容"
+            echo
+            if [ -n "${prev}" ]; then
+              git log --no-merges --pretty=format:'- %s (%h)' "${prev}..${tag}"
+            else
+              git log --no-merges --pretty=format:'- %s (%h)' "${tag}"
+            fi
+            echo
+            echo
+            echo "## 下载"
+            echo
+            echo "- 通用版（Tauri / 需要 WebView2）：\`SerialTools-${version}-win-x64-tauri.exe\`"
+            echo "- 原生版（GPUI / Direct3D 11）：\`SerialTools-${version}-win-x64-gpui.exe\`"
+            echo
+            echo "文件校验见 \`SHA256SUMS.txt\`。"
+          } > release-notes.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: SerialTools ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: |
+            dist/SerialTools-*.exe
+            dist/SHA256SUMS.txt
+          overwrite_files: true
+          fail_on_unmatched_files: true
