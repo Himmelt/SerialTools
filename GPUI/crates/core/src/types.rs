@@ -259,6 +259,8 @@ pub struct RecvOptions {
     pub paused: bool,
     /// 自动换行；关闭时超长行水平滚动
     pub wrap: bool,
+    /// 用标签显示不可见字符（随会话）
+    pub invis: bool,
 }
 
 impl Default for RecvOptions {
@@ -270,6 +272,7 @@ impl Default for RecvOptions {
             encoding: "utf-8".into(),
             paused: false,
             wrap: true,
+            invis: false,
         }
     }
 }

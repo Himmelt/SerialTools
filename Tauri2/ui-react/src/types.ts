@@ -77,6 +77,8 @@ export interface RecvOptions {
   paused: boolean;
   /** 自动换行；关闭时超长行水平滚动 */
   wrap: boolean;
+  /** 用 CR/LF 等标签显示不可见字符（随会话） */
+  invis: boolean;
 }
 
 export interface SendOptions {

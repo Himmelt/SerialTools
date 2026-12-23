@@ -28,11 +28,10 @@ use crate::views::{util, widgets};
 pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
-    let Some(session) = app.active() else {
-        return div().into_any_element();
-    };
-    let sid = session.id.clone();
-    let presets = session.presets.clone();
+    let active = app.active();
+    let sid = active.map(|s| s.id.clone()).unwrap_or_default();
+    let presets = active.map(|s| s.presets.clone()).unwrap_or_default();
+    let no_session = sid.is_empty();
     let checked_count = presets.iter().filter(|p| p.checked).count();
     let total = presets.len();
     // 历史条目拖到这张卡上方时给个描边反馈
@@ -57,7 +56,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                 "preset-add",
                 crate::icons::add(16.),
                 false,
-                false,
+                no_session,
                 cx,
                 move |_, _, cx| {
                     m_toggle_form.update(cx, |m, cx| m.open_preset_form(cx));
@@ -142,6 +141,7 @@ pub fn render_presets(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                             StButton::new("preset-send-all")
                                 .primary()
                                 .wide()
+                                .disabled(no_session)
                                 .label("一键发送勾选项")
                                 .hint("发送所有已勾选的预设")
                                 .on_click(move |_, _, cx| {
@@ -678,11 +678,10 @@ enum RowKind {
 pub fn render_history(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
-    let Some(session) = app.active() else {
-        return div().into_any_element();
-    };
-    let sid = session.id.clone();
-    let history = session.history.clone();
+    let active = app.active();
+    let sid = active.map(|s| s.id.clone()).unwrap_or_default();
+    let no_session = sid.is_empty();
+    let history = active.map(|s| s.history.clone()).unwrap_or_default();
     let count = history.len();
 
     let m_clear = model.clone();
@@ -720,9 +719,10 @@ pub fn render_history(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -
                 .gap(px(10.))
                 .flex_none()
                 .child(widgets::card_title("历史发送", cx))
-                .child(widgets::text_button(
+                .child(widgets::text_button_with(
                     "history-clear",
                     "清空历史",
+                    no_session,
                     cx,
                     move |_, _, cx| {
                         m_clear.update(cx, |m, cx| m.clear_history(cx));

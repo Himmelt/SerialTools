@@ -643,10 +643,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addSession = useCallback(() => {
     const n = sessionsRef.current.length + 1;
-    /* 新实例继承「默认预设」模板，之后各自独立维护 */
-    const s = makeSession(`接口 ${n}`, 'serial', undefined, undefined, {
-      presets: settingsRef.current.presets,
-    });
+    /* 新实例从空白配置开始：预设与历史都为空，之后各自独立维护 */
+    const s = makeSession(`接口 ${n}`, 'serial');
     setSessions((prev) => [...prev, s]);
     setActiveId(s.id);
     setPage('session');

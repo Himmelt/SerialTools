@@ -30,34 +30,6 @@ enum SwitchAlign {
     End,
 }
 
-/// 「标签 + 开关」一行（`.sw`）。
-///
-/// 排布默认是**标签在左、开关紧跟其后**；同组开关用
-/// [`crate::views::widgets::switch_label_width`] 算一个共用的标签宽度，
-/// 开关才会整齐地排在同一个位置。
-///
-/// `on_change` 是受控回调：拿到想要的新值后写回状态并 `cx.notify()`。
-pub fn switch_row(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    checked: bool,
-    cx: &App,
-    on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
-) -> impl IntoElement {
-    switch_row_cfg(
-        SwitchRow {
-            id: id.into(),
-            label: label.into(),
-            checked,
-            disabled: false,
-            label_width: None,
-            tip: None,
-        },
-        cx,
-        on_change,
-    )
-}
-
 /// 一行「标签 + 开关」的配置。
 pub struct SwitchRow {
     pub id: ElementId,

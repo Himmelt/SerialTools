@@ -140,3 +140,4 @@ export function EmptyDrawerIcon({ className }: IconProps) {
     </svg>
   );
 }
+

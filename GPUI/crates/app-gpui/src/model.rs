@@ -850,7 +850,8 @@ impl AppModel {
     pub fn add_session(&mut self, cx: &mut Context<Self>) {
         let name = format!("接口 {}", self.next_session_no);
         self.next_session_no += 1;
-        let s = make_session(&name, &self.settings.presets);
+        // 新实例从空白配置开始：预设与历史都为空。
+        let s = make_session(&name, &[]);
         let id = s.id.clone();
         self.sessions.push(s);
         self.active_id = id;

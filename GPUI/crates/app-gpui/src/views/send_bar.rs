@@ -19,12 +19,11 @@ use crate::views::inputs::Inputs;
 pub fn render_send_bar(model: &Entity<AppModel>, inputs: &Rc<Inputs>, cx: &App) -> AnyElement {
     let theme = cx.design();
     let app = model.read(cx);
-    let Some(session) = app.active() else {
-        return div().into_any_element();
-    };
-    let id = session.id.clone();
-    let (rx, tx) = app.io_stats(&id, cx);
-    let paused = session.recv.paused;
+    let active = app.active();
+    let (rx, tx) = active
+        .map(|session| app.io_stats(&session.id, cx))
+        .unwrap_or((0, 0));
+    let paused = active.map(|session| session.recv.paused).unwrap_or(false);
     // 快捷键可在设置页改，提示文案跟着当前绑定走（为空则只留动作名）
     let shortcuts = &app.settings().shortcuts;
     let send_combo = shortcuts

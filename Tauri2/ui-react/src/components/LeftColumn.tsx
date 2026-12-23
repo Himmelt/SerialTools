@@ -971,9 +971,6 @@ export function ConfigPage() {
               <section className="cfg-sec">
                 <h5>显示</h5>
                 <SliderRow label="日志字号" value={settings.logFontSize} min={10} max={20} step={0.5} unit="px" onChange={(n) => set({ logFontSize: n })} />
-                <div className="sw-grid">
-                  <Switch checked={settings.invis} onChange={(v) => set({ invis: v })} label="显示不可见字符" />
-                </div>
               </section>
               <section className="cfg-sec">
                 <h5>标签配色</h5>

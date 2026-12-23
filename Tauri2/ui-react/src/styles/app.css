@@ -251,7 +251,7 @@ body {
 .page { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; flex: 1; }
 .left-empty {
   align-items: center; justify-content: center; gap: 10px;
-  color: var(--dim);
+  flex: 1; color: var(--dim);
 }
 .left-empty svg { width: 48px; height: 48px; display: block; color: var(--dim-2); }
 .left-empty .hint { font-size: 12.5px; }

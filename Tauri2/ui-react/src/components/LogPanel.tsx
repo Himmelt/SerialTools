@@ -117,7 +117,14 @@ const OVERSCAN = 16;
 
 export function LogPanel() {
   const { active, settings, updateSettings, patchSession, sendDraft, clearLog, toggleRecord, toast } = useStore();
-  const invis = settings.invis;
+  const recv = active?.recv;
+  const wrap = recv?.wrap ?? true;
+  const ts = recv?.ts ?? true;
+  const invis = recv?.invis ?? false;
+  const paused = recv?.paused ?? false;
+  const pendingCount = active?.pendingCount ?? 0;
+  const draft = active?.draft ?? '';
+  const recPath = active?.recPath;
   const [query, setQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
@@ -134,6 +141,16 @@ export function LogPanel() {
   const scrollRaf = useRef(0);
 
   useEffect(() => setHeight(settings.sendHeight), [settings.sendHeight]);
+
+  /* 切换 / 新增 / 关闭会话时，搜索与筛选回到默认值（工具栏配置随会话） */
+  useEffect(() => {
+    setQuery('');
+    setCaseSensitive(false);
+    setWholeWord(false);
+    setUseRegex(false);
+    setFilterOn(false);
+    stick.current = true;
+  }, [active?.id]);
 
   /* 视口高度随窗口/分栏拖动变化，用 ResizeObserver 跟踪 */
   useEffect(() => {
@@ -195,6 +212,18 @@ export function LogPanel() {
   const togglePause = () => {
     if (!active) return;
     patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, paused: !s.recv.paused } }));
+  };
+  const toggleWrap = () => {
+    if (!active) return;
+    patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, wrap: !s.recv.wrap } }));
+  };
+  const toggleInvis = () => {
+    if (!active) return;
+    patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, invis: !s.recv.invis } }));
+  };
+  const toggleTs = () => {
+    if (!active) return;
+    patchSession(active.id, (s) => ({ ...s, recv: { ...s.recv, ts: !s.recv.ts } }));
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -267,10 +296,10 @@ export function LogPanel() {
   const visible = useMemo(() => {
     const all = lines.map((line) => ({ line }));
     if (q && filterOn && searchRe) {
-      return all.filter(({ line }) => matchLine(body(line, !!active?.recv.hex)));
+      return all.filter(({ line }) => matchLine(body(line, !!recv?.hex)));
     }
     return all;
-  }, [lines, q, filterOn, searchRe, active?.recv.hex]);
+  }, [lines, q, filterOn, searchRe, recv?.hex]);
 
   /* 搜索过滤变化时回到顶部，避免停在过滤后已不存在的位置 */
   useEffect(() => {
@@ -344,8 +373,6 @@ export function LogPanel() {
     window.addEventListener('pointerup', onUp);
   };
 
-  if (!active) return null;
-
   return (
     <div className="col mid">
       <div className="toolbar">
@@ -355,6 +382,7 @@ export function LogPanel() {
               className="input"
               placeholder="搜索..."
               value={query}
+              disabled={!active}
               onChange={(e) => setQuery(e.target.value)}
             />
             <div className="search-toggles">
@@ -388,16 +416,17 @@ export function LogPanel() {
             type="button"
             className={`ibtn ${filterOn ? 'on' : ''}`}
             title="筛选：开启后只显示匹配的行"
-            disabled={!q}
+            disabled={!active || !q}
             onClick={() => setFilterOn((v) => !v)}
           >
             <FilterIcon />
           </button>
           <button
             type="button"
-            className={`ibtn ${active.recv.wrap ? 'on' : ''}`}
+            className={`ibtn ${wrap ? 'on' : ''}`}
             title="自动换行：关闭时超长行水平滚动"
-            onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, wrap: !s2.recv.wrap } }))}
+            disabled={!active}
+            onClick={toggleWrap}
           >
             <WrapIcon />
           </button>
@@ -405,58 +434,79 @@ export function LogPanel() {
             type="button"
             className={`ibtn ${invis ? 'on' : ''}`}
             title="显示不可见字符（收发共用：CR/LF/TAB 等）"
-            onClick={() => updateSettings({ invis: !invis })}
+            disabled={!active}
+            onClick={toggleInvis}
           >
             <InvisIcon />
           </button>
           <button
             type="button"
-            className={`ibtn ${active.recv.ts ? 'on' : ''}`}
+            className={`ibtn ${ts ? 'on' : ''}`}
             title="显示时间戳"
-            onClick={() => patchSession(active.id, (s2) => ({ ...s2, recv: { ...s2.recv, ts: !s2.recv.ts } }))}
+            disabled={!active}
+            onClick={toggleTs}
           >
             <ClockIcon />
           </button>
-          {active.recv.paused && active.pendingCount > 0 && (
-            <span className="pause-info">已暂停 · {active.pendingCount} 条待显示</span>
+          {paused && pendingCount > 0 && (
+            <span className="pause-info">已暂停 · {pendingCount} 条待显示</span>
           )}
         </div>
         <div className="toolbar-row actions">
           <button
             type="button"
-            className={`ibtn ${active.recv.paused ? 'on' : ''}`}
+            className={`ibtn ${paused ? 'on' : ''}`}
             title="暂停 / 继续显示（Ctrl+P）；数据仍会接收，恢复后补齐"
+            disabled={!active}
             onClick={togglePause}
           >
-            {active.recv.paused ? <PlayIcon /> : <PauseIcon />}
+            {paused ? <PlayIcon /> : <PauseIcon />}
           </button>
           <button
             type="button"
             className="ibtn"
             title="用系统关联程序打开自动记录的日志文件"
+            disabled={!active}
             onClick={() => void revealLog()}
           >
             <ViewIcon />
           </button>
-          <button type="button" className="ibtn" title="导出日志到文件" onClick={() => void exportLog()}>
+          <button
+            type="button"
+            className="ibtn"
+            title="导出日志到文件"
+            disabled={!active}
+            onClick={() => void exportLog()}
+          >
             <ExportIcon />
           </button>
           <button
             type="button"
-            className={`ibtn ${active.recPath ? 'on' : ''}`}
-            title={active.recPath ? `停止录制（${active.recPath}）` : '开始录制到独立文件'}
-            onClick={() => void toggleRecord(active.id, settings.recordDirectManual)}
+            className={`ibtn ${recPath ? 'on' : ''}`}
+            title={recPath ? `停止录制（${recPath}）` : '开始录制到独立文件'}
+            disabled={!active}
+            onClick={() => {
+              if (active) void toggleRecord(active.id, settings.recordDirectManual);
+            }}
           >
-            {active.recPath ? <StopIcon /> : <RecordIcon />}
+            {recPath ? <StopIcon /> : <RecordIcon />}
           </button>
-          <button type="button" className="ibtn" title="清空日志（Ctrl+L）" onClick={() => clearLog(active.id)}>
+          <button
+            type="button"
+            className="ibtn"
+            title="清空日志（Ctrl+L）"
+            disabled={!active}
+            onClick={() => {
+              if (active) clearLog(active.id);
+            }}
+          >
             <ClearIcon />
           </button>
         </div>
       </div>
 
       <div
-        className={`logs ${active.recv.wrap ? '' : 'nowrap'}`}
+        className={`logs ${wrap ? '' : 'nowrap'}`}
         ref={logsRef}
         style={{ fontSize: settings.logFontSize, '--ln-lh': `${lineH}px` } as React.CSSProperties}
         onScroll={(e) => {
@@ -482,7 +532,7 @@ export function LogPanel() {
         {vlist.topPad > 0 && <div style={{ height: vlist.topPad }} aria-hidden />}
         {visible.slice(vlist.start, vlist.end).map(({ line: l }) => (
           <div key={l.id} className={`ln ${l.dir}`}>
-            <span className="ts">{active.recv.ts ? fmtTs(l.ts) : ''}</span>
+            <span className="ts">{ts ? fmtTs(l.ts) : ''}</span>
             <span
               className="tag"
               style={
@@ -497,7 +547,7 @@ export function LogPanel() {
             </span>
             <span className="txt">
               {invis
-                ? [...invisParts(body(l, active.recv.hex)), ...invisParts(l.eol ?? '')].map((seg, i) =>
+                ? [...invisParts(body(l, !!recv?.hex)), ...invisParts(l.eol ?? '')].map((seg, i) =>
                     seg.tag ? (
                       <span
                         key={i}
@@ -523,7 +573,7 @@ export function LogPanel() {
                       <span key={i}>{highlight(seg.text, searchRe ?? null)}</span>
                     )
                   )
-                : highlight(body(l, active.recv.hex) + (l.eol ?? ''), searchRe ?? null)}
+                : highlight(body(l, !!recv?.hex) + (l.eol ?? ''), searchRe ?? null)}
             </span>
           </div>
         ))}
@@ -553,25 +603,35 @@ export function LogPanel() {
       <div className="sendbar" style={{ height }}>
         <textarea
           className="input"
-          value={active.draft}
+          value={draft}
+          disabled={!active}
           placeholder="输入要发送的内容；HEX 发送时用空格分隔，如 AA 55 01 02"
-          onChange={(e) => patchSession(active.id, { draft: e.target.value })}
+          onChange={(e) => {
+            if (active) patchSession(active.id, { draft: e.target.value });
+          }}
           onKeyDown={(e) => {
-            if (comboMatches(e, settings.shortcuts.send)) {
+            if (active && comboMatches(e, settings.shortcuts.send)) {
               e.preventDefault();
               void sendDraft(active.id);
             }
           }}
         />
         <div className="sendopts">
-          <span className="io-stats" title={`${active.name} 收发字节数`}>
-            RX <b>{active.rx}</b>
+          <span className="io-stats" title={active ? `${active.name} 收发字节数` : '暂无接口'}>
+            RX <b>{active?.rx ?? 0}</b>
             <i>·</i>
-            TX <b>{active.tx}</b>
+            TX <b>{active?.tx ?? 0}</b>
           </span>
           <div className="spacer" />
           <span>Ctrl+Enter 发送</span>
-          <button type="button" className="btn primary" onClick={() => void sendDraft(active.id)}>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!active}
+            onClick={() => {
+              if (active) void sendDraft(active.id);
+            }}
+          >
             发送
           </button>
         </div>

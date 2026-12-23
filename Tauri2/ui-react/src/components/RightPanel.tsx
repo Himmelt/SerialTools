@@ -461,7 +461,7 @@ export function RightPanel() {
         <div className="card-h">
           <h4>发送预设</h4>
           {/* 右上角只留一个「新增」图标按钮，说明走悬浮气泡 */}
-          <IconButton icon={<AddIcon />} title="新增预设" onClick={openAdd} />
+          <IconButton icon={<AddIcon />} title="新增预设" disabled={!active} onClick={openAdd} />
         </div>
         <div className="rbody" style={{ '--lbl-w': PRESET_LBL } as CSSProperties}>
           <div className="list" ref={presetListRef}>
@@ -483,7 +483,7 @@ export function RightPanel() {
             ))}
           </div>
           <div className="foot">
-            <button type="button" className="btn primary wide" disabled={sendingAll} onClick={() => void sendAll()}>
+            <button type="button" className="btn primary wide" disabled={sendingAll || !active} onClick={() => void sendAll()}>
               一键发送勾选项
             </button>
             <div className="hint">
@@ -507,7 +507,7 @@ export function RightPanel() {
       >
         <div className="card-h">
           <h4>历史发送</h4>
-          <button type="button" className="btn sm ghost" onClick={clearHistory}>
+          <button type="button" className="btn sm ghost" disabled={!active} onClick={clearHistory}>
             清空历史
           </button>
         </div>

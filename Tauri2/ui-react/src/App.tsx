@@ -203,7 +203,7 @@ function Shell() {
                   <SendCard />
                 </div>
               ) : (
-                <div className="page left-empty">
+                <div className="card grow left-empty">
                   <EmptyDrawerIcon />
                   <div className="hint">请先添加一个接口</div>
                 </div>

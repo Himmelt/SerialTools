@@ -19,7 +19,7 @@ use serialtools_core::types::{
     shortcut_label, style_presets, Settings, ShortcutId, StyleId, ThemeMode,
 };
 
-use crate::components::{switch_row, switch_row_cfg, text_input, Card, StButton, SwitchRow};
+use crate::components::{switch_row_cfg, text_input, Card, StButton, SwitchRow};
 use crate::model::{AppModel, SettingsTab};
 use crate::theme::DesignTheme as _;
 use crate::views::inputs::Inputs;
@@ -676,23 +676,15 @@ fn storage(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> A
 fn log_style(model: &Entity<AppModel>, controls: &SettingsControls, cx: &App) -> AnyElement {
     let settings = model.read(cx).settings().clone();
 
-    let m_invis = model.clone();
-
     let mut content = div().id("cfg-log").flex().flex_col().child(section(
         "显示",
-        vec![
-            slider_row("日志字号", SliderKey::LogFontSize, &settings, controls, cx),
-            switch_row(
-                "cfg-invis",
-                "显示不可见字符",
-                settings.invis,
-                cx,
-                move |v, _, cx| {
-                    m_invis.update(cx, |m, cx| m.update_settings(cx, |s| s.invis = v));
-                },
-            )
-            .into_any_element(),
-        ],
+        vec![slider_row(
+            "日志字号",
+            SliderKey::LogFontSize,
+            &settings,
+            controls,
+            cx,
+        )],
         cx,
     ));
 

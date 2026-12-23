@@ -129,6 +129,7 @@ export function makeSession(
     ts: true,
     encoding: 'utf-8',
     wrap: true,
+    invis: false,
     ...savedRecv,
     /* 重启后不应停留在「暂停显示」状态 */
     paused: false,

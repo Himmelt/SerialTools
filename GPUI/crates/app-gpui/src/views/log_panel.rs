@@ -619,8 +619,6 @@ pub struct LogPanel {
     /// 等宽字体族：由主题提供（`theme::mono_family`），不硬编码，
     /// 这样中文等 CJK 字形的回退策略只需在主题里改一处
     mono_family: SharedString,
-    /// `Settings::invis`：用标签显示不可见字符
-    invis: bool,
     paused: bool,
     /// 与 UTC 的分钟偏移，用于时间戳
     tz_offset_min: i32,
@@ -677,7 +675,6 @@ impl LogPanel {
             buffer,
             inbox,
             _pump: pump,
-            invis: settings.invis,
             settings,
             recv: RecvOptions::default(),
             style,
@@ -810,7 +807,7 @@ impl LogPanel {
             for ix in 0..buffer.len() {
                 if let Some(line) = buffer.get(ix) {
                     max = max.max(row_width(
-                        self.invis,
+                        self.recv.invis,
                         self.recv.hex,
                         self.style.font_size,
                         line,
@@ -822,7 +819,7 @@ impl LogPanel {
             for ix in from..buffer.len() {
                 if let Some(line) = buffer.get(ix) {
                     max = max.max(row_width(
-                        self.invis,
+                        self.recv.invis,
                         self.recv.hex,
                         self.style.font_size,
                         line,
@@ -832,7 +829,7 @@ impl LogPanel {
             for &ix in &outcome.changed {
                 if let Some(line) = buffer.get(ix as usize) {
                     max = max.max(row_width(
-                        self.invis,
+                        self.recv.invis,
                         self.recv.hex,
                         self.style.font_size,
                         line,
@@ -921,12 +918,9 @@ impl LogPanel {
 
     // ── 状态入口 ────────────────────────────────────────────────────────
 
-    /// 应用新的全局设置（字号、配色、密度、行数上限、invis 开关…）。
+    /// 应用新的全局设置（字号、配色、密度、行数上限…）。
     pub fn set_settings(&mut self, settings: &Settings, cx: &mut Context<Self>) {
-        // 不可见字符开关会改写显示文本，行内字节列不再对应同一段文字
-        let text_changed = self.invis != settings.invis;
         self.settings = settings.clone();
-        self.invis = settings.invis;
         let dark = cx.design().dark;
         self.style = RowStyle::new_with_dark(settings, dark);
         self.palette = LogPalette::for_dark(dark);
@@ -940,11 +934,7 @@ impl LogPanel {
             }
             self.list.splice(0..evicted, 0);
         }
-        if text_changed {
-            self.selection = None;
-        } else {
-            self.evict_selection(evicted);
-        }
+        self.evict_selection(evicted);
         // 字号 / 行内边距变化会改变每个行的高度，交给列表全部重测
         self.list.remeasure();
         self.max_row_w = self.recompute_max_row_w();
@@ -959,13 +949,14 @@ impl LogPanel {
         // HEX 开关会改变正文，过滤结果必须整表重算
         let hex_changed = self.recv.hex != recv.hex;
         let wrap_changed = self.recv.wrap != recv.wrap;
+        let invis_changed = self.recv.invis != recv.invis;
         self.recv = recv.clone();
         self.paused = recv.paused;
         if hex_changed {
             self.rebuild_filter();
         }
-        // HEX / 换行都会改变「行内字节列 → 字符」的对应关系，选区作废
-        if hex_changed || wrap_changed {
+        // HEX / 换行 / 不可见字符开关都会改变「行内字节列 → 字符」的对应关系，选区作废
+        if hex_changed || wrap_changed || invis_changed {
             self.selection = None;
         }
         if wrap_changed && self.recv.wrap {
@@ -1169,7 +1160,7 @@ impl LogPanel {
 
     /// 一行的显示文本（正文 + 结尾符标签），与 [`body_render`] 渲染出来的完全一致。
     fn display_text(&self, line: &LogLine) -> String {
-        display_text(line, self.invis, self.recv.hex)
+        display_text(line, self.recv.invis, self.recv.hex)
     }
 
     /// 正文起点相对行左边缘的偏移：左内边距 + 时间戳 + 方向标签 + 各自的间距。
@@ -1368,7 +1359,7 @@ impl LogPanel {
             palette: self.palette,
             mono_family: self.mono_family.clone(),
             recv: self.recv.clone(),
-            invis: self.invis,
+            invis: self.recv.invis,
             search: self.search.clone(),
             selection: self.selection,
             tz_offset_min: self.tz_offset_min,
@@ -1383,7 +1374,7 @@ impl LogPanel {
         let buffer = self.buffer.borrow();
         (0..buffer.len()).fold(0.0f32, |max, ix| match buffer.get(ix) {
             Some(line) => max.max(row_width(
-                self.invis,
+                self.recv.invis,
                 self.recv.hex,
                 self.style.font_size,
                 line,
@@ -1436,10 +1427,10 @@ impl LogPanel {
             }
         });
         let on_invis = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            let invis = this.invis;
+            let invis = this.recv.invis;
             if let Some(model) = this.model.clone() {
                 cx.defer(move |cx| {
-                    model.update(cx, |m, cx| m.update_settings(cx, |s| s.invis = !invis));
+                    model.update(cx, |m, cx| m.patch_recv(cx, |r| r.invis = !invis));
                 });
             }
         });
@@ -1513,7 +1504,7 @@ impl LogPanel {
             ))
             .child(self.action_button(
                 "log-toggle-invis",
-                self.invis,
+                self.recv.invis,
                 icons::invis(16.),
                 "显示不可见字符",
                 cx,

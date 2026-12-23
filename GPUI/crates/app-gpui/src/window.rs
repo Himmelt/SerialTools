@@ -1253,6 +1253,8 @@ impl AppShell {
             })
         };
         let Some(f) = fields else {
+            // 没有打开任何接口时，发送框也清空（发送区仍保留空白壳子）
+            set_textarea(&self.inputs.draft, "", window, cx);
             return;
         };
 
