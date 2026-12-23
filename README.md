@@ -70,21 +70,31 @@
 
 工具链路径不做硬编码，构建前按环境变量或现场探测确定（详见 [`AGENTS.md`](AGENTS.md)）。
 
-```bash
-# 1. Tauri 前端
-cd Tauri2/ui-react
+```powershell
+# 首次构建 Tauri 壳前安装前端依赖（腾讯云镜像）
+cd Tauri2\ui-react
 npm install --registry=https://mirrors.cloud.tencent.com/npm/
-npm run build
+cd ..\..
 
-# 2. Tauri 壳（仓库根目录是 Cargo workspace；需已初始化 MSVC 环境）
-cd ../..
-cargo build -p serialtools --release
+# 统一构建脚本（在仓库根目录；自动探测并装配 MSVC 环境）
+.\build.ps1                  # 两端 debug
+.\build.ps1 -Release         # 两端 release
+.\build.ps1 -App tauri -Release
+.\build.ps1 -App gpui -Release
 
-# 3. 收集产物（target 可能被 CARGO_TARGET_DIR 重定向，用 cargo metadata 查实际目录）
-cp target/release/serialtools.exe Tauri2/dist/serialtools.exe
+# 产物（根目录 dist\，已被 .gitignore 忽略）
+#   dist\serialtools-tauri.exe
+#   dist\serialtools-gpui.exe
 ```
 
-GPUI 壳：`cd GPUI && .\build.ps1 -Release`（产物 `GPUI\dist\serialtools-gpui.exe`）。
+手动构建命令等价于：
+
+```bash
+cd Tauri2/ui-react && npm run build && cd ../..
+cargo build -p serialtools --release
+cargo build -p serialtools-gpui --release
+# 产物分别来自 cargo target 目录，根 build.ps1 会复制并改名到根目录 dist\
+```
 
 > Rust 依赖走仓库根目录 `.cargo/config.toml` 配置的 rsproxy 国内源；
 > 腾讯 npm 镜像不提供 crates.io，二者不要混用。
@@ -96,6 +106,8 @@ GPUI 壳：`cd GPUI && .\build.ps1 -Release`（产物 `GPUI\dist\serialtools-gpu
 ```
 SerialTools/              # 根 Cargo workspace
   Cargo.toml
+  build.ps1               # 统一构建脚本（Tauri / GPUI → 根目录 dist\）
+  dist/                   # 构建产物（忽略）：serialtools-tauri.exe / serialtools-gpui.exe
   .cargo/config.toml      # rsproxy 国内源
   Core/                   # 共享内核 serialtools-core（零 UI 依赖）
     src/
@@ -109,7 +121,6 @@ SerialTools/              # 根 Cargo workspace
       tests.rs            # 环回与领域单测
   GPUI/
     crates/app-gpui/      # GPUI 壳（只依赖 serialtools-core）
-    build.ps1
   Tauri2/
     src-tauri/src/        # Tauri 薄壳
       main.rs             # 装配与命令注册

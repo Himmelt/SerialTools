@@ -40,12 +40,14 @@
 SerialTools/
 ├── Cargo.toml       # 根 workspace：Core + GPUI 壳 + Tauri 壳
 ├── Cargo.lock
+├── build.ps1        # 统一构建脚本：-App all|tauri|gpui、-Release
 ├── .cargo/config.toml  # 全仓库共用 rsproxy 国内源
 ├── AGENTS.md        # 唯一 agent 规范（本文件）
 ├── README.md        # 项目说明
 ├── ROADMAP.md       # 未完成需求与已完成清单
+├── dist/            # 统一构建产物（已忽略）：serialtools-tauri.exe / serialtools-gpui.exe
 ├── Core/            # 共享内核 serialtools-core（零 UI 依赖，契约文件在 src/{types,event,registry}.rs）
-├── GPUI/            # GPUI 壳：crates/app-gpui + assets + build.ps1
+├── GPUI/            # GPUI 壳：crates/app-gpui + assets
 └── Tauri2/          # Tauri 壳（Rust 薄命令壳 + React 前端）
     ├── src-tauri/   # 只做命令包装、窗口、对话框、事件桥
     ├── ui-react/    # React 前端
@@ -65,7 +67,7 @@ SerialTools/
 | `Tauri2/src-tauri/` | Tauri 薄壳：命令包装、事件桥、窗口、对话框、打开目录/URL，详见下方「后端模块」 |
 | `Tauri2/ui-react/` | 前端（React + Vite），只做 UI；`session.ts` 保留 UI 侧会话快照的序列化/恢复（与 Core 的 `SessionSnapshot` 契约一致） |
 | `Tauri2/tests/` | Node 单元测试（`*.mts`），不经构建直接运行 |
-| `Tauri2/dist/` | 构建产物（已忽略，不入库） |
+| `dist/`（根目录） | 统一构建产物（已忽略，不入库）：`serialtools-tauri.exe` / `serialtools-gpui.exe` |
 
 ### 环境与工具链
 
@@ -118,7 +120,7 @@ SerialTools/
    `cargo build -p serialtools --release`（根目录是 workspace，`-p` 只编 Tauri 壳与 Core）。
    首次全量较慢，之后为增量编译。
 5. **收集产物**：把 workspace 的 `target/release/serialtools.exe` 复制到
-   `Tauri2/dist/serialtools.exe`。
+   `dist/serialtools-tauri.exe`（统一构建脚本见根目录 `build.ps1`：`.\build.ps1 -App tauri [-Release]`）。
    - `target` 可能被 `CARGO_TARGET_DIR` 重定向，用
      `cargo metadata --format-version 1` 查询实际目录。
    - 若目标 exe 正被运行，Windows 会锁定文件：此时输出带时间戳的副本并提示，
@@ -358,8 +360,9 @@ SerialTools/
 │   ├── src/event.rs        # CoreEvent / Notifier / RxBatch（契约，不可改签名）
 │   ├── src/registry.rs     # Registry 公开 API 面（契约，不可改签名）
 │   └── src/{serial,net,io,frame,lines,rawlog,logfile,config,codec,state,hex,search,local_ip,win_ports}.rs
+├── build.ps1               # 统一构建脚本（-App all|tauri|gpui、-Release），产物落根目录 dist\
+├── dist/                   # 统一产物（忽略）：serialtools-tauri.exe / serialtools-gpui.exe
 └── GPUI/                   # GPUI 壳
-    ├── build.ps1
     └── crates/app-gpui/    # 只依赖 serialtools-core
         ├── assets/fluent/  # 与 Tauri2 同一批 Fluent / Office SVG 图标
         ├── src/main.rs     # 装配入口
@@ -381,17 +384,23 @@ SerialTools/
 1.95 实测编译失败）、MSVC、Windows SDK。
 渲染后端是 Direct3D 11（feature level 11.0）。
 
-**日常构建走 `GPUI/build.ps1`**（会自己探测并装配 MSVC 环境，跑完把可执行文件复制到 `GPUI\dist\`）：
+**日常构建走仓库根目录统一脚本 `build.ps1`**（自动探测装配 MSVC 环境，产物统一复制到根目录 `dist\`）：
 
 ```powershell
-cd GPUI
-.\build.ps1            # debug（内部用 cargo build -p serialtools-gpui）
-.\build.ps1 -Release   # 发布
+# 在仓库根目录
+.\build.ps1 -App gpui            # 只构建 GPUI 壳（debug）
+.\build.ps1 -App gpui -Release   # 发布
+.\build.ps1 -App tauri           # 只构建 Tauri 壳（会先 npm run build 前端）
+.\build.ps1 -Release             # 两端都构建（-App 默认 all）
 ```
 
-产物：`GPUI\dist\serialtools-gpui.exe`（交付物；`dist/` 已被 `.gitignore` 忽略）。
-若目标正被运行中的实例占用，脚本会把旧文件改名成 `serialtools-gpui.<时间>.bak.exe` 再复制，
-不会中断正在运行的窗口（那个 `.bak.exe` 可在关闭旧窗口后手动删除）。
+产物（交付物，`dist/` 已被 `.gitignore` 忽略）：
+
+- `dist\serialtools-gpui.exe`
+- `dist\serialtools-tauri.exe`
+
+若目标正被运行中的实例占用，脚本会把旧文件改名成 `serialtools-gpui.<时间>.bak.exe` /
+`serialtools-tauri.<时间>.bak.exe` 再复制，不会中断正在运行的窗口（`.bak.exe` 可在关闭旧窗口后手动删除）。
 中间产物仍在 cargo 的 target 目录（可能是 `CARGO_TARGET_DIR` 或全局配置重定向的位置），
 脚本用 `cargo metadata` 查真实路径，不假设位置。
 
