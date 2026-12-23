@@ -2,7 +2,13 @@
 
 <img src="Tauri2/src-tauri/icons/icon.png" width="96" alt="SerialTools 图标" align="right" />
 
-一个基于 **Tauri 2 + Rust** 与 **React 19** 的桌面端串口 / 网络调试工具。
+一个基于 **Rust** 的桌面端串口 / 网络调试工具，由**共享内核 + 两个 GUI 壳**组成：
+
+- `Core/`：纯 Rust 领域内核（零 UI 依赖）——串口 / TCP / UDP、断帧、行组装、编码、HEX、搜索、
+  SQLite 原始日志与录制、历史、配置，只实现一份。
+- `GPUI/`：基于 GPUI（Zed 的 GPU 加速 UI 框架）的原生壳。
+- `Tauri2/`：Tauri v2 + React 19 + Vite 壳。
+
 面向嵌入式与产线调试场景：串口、TCP、UDP 共用同一套会话模型，收发、日志、录制、导出、统计完全复用。
 
 - **多会话**：每个选项卡独立持有连接、参数、日志与发送预设，可同时开多个串口与网络接口。
@@ -26,16 +32,19 @@
 
 - 文本 / HEX 双向收发，发送编码支持 UTF-8、GBK、BIG5、Shift_JIS、UTF-16LE、ASCII。
 - 行尾可选 `CR` / `LF` / `CRLF`，循环发送与定时发送，`Esc` 一键停止。
-- 断帧规则：静默间隔断帧、起止标记断帧（可选是否包含边界字节），可同时启用。
+- 断帧规则三条：空闲（20 ms，默认开）、固定间隔（50 ms，默认关）、自定义起止标记（默认关）。
 - 发送预设（命名、勾选、批量发送）与最近 20 条发送历史，按会话持久化。
 
 **日志**
 
 - 虚拟滚动，长时间高波特率运行不卡顿；可配置缓冲行数上限。
-- 暂停 / 恢复、自动跟随（上滚即暂停跟随）、清屏、正则搜索与全量高亮。
+- 暂停显示（暂停期间不补显示，原始数据继续记录）、自动跟随、清屏、正则搜索与全量高亮。
 - 时间戳开关、不可见字符标签化（CR/LF/TAB…）、自动换行、字号缩放（`Ctrl+滚轮`）。
-- 自动落盘：每次连接新建 `auto-*.log` 持续写入；「录制」另存独立文件，导出不受界面行数限制。
-- 历史日志 / 录制文件可就地打开、删除、清空；RX / TX 字节统计。
+- 自动落盘：每次连接在 `logs/` 下新建 SQLite 原始日志库 `auto-{时间}-{会话}.db`；
+  RX / TX / SYS 原始记录全部入库，界面只消费 Core 组装好的日志行。
+- 录制：另存独立的 `records/record-{时间}-{会话}.db`，支持暂停 / 继续；停止后按区间从自动日志补帧物化。
+- 导出：按选项（文本 / HEX、编码、时间戳、方向标签、SYS）文本化导出；可打开当前日志 / 历史文件的预览。
+- 历史页：列出自动日志与录制库，支持打开、导出、删除、一键清空；RX / TX 字节统计。
 
 **界面**
 
@@ -45,92 +54,103 @@
 
 ## 技术栈
 
-- **后端**：Rust + Tauri 2（`serialport`、`socket2`、`encoding_rs`）
-- **前端**：React 19 + TypeScript + Vite，Radix UI 原语，Fluent UI System Icons
-- **测试**：Rust 内置单元测试（环回自测）+ Node 原生运行 `.mts`
+- **共享内核 `Core`**：Rust crate `serialtools-core`（`serialport`、`socket2`、`encoding_rs`、
+  `rusqlite`（SQLite 原始日志）、`if-addrs`、`windows` SetupAPI）
+- **Tauri 壳**：Tauri v2 + React 19 + TypeScript + Vite，Radix UI 原语，Fluent UI System Icons
+- **GPUI 壳**：Rust + GPUI（Direct3D 11）
+- **测试**：Core 内置 Rust 单元测试（环回自测 + 存储/配置/编码测试）+ Node 原生运行 `.mts`（UI 侧逻辑）
 
 ## 快速开始
 
-### 直接运行
-
-克隆后按下方步骤构建，产物为 `src-tauri/target/release/serialtools.exe`。
-
 ### 构建环境
 
-- Node.js 22+
-- Rust stable + Cargo
-- MSVC 编译器 + Windows SDK（Tauri 在 Windows 上的编译依赖）
+- Node.js 22+（仅 Tauri 前端需要）
+- Rust stable + Cargo（GPUI 要求 Rust 1.100+）
+- MSVC 编译器 + Windows SDK（Windows 构建依赖）
 
 工具链路径不做硬编码，构建前按环境变量或现场探测确定（详见 [`AGENTS.md`](AGENTS.md)）。
 
 ```bash
-# 1. 前端
+# 1. Tauri 前端
 cd Tauri2/ui-react
 npm install --registry=https://mirrors.cloud.tencent.com/npm/
 npm run build
 
-# 2. 后端（需已初始化 MSVC 环境：vcvars64.bat 或手动设置 PATH/INCLUDE/LIB）
-cd ../src-tauri
-cargo build --release
+# 2. Tauri 壳（仓库根目录是 Cargo workspace；需已初始化 MSVC 环境）
+cd ../..
+cargo build -p serialtools --release
 
-# 3. 收集产物
-cp target/release/serialtools.exe ../dist/serialtools.exe
+# 3. 收集产物（target 可能被 CARGO_TARGET_DIR 重定向，用 cargo metadata 查实际目录）
+cp target/release/serialtools.exe Tauri2/dist/serialtools.exe
 ```
 
-> Rust 依赖走仓库内 `Tauri2/src-tauri/.cargo/config.toml` 配置的国内源；
+GPUI 壳：`cd GPUI && .\build.ps1 -Release`（产物 `GPUI\dist\serialtools-gpui.exe`）。
+
+> Rust 依赖走仓库根目录 `.cargo/config.toml` 配置的 rsproxy 国内源；
 > 腾讯 npm 镜像不提供 crates.io，二者不要混用。
 
-首次运行需要系统已安装 **Microsoft Edge WebView2 运行时**，缺失时程序会弹窗引导下载。
+首次运行 Tauri 版需要系统已安装 **Microsoft Edge WebView2 运行时**，缺失时程序会弹窗引导下载。
 
 ## 项目结构
 
 ```
-Tauri2/
-  src-tauri/src/    Rust 后端，按领域分文件
-    main.rs         入口：模块声明、Builder 装配、命令注册（无业务逻辑）
-    state.rs        AppState / Session / 会话生命周期（共用内核）
-    event.rs        后台线程 → 前端的事件出口
-    io.rs           读线程、断帧推送、发送通道（共用内核）
-    serial.rs       端口枚举、USB 芯片识别、打开串口
-    net.rs          TCP 客户端 / 服务端 / UDP
-    log.rs          落盘、录制、导出、历史文件
-    config.rs       配置读写与启动装载
-    codec.rs        发送编码
-    window.rs       无边框标题栏命令、关闭拦截
-    webview2.rs     WebView2 运行时检测（仅 Windows）
-    tests.rs        环回自测（12 个用例，不启 Tauri）
-  ui-react/         前端（React + Vite）；session.ts 为会话持久化纯逻辑
-    src/components/ 侧栏、连接/收发面板、日志面板、历史页、标题栏、通用 UI
-  tests/            Node 单元测试（*.mts，不经构建直接运行）
+SerialTools/              # 根 Cargo workspace
+  Cargo.toml
+  .cargo/config.toml      # rsproxy 国内源
+  Core/                   # 共享内核 serialtools-core（零 UI 依赖）
+    src/
+      types.rs            # 数据模型契约（含默认值与旧配置迁移）
+      event.rs            # CoreEvent / Notifier / RxBatch 契约
+      registry.rs         # Registry 公开 API 面
+      serial.rs / net.rs / io.rs      # 连接与收发
+      frame.rs / lines.rs             # 断帧与行组装
+      rawlog.rs / logfile.rs          # SQLite 原始日志、录制、导出、历史
+      config.rs / codec.rs / hex.rs / search.rs / local_ip.rs / win_ports.rs
+      tests.rs            # 环回与领域单测
+  GPUI/
+    crates/app-gpui/      # GPUI 壳（只依赖 serialtools-core）
+    build.ps1
+  Tauri2/
+    src-tauri/src/        # Tauri 薄壳
+      main.rs             # 装配与命令注册
+      conn.rs             # 连接 / 发送命令包装
+      event.rs            # CoreEvent → Tauri 事件桥
+      log.rs              # 原始日志 / 录制 / 导出 / 历史 / 文件对话框
+      config.rs           # 配置读写与目录选择
+      state.rs / window.rs / webview2.rs
+    ui-react/             # React 前端（只做 UI）
+    tests/                # Node 单元测试（UI 纯逻辑 + 布局一致性）
 ```
 
-后端依赖方向单向：`main` → 领域模块（`serial` / `net` / `log` / `window` / `config`）→ 共用内核（`state` / `event` / `io`）。领域之间互不引用，跨领域能力下沉到内核。
+依赖方向单向：`app-gpui → Core`、`serialtools → Core`。两个壳不再各自保存领域逻辑；
+断帧、编码、落盘、录制、历史、配置迁移只在 `Core/` 实现一份。
 
 ## 测试
 
 ```bash
-# 前端纯逻辑（Node 直接运行 TypeScript）
-node --experimental-strip-types Tauri2/tests/framing-test.mts
-node --experimental-strip-types Tauri2/tests/session-persist-test.mts
-node --experimental-strip-types Tauri2/tests/virtual-test.mts
+# Core 领域单测（两端共用；Linux 开发机需 libudev-dev）
+cargo test -p serialtools-core
 
-# 或
+# Tauri 前端 UI 侧逻辑（Node 直接运行 TypeScript）
 cd Tauri2/ui-react && npm test
 
-# 后端（含 TCP / UDP 环回自测，需已初始化 MSVC 环境）
-cd Tauri2/src-tauri && cargo test
+# Tauri 壳自身测试（Windows）
+cargo test -p serialtools
+
+# GPUI 壳测试（Windows）
+cargo test -p serialtools-gpui
 ```
 
 ## 数据与配置
 
 | 内容 | 位置 |
 |---|---|
-| 配置 | `%APPDATA%\SerialTools\serialtools.json`（500ms 防抖写入，原子替换） |
-| 自动日志 | `%APPDATA%\SerialTools\logs\auto-{时间}-{会话}.log` |
-| 录制文件 | `%APPDATA%\SerialTools\records\record-{时间}-{会话}.log` |
+| 配置 | `%APPDATA%\SerialTools\serialtools.json`（Core 统一读写，原子替换） |
+| 自动日志 | `%APPDATA%\SerialTools\logs\auto-{时间}-{会话}.db`（SQLite 原始日志库） |
+| 录制文件 | `%APPDATA%\SerialTools\records\record-{时间}-{会话}.db`（SQLite 录制库） |
 
-日志与录制目录可在设置页修改。连接状态、暂停、定时发送等运行时状态不持久化，重启后回到初始值。
+日志与录制目录可在设置页修改。连接状态、暂停、定时发送、录制暂停等运行时状态不持久化，重启后回到初始值。
 
 ## 规划
 
-未实现需求（日志级别着色、导出格式、自动重连、断帧可视化等）见 [`ROADMAP.md`](ROADMAP.md)。
+未实现需求见 [`ROADMAP.md`](ROADMAP.md)。

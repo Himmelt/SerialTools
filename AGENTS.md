@@ -1,20 +1,29 @@
 # AGENTS.md
 
-本仓库包含**两个功能等价、架构不同的实现**，并行维护：
+本仓库由**一个共享内核 + 两个 GUI 壳**组成，根目录是一个 Cargo workspace：
 
-| 目录 | 技术栈 | 状态 | 定位 |
-|---|---|---|---|
-| `Tauri2/` | Tauri v2 + React 19 + Vite | 可正常使用 | 参照实现 / 兜底版本 |
-| `GPUI/` | Rust + GPUI（Zed 的 GPU 加速 UI 框架） | 重构中 | 新架构，从零实施 |
+| 目录 | 技术栈 | 定位 |
+|---|---|---|
+| `Core/` | 纯 Rust crate（`serialtools-core`） | 领域内核：零 UI 依赖，业务逻辑、存储、测试都在这里 |
+| `GPUI/` | Rust + GPUI（Zed 的 GPU 加速 UI 框架） | GPUI 壳：只依赖 `Core`，负责界面与交互 |
+| `Tauri2/` | Tauri v2 + React 19 + Vite | Tauri 壳：Rust 命令薄壳 + React 前端 |
 
-两者**功能等价**：同一套业务能力（串口 / TCP 客户端 / TCP 服务端 / UDP 多会话、收发编码、断帧规则、日志落盘与录制、历史文件、配置持久化）。
+同一套业务能力（串口 / TCP 客户端 / TCP 服务端 / UDP 多会话、收发编码、断帧规则、
+日志落盘与录制、历史文件、配置持久化）只在 `Core/` 实现一份；两个壳只做呈现与平台适配。
 
 ## 协作原则
 
-- **规范统一收在本文件**：下方「Tauri2 规范」「GPUI 规范」分别保留两个子项目的完整规范；进入哪个目录工作，就按对应章节执行。
-- **Tauri2 是参照，不是模板**。GPUI 版本按全新项目实施，不做代码搬运式改写；实现时以 `Tauri2/` 的行为为对照基准（功能清单、交互语义、边界处理），架构与代码结构独立决定。
-- **新功能双端同步**：后续新增的功能需求，按要求同时在两个项目中实施，保持功能等价。实施时先在一方落地并验证，再同步到另一方。
-- **配置格式通用**：两个项目共用 `%APPDATA%\SerialTools\serialtools.json`，字段名与结构必须保持一致，用户可在两个版本间切换而不丢设置。新增字段必须可选且带默认值。
+- **规范统一收在本文件**：公共约定 + `Core 规范` + 下方「Tauri2 规范」「GPUI 规范」；
+  进入哪个目录工作，就按对应章节执行。
+- **领域逻辑只写 Core**：连接、断帧、行组装、编码、HEX、搜索、原始日志（SQLite）/录制/导出/历史、
+  配置读写与迁移、本机 IP、串口描述都在 `Core/`。壳里不再重写这些逻辑；壳只保留窗口、
+  文件对话框、打开目录/URL、快捷键、剪贴板、渲染与事件桥。
+- **新功能先落 Core**：纯逻辑下沉 `Core/` 并补 Rust 单测；两个壳只接事件/渲染。
+  仅某个壳特有的 UI 交互留在对应壳里。
+- **配置格式通用**：两个壳共用 `%APPDATA%\SerialTools\serialtools.json`，由 `Core` 统一读写与迁移。
+  字段名 camelCase、新增字段必须可选且带默认值，用户可在两个版本间切换而不丢设置。
+- **日志与录制统一**：两端共用 `Core` 的 SQLite 原始日志库（`logs/auto-*.db`、`records/record-*.db`），
+  历史、导出、预览、录制暂停/继续都以 `Core` 为准。
 
 ## 通用约定
 
@@ -22,23 +31,25 @@
 - **不提交构建产物**：`target/`、`gen/`、`dist/`、`node_modules/`、根目录 `*.exe` 已在 `.gitignore` 中。
 - **不写死本机路径**：构建脚本按环境变量或现场探测决定工具链位置，不提交含绝对路径的脚本。
 - **工具链**：Node.js 22+、Rust stable + Cargo（GPUI 要求 Rust 1.100+）、MSVC + Windows SDK。
-- **国内镜像**：npm 用腾讯云镜像；cargo 用 rsproxy（腾讯镜像站不提供 crates.io 索引）。
+- **国内镜像**：npm 用腾讯云镜像；cargo 用仓库根目录 `.cargo/config.toml` 指向 rsproxy
+  （腾讯镜像站不提供 crates.io 索引）。
 
 ## 目录结构
 
 ```
 SerialTools/
-├── AGENTS.md        # 唯一 agent 规范（本文件，含 Tauri2 / GPUI 两套细则）
+├── Cargo.toml       # 根 workspace：Core + GPUI 壳 + Tauri 壳
+├── Cargo.lock
+├── .cargo/config.toml  # 全仓库共用 rsproxy 国内源
+├── AGENTS.md        # 唯一 agent 规范（本文件）
 ├── README.md        # 项目说明
-├── ROADMAP.md       # 未完成需求与已完成清单（含跨端新增需求）
-├── Tauri2/          # Tauri v2 + React 实现（参照）
-│   ├── src-tauri/   # Rust 后端
-│   ├── ui-react/    # 前端
-│   ├── tests/       # Node 单测
-│   └── docs/
-└── GPUI/            # GPUI 实现（重构中）
-    ├── docs/        # 重构方案
-    └── crates/      # core（零 UI 依赖）+ app-gpui
+├── ROADMAP.md       # 未完成需求与已完成清单
+├── Core/            # 共享内核 serialtools-core（零 UI 依赖，契约文件在 src/{types,event,registry}.rs）
+├── GPUI/            # GPUI 壳：crates/app-gpui + assets + build.ps1
+└── Tauri2/          # Tauri 壳（Rust 薄命令壳 + React 前端）
+    ├── src-tauri/   # 只做命令包装、窗口、对话框、事件桥
+    ├── ui-react/    # React 前端
+    └── tests/       # Node 单测（UI 纯逻辑 + 布局一致性）
 ```
 
 ## Tauri2 规范
@@ -50,10 +61,11 @@ SerialTools/
 
 | 路径 | 说明 |
 |---|---|
-| `src-tauri/` | Rust 后端（Tauri v2），按领域分文件，详见下方「后端模块」 |
-| `ui-react/` | 前端（React + Vite），源码在 `src/`；`session.ts` 为会话持久化纯逻辑 |
-| `tests/` | Node 单元测试（`*.mts`），不经构建直接运行 |
-| `dist/` | 构建产物（已忽略，不入库） |
+| `Core/` | 共享内核 `serialtools-core`（串口 / 网络 / 断帧 / 行组装 / 编码 / HEX / 搜索 / 配置 / SQLite 原始日志与录制 / 历史） |
+| `Tauri2/src-tauri/` | Tauri 薄壳：命令包装、事件桥、窗口、对话框、打开目录/URL，详见下方「后端模块」 |
+| `Tauri2/ui-react/` | 前端（React + Vite），只做 UI；`session.ts` 保留 UI 侧会话快照的序列化/恢复（与 Core 的 `SessionSnapshot` 契约一致） |
+| `Tauri2/tests/` | Node 单元测试（`*.mts`），不经构建直接运行 |
+| `Tauri2/dist/` | 构建产物（已忽略，不入库） |
 
 ### 环境与工具链
 
@@ -86,7 +98,7 @@ SerialTools/
 - **npm**：安装依赖时使用腾讯云镜像
   `npm install --registry=https://mirrors.cloud.tencent.com/npm/`，
   或在项目 / 用户级 `.npmrc` 中配置 `registry=`。
-- **cargo**：仓库内已通过 `src-tauri/.cargo/config.toml` 指向 rsproxy 国内源。
+- **cargo**：仓库根目录 `.cargo/config.toml` 已指向 rsproxy 国内源（全 workspace 共用）。
 - ⚠️ 腾讯镜像站**不提供 crates.io 索引与包**（实测 404），
   Rust 依赖必须使用 rsproxy 或其他国内 crates 源。
 
@@ -102,9 +114,11 @@ SerialTools/
 3. **构建前端**：在 `ui-react/` 执行
    - `npm install --registry=<国内镜像>`（首次）
    - `npm run build`（tsc 类型检查 + vite 打包）
-4. **编译后端**：在 `src-tauri/` 执行 `cargo build --release`。
+4. **编译后端**：在仓库根目录（或 `Tauri2/src-tauri/`）执行
+   `cargo build -p serialtools --release`（根目录是 workspace，`-p` 只编 Tauri 壳与 Core）。
    首次全量较慢，之后为增量编译。
-5. **收集产物**：把 `target/release/serialtools.exe` 复制到 `dist/serialtools.exe`。
+5. **收集产物**：把 workspace 的 `target/release/serialtools.exe` 复制到
+   `Tauri2/dist/serialtools.exe`。
    - `target` 可能被 `CARGO_TARGET_DIR` 重定向，用
      `cargo metadata --format-version 1` 查询实际目录。
    - 若目标 exe 正被运行，Windows 会锁定文件：此时输出带时间戳的副本并提示，
@@ -115,20 +129,25 @@ SerialTools/
 
 ### 测试
 
-前端纯逻辑（Node 直接运行 TypeScript，无需构建）：
+领域逻辑（连接 / 断帧 / 日志 / 配置 / 编码 / 搜索等）的单测在 `Core/`，两端共用：
 
 ```bash
-node --experimental-strip-types tests/framing-test.mts
-node --experimental-strip-types tests/session-persist-test.mts
+# 在仓库根目录（需已初始化 MSVC 环境；Linux 开发机先装 libudev-dev）
+cargo test -p serialtools-core
 ```
 
-或在 `ui-react/` 下执行 `npm test`（已配置为运行上述两项）。
-
-后端（需已初始化 MSVC 环境）：
+前端纯逻辑（Node 直接运行 TypeScript，无需构建；只剩 UI 侧逻辑与布局一致性）：
 
 ```bash
-cd src-tauri
-cargo test
+cd Tauri2/ui-react && npm test
+# = tests/layout-test.mts / layout-parity-test.mts / local-ip-test.mts /
+#   session-persist-test.mts / virtual-test.mts / seconds-test.mts
+```
+
+Tauri 壳自身的 Rust 测试（只剩 webview2 平台相关，需 Windows）：
+
+```bash
+cargo test -p serialtools
 ```
 
 ### 图标资产（按需处理，不常驻脚本）
@@ -169,46 +188,45 @@ cargo test
 
 ### 后端模块
 
-`src-tauri/src/` 按**领域**分文件，不按技术层分。依赖方向单向：
-
-```
-main → 领域（serial / net / log / window / config）→ 共用内核（state / event / io）
-```
+`Tauri2/src-tauri/src/` 只是**薄壳**：领域逻辑全部在 `Core/src/`（串口 / 网络 / 收发 /
+断帧 / 行组装 / 编码 / 原始日志 SQLite / 录制 / 导出 / 历史 / 配置 / 本机 IP / 串口描述）。
+Tauri 壳只保留命令包装、事件桥、窗口与系统集成：
 
 | 文件 | 职责 |
 |---|---|
-| `main.rs` | 仅装配：模块声明、Builder、命令注册；不写业务逻辑 |
-| `state.rs` | `AppState` / `Session` / `SessionLog` / `LockExt` / 会话生命周期命令 |
-| `event.rs` | `Notice` / `Notifier` / 事件载荷，后台线程通知前端的唯一出口 |
-| `io.rs` | 读线程、UDP 收包、被动断开兜底、发送通道 |
-| `serial.rs` | 端口枚举、USB 芯片识别、打开串口 |
-| `net.rs` | TCP 客户端 / 服务端 / UDP |
-| `log.rs` | 自动落盘、录制、导出、历史文件 |
-| `config.rs` | 应用数据目录、配置读写、启动装载 |
-| `codec.rs` | 发送端编码 |
-| `window.rs` | 无边框标题栏命令、关闭拦截 |
-| `webview2.rs` | WebView2 运行时检测（`#[cfg(windows)]`） |
-| `tests.rs` | 环回自测；不启 Tauri，用本机 TCP / UDP 驱动同一套逻辑 |
+| `main.rs` | 仅装配：模块声明、创建 `Arc<Registry>`、Builder、命令注册；不写业务逻辑 |
+| `conn.rs` | 连接与发送命令：`list_ports` / `list_local_ips` / `open_serial` / `open_net` / `close_conn` / `drop_session` / `get_status` / `set_recv_options` / `clear_session` / `send_item`（参数转换 + 调 Core） |
+| `state.rs` | 外壳小工具：时间戳、SYS/TX 行构造 |
+| `event.rs` | 事件桥：`Notifier`（`CoreEvent`）→ Tauri 事件；RX 原始记录写入 Core 原始日志库；连接事件附带的 SYS 行在这里生成 |
+| `log.rs` | 原始日志 / 录制 / 导出 / 历史 / 系统文件操作命令（全部委托 Core 的 `raw_*`、`history_*`、`export_raw_db`） |
+| `config.rs` | `get_config` / `save_config` / `pick_dir`（读写与迁移由 Core 负责） |
+| `window.rs` | 无边框标题栏命令、关闭拦截（打开连接数取自 `Registry::open_count`） |
+| `webview2.rs` | WebView2 运行时检测（`#[cfg(windows)]`，含区域 URL 测试） |
 
 新增功能时的落位规则：
 
-- 新命令写在**所属领域**文件里（`pub` + `#[tauri::command]`），不要新建 `commands/` 层；
-  在 `main.rs` 的 `generate_handler!` 里用全路径注册，命令名保持不变。
-- 领域之间不互相 `use`；共用能力加到 `state` / `event` / `io` 内核里。
-- 单个文件超过约 500 行再考虑拆子领域（如 `net` 拆 `tcp` / `udp`），不为凑数量拆。
-- 测试放进 `src/tests.rs`（`#[cfg(test)] mod tests;`），需要 `AppHandle` 的集成测试
-  不要放 `tests/` 目录——那会把私有实现全部逼成 `pub`。
+- **先判断是否领域逻辑**：连接、收发、断帧、编码、存储、导出、配置等一律加到 `Core/`，
+  并补 Core 单测；Tauri 与 GPUI 两个壳自动共享。壳里只加平台/交互命令。
+- 新命令写在 `Tauri2/src-tauri/src/` 的对应文件里（`pub` + `#[tauri::command]`），
+  在 `main.rs` 的 `generate_handler!` 里用全路径注册。
+- 前端事件统一由 `event.rs` 投递（`core-rx` / `conn-opened` / `conn-waiting` /
+  `conn-closed` / `toast-msg`）；行内容由 Core 组装成 `LogLine`，前端只负责显示与裁剪。
+- 测试：领域测试放 `Core/src/tests.rs`（及模块内 `#[cfg(test)]`）；Tauri 壳只留平台相关测试，
+  不要再把 Core 的环回自测复制一份。
 
 ### 编码约定
 
-- **断帧规则三条**（与 GPUI 完全一致）：空闲（默认开，20 ms，静默收帧）、
-  间隔（默认关，50 ms，从帧首字节起算的固定窗口强制收帧）、自定义（默认关，起止标记）。
-  时间规则在新字节到来**之前**结算；定时器到点按触发的规则收尾。
-  旧配置的 `gap` / `delimiter` 由 `session.ts` 的 `makeSession` 迁移（`gapMs` → `idleMs`），
-  两条旧规则都关闭时按新默认（空闲 20 ms）处理。改字段必须同步 GPUI 的
-  `core/src/types.rs` / `frame.rs` / `lines.rs`。
-- **纯逻辑与 UI 分离**：不依赖 React 的逻辑抽成独立模块（如 `session.ts`），
-  便于 Node 直接单测。
+- **断帧规则三条**（每端共用 `Core/src/types.rs` / `frame.rs` / `lines.rs` 一份实现）：
+  空闲（默认开，20 ms，静默收帧）、间隔（默认关，50 ms，从帧首字节起算的固定窗口强制收帧）、
+  自定义（默认关，起止标记）。时间规则在新字节到来**之前**结算；定时器到点按触发的规则收尾。
+  旧配置的 `gap` / `delimiter` 由 Core 的 `FrameConfig`/`SessionSnapshot` 反序列化迁移，
+  Tauri 前端 `session.ts` 的 `makeSession` 也做同样的 UI 侧迁移（两者由测试守住）。
+  改字段只改 `Core/` 并在两端的契约测试里补齐。
+- **前端只消费 Core 组装好的行**：断帧、解码、HEX、发送编码/换行/结尾、TX/SYS 行编号与原始日志落盘
+  全部在 Core（或 Tauri 薄壳的对应命令）里完成；前端不做字节分帧、不直接写日志文件。
+  收到的 `core-rx` 批次只按行 id 覆盖续写行并裁剪到 `logMaxLines`。
+- **纯逻辑与 UI 分离**：不依赖 React 的逻辑抽成独立模块（如 `session.ts`、`net.ts`、`virtual.ts`），
+  便于 Node 直接单测；领域逻辑则一律放 `Core/`。
 - **卡片只有一种**（`app.css` 的 `.card, .side`）：
   - 卡片 = 外框（底色 / 圆角 / 描边 / 阴影）+ 左上角一个标题（`.card-h h4`）
     + 标题下的内容。**内容卡片不管**：表单、列表、条目都各排各的。
@@ -245,18 +263,18 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   - 两列行（数据位 / 校验）左右两栏的标签宽度可以不同，各算各的。
   - 与 GPUI 的 `widgets::label_width` 等价，改一边要同步另一边。
 - **「本地 IP」用下拉，不用输入框**：候选来自后端命令 `list_local_ips`
-  （`src-tauri/src/local_ip.rs`，用 `if-addrs` 枚举本机网卡），第一项固定是「自动」。
+  （Tauri 薄壳包装 `serialtools_core::local_ips()`，由 Core 用 `if-addrs` 枚举本机网卡），第一项固定是「自动」。
   - Radix 的 `Select.Item` 不接受空字符串取值，「自动」用哨兵值 `__auto__`
     （`ui-react/src/net.ts` 的 `AUTO_IP_VALUE`），写回配置时换回空串。
   - 切到网络页时取一次地址列表（`ConnCard` 里的 `useEffect`）。
   - 候选里要保留当前值：配置来自别的机器 / 网卡被拔掉时，下拉里找不到当前值会显示成空。
   - 过滤掉 0.0.0.0 / ::、广播地址、IPv6 链路本地（fe80::/10，带 zone id 解析不了）
     与 169.254.0.0/16 自动地址。
-  - 与 GPUI 的 `serialtools_core::local_ips()` 等价，改一边要同步另一边。
-- **串口列表要带设备描述**（`src-tauri/src/serial.rs` 的 `list_ports`）：
+  - 两端共用 `serialtools_core::local_ips()`（`Core/src/local_ip.rs`），只改 Core。
+- **串口列表要带设备描述**（`serialtools_core::Registry::list_ports`，实现在 `Core/src/serial.rs`）：
   - `serialport` 只认得出 **USB** 串口（给 VID/PID 与产品名）；虚拟串口、
     FTDI 的 `FTDIBUS` 口这类设备它一律报 `Unknown`，描述会是空的。
-  - 设备友好名称用 SetupAPI 查（`src-tauri/src/win_ports.rs`）：枚举 Ports（COM & LPT）类，
+  - 设备友好名称用 SetupAPI 查（`Core/src/win_ports.rs`）：枚举 Ports（COM & LPT）类，
     取 `SPDRP_FRIENDLYNAME`（设备管理器里那一串，如「HHD Software Bridged Serial Port (COM1)」），
     去掉尾部「 (COMx)」后与口名对应。
   - 友好名称里带口名，**显示前必须去掉尾部「 (COMx)」**，
@@ -264,8 +282,8 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
   - **展开的列表里**是「COM1」+ 灰色友好名，**选中后触发框里只有「COM1」**：
     灰色说明放在 `SelectPrimitive.ItemText` 外面（Radix 只把 `ItemText` 的内容复制进触发框），
     样式是 `.select-item .opt-sub`（`--dim`）。
-  - 与 GPUI 的 `crates/core/src/win_ports.rs` **逐字一致**（两个文件是同一份拷贝，
-    `tests/layout-parity-test.mts` 盯着），改一边要同步另一边。
+  - `win_ports.rs` 只有 `Core/` 一份（Tauri 壳已删除重复拷贝），`tests/layout-parity-test.mts`
+    守着它仍在且带 `strip_port_suffix`。
 - **接收卡分四行**：前三行「开关 + 字段」左右成对，第四行「自定义断帧」独占整行。
   - 行一 `HEX 显示` + 编码，行二 `空闲断帧` + 超时，行三 `间隔断帧` + 间隔，
     行四 `自定义断帧`（没有配对的字段）。
@@ -296,11 +314,19 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
 - **时间输入框用 `NumberField`**（单位在框内右侧，没有左右 ± 按钮）：
   接收卡的超时 / 间隔、发送卡的循环间隔都用它；上下方向键仍可增减。
   端口类输入仍用 `Stepper`（要 ± 按钮）。
-- **持久化集中在 `session.ts`**：`makeSession` / `snapshotSessions` / `restoreSessions`。
-  新增持久化字段时，同时更新 `types.ts` 的 `Session` 与 `Settings.sessions`，
-  并补 `tests/session-persist-test.mts` 用例。
-- **运行时状态不持久化**：连接状态、暂停、定时发送、日志行等恢复时重置为初始值。
-- **配置落盘**：`%APPDATA%\SerialTools\serialtools.json`，500ms 防抖 + 退出前 flush。
+- **日志与录制对齐 Core 的 SQLite 原始日志库**：
+  - 每次连接由后端打开 `logs/auto-{时间}-{会话}.db`；RX/TX/SYS 原始记录都写进该库；
+    `core-rx` 只负责把 Core 组装好的 `LogLine` 投递给界面。
+  - 录制是 `records/record-{时间}-{会话}.db`，按区间从自动日志补帧物化；
+    支持暂停 / 继续（`log_record_pause` / `log_record_resume`），停止时后台物化并 toast 条数。
+  - 打开日志 / 历史、导出、历史列表全部走 Core 的 `export_raw_db` / `history_*`；
+    导出选项弹窗（文本/HEX、编码、时间戳、方向标签、SYS）与 GPUI 对齐。
+  - 历史页只识别 `.db` 原始日志库（不再读写旧 `.log` 文本）。
+- **持久化集中在 `session.ts`（UI 侧会话快照）**：`makeSession` / `snapshotSessions` / `restoreSessions`，
+  与 Core 的 `SessionSnapshot` 契约一致。新增持久化字段时，同时更新 `types.ts` 的 `Session` 与
+  `Settings.sessions`、`Core/src/types.rs`，并补 `tests/session-persist-test.mts` 与 Core 兼容性用例。
+- **运行时状态不持久化**：连接状态、暂停、定时发送、录制暂停、日志行等恢复时重置为初始值。
+- **配置落盘**：`%APPDATA%\SerialTools\serialtools.json`，由 Core 统一读写（500ms 防抖 + 退出前 flush）。
 - **不提交构建产物**：`dist/`、`node_modules/`、`target/`、`gen/`、`.workbuddy/`、
   根目录 `*.exe` 已在 `.gitignore` 中。
 - **提交信息**用中文，格式 `类型: 摘要`（如 `fix:` / `feat:` / `build:` / `refactor:`）。
@@ -312,42 +338,42 @@ main → 领域（serial / net / log / window / config）→ 共用内核（stat
 | `npm.ps1 无法加载` | 执行策略限制；用 `npm.cmd` 或临时 `Set-ExecutionPolicy -Scope Process Bypass` |
 | `LNK1104: msvcrt.lib` | MSVC 环境未初始化或工具链不完整；设置 `LIB` / `INCLUDE`，或改用完整 BuildTools |
 | `excpt.h` 找不到 | VS 精简安装缺头文件；改用完整 MSVC 工具链 |
-| cargo 下载极慢 | 确认 `src-tauri/.cargo/config.toml` 指向国内源 |
+| cargo 下载极慢 | 确认仓库根目录 `.cargo/config.toml` 指向 rsproxy 国内源 |
 | 构建成功但 exe 未更新 | 主 exe 被运行中的程序占用；关闭后重试或使用时间戳副本 |
 | 重命名输入框「点外面就提交」 | 浏览器里靠 `onBlur` 即可：GPUI 没有 blur 语义，那边要自己在输入框容器上兜。**拖选文本到框外松手不会触发 blur**，所以 React 侧天然不会误提交，GPUI 侧需要额外区分「点击外面」与「框内拖选到外面松手」 |
 
 ## GPUI 规范
 
-SerialTools 的 GPUI 实现：纯 Rust 单进程，**零 WebView 依赖**。
-`Tauri2/` 是功能等价的参照实现，行为语义以它为准，但代码结构独立决定。
+SerialTools 的 GPUI 壳：纯 Rust 单进程，**零 WebView 依赖**。领域逻辑来自共享的
+`Core/`（`serialtools-core`），`Tauri2/` 是功能等价、共用同一个 Core 的另一个壳。
 
 ### 项目结构
 
 ```
-GPUI/
-├── Cargo.toml              # workspace；release 用 opt-level="s" + lto + strip
-├── .cargo/config.toml      # rsproxy 国内源
-├── crates/
-│   ├── core/               # 领域逻辑，**零 UI 依赖**（不得引入 gpui / tauri）
-│   │   ├── src/types.rs    # 数据模型，镜像 Tauri2 的 types.ts（契约，不可改签名）
-│   │   ├── src/event.rs    # CoreEvent / Notifier / RxBatch（契约，不可改签名）
-│   │   ├── src/registry.rs # Registry 公开 API 面（契约，不可改签名）
-│   │   └── src/{serial,net,io,frame,lines,logfile,config,codec,state,hex,search}.rs
-│   └── app-gpui/           # GPUI 外壳
-│       ├── assets/fluent/  # 与 Tauri2 同一批 Fluent / Office SVG 图标
-│       ├── src/main.rs     # 装配入口
-│       ├── src/icons.rs    # 图标入口：内嵌 SVG + 显式着色
-│       ├── src/window.rs   # AppShell、无边框窗口、关闭拦截、快捷键
-│       ├── src/title_bar.rs# 自绘标题栏
-│       ├── src/layout.rs   # 三栏布局 + LayoutHost 槽位
-│       ├── src/model.rs    # AppModel 状态中心（会话 / 发送 / 配置 / 录制）
-│       ├── src/theme.rs    # 设计令牌 + 主题应用
-│       ├── src/components/ # 基础组件封装（button/card/input/select/switch）
-│       └── src/views/      # 六个区域 + 日志缓冲/收件箱/过滤表 + 设置页控件状态 + 纯函数 util
-└── docs/gpui-refactor-plan.md
+SerialTools/
+├── Cargo.toml              # 根 workspace：Core + GPUI 壳 + Tauri 壳；release 用 opt-level="s" + lto + strip
+├── .cargo/config.toml      # rsproxy 国内源（全仓库共用）
+├── Core/                   # 领域逻辑，**零 UI 依赖**（不得引入 gpui / tauri）
+│   ├── src/types.rs        # 数据模型（契约，不可改签名）
+│   ├── src/event.rs        # CoreEvent / Notifier / RxBatch（契约，不可改签名）
+│   ├── src/registry.rs     # Registry 公开 API 面（契约，不可改签名）
+│   └── src/{serial,net,io,frame,lines,rawlog,logfile,config,codec,state,hex,search,local_ip,win_ports}.rs
+└── GPUI/                   # GPUI 壳
+    ├── build.ps1
+    └── crates/app-gpui/    # 只依赖 serialtools-core
+        ├── assets/fluent/  # 与 Tauri2 同一批 Fluent / Office SVG 图标
+        ├── src/main.rs     # 装配入口
+        ├── src/icons.rs    # 图标入口：内嵌 SVG + 显式着色
+        ├── src/window.rs   # AppShell、无边框窗口、关闭拦截、快捷键
+        ├── src/title_bar.rs# 自绘标题栏
+        ├── src/layout.rs   # 三栏布局 + LayoutHost 槽位
+        ├── src/model.rs    # AppModel 状态中心（会话 / 发送 / 配置 / 录制）
+        ├── src/theme.rs    # 设计令牌 + 主题应用
+        ├── src/components/ # 基础组件封装（button/card/input/select/switch）
+        └── src/views/      # 六个区域 + 日志缓冲/收件箱/过滤表 + 设置页控件状态 + 纯函数 util
 ```
 
-依赖方向单向：`app-gpui → core`。core 不感知外壳。
+依赖方向单向：`app-gpui → Core`、`serialtools(tauri) → Core`。Core 不感知任何外壳。
 
 ### 构建
 
@@ -355,18 +381,19 @@ GPUI/
 1.95 实测编译失败）、MSVC、Windows SDK。
 渲染后端是 Direct3D 11（feature level 11.0）。
 
-**日常构建走 `build.ps1`**（会自己探测并装配 MSVC 环境，跑完把可执行文件复制到 `dist\`）：
+**日常构建走 `GPUI/build.ps1`**（会自己探测并装配 MSVC 环境，跑完把可执行文件复制到 `GPUI\dist\`）：
 
 ```powershell
-.\build.ps1            # debug
+cd GPUI
+.\build.ps1            # debug（内部用 cargo build -p serialtools-gpui）
 .\build.ps1 -Release   # 发布
 ```
 
 产物：`GPUI\dist\serialtools-gpui.exe`（交付物；`dist/` 已被 `.gitignore` 忽略）。
 若目标正被运行中的实例占用，脚本会把旧文件改名成 `serialtools-gpui.<时间>.bak.exe` 再复制，
 不会中断正在运行的窗口（那个 `.bak.exe` 可在关闭旧窗口后手动删除）。
-中间产物仍在 cargo 的 target 目录（本机被全局配置重定向到 `D:\tools\cargo-target`，
-脚本用 `cargo metadata` 查真实路径，不假设位置）。
+中间产物仍在 cargo 的 target 目录（可能是 `CARGO_TARGET_DIR` 或全局配置重定向的位置），
+脚本用 `cargo metadata` 查真实路径，不假设位置。
 
 需要手工跑 cargo 时，先装配 MSVC 环境（位置按本机探测，不要抄固定路径；
 `vswhere` 找安装根，`vcvars64.bat` 一次导出全部变量）：
@@ -379,10 +406,13 @@ $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.
 cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" |
     ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path ("env:" + $matches[1]) -Value $matches[2] } }
 
-cd D:\Projects\SerialTools\GPUI
-cargo build                       # debug（产物进 target，不自动进 dist）
-cargo build --release             # 发布
-cargo test                        # core 85 项 + app-gpui 96 项
+# 仓库根目录（workspace）
+cargo build -p serialtools-gpui             # debug
+cargo build -p serialtools-gpui --release   # 发布
+cargo test -p serialtools-core              # Core 单测（两端共用）
+cargo test -p serialtools-gpui              # GPUI 壳测试
+# 全 workspace 一起测（含 Tauri 壳，Windows 上可用）
+cargo test --workspace
 ```
 
 本机实测过两套组合：VS 18 + MSVC 14.52 + SDK 10.0.22621、VS 2022 BuildTools + MSVC 14.44 +
@@ -390,11 +420,11 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 
 ### 编码约定
 
-- **契约文件不动签名**：`core/src/{types,event,registry}.rs` 的公开签名是外壳与领域之间的约定，
-  改它要同步改外壳。领域模块只填实现。
-- **配置格式冻结**：`%APPDATA%\SerialTools\serialtools.json`，与 Tauri2 共用。
+- **契约文件不动签名**：`Core/src/{types,event,registry}.rs` 的公开签名是两个壳与领域之间的约定，
+  改它要同步改两个壳。领域模块只填实现。
+- **配置格式冻结**：`%APPDATA%\SerialTools\serialtools.json`，由 Core 统一读写，两个壳共用。
   字段名 camelCase、全部 `#[serde(default)]`、枚举取值与 TS 侧一致。
-  改动前先确认 Tauri2 同步修改，并跑 `types.rs` 里的兼容性测试。
+  改动后跑 `Core/src/types.rs` 里的兼容性测试，并同步更新 Tauri 前端 `types.ts` / `session.ts`。
 - **高频数据不逐条 notify**：数据面走 `LogInbox`（16 ms 合并窗口），
   攒批后单次 `cx.notify()`。串口满速可达 10k 行/秒，逐条通知会打满帧预算。
 - **续写行按 id 覆盖**：core 对同一帧补全时会用**同一 `id` 重发整行**，
@@ -503,10 +533,10 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
   - 过滤掉 0.0.0.0 / ::、广播地址、IPv6 链路本地（fe80::/10，带 zone id，`IpAddr` 解析不了）
     与 169.254.0.0/16 自动地址。
   - 与 Tauri2 的 `list_local_ips` 命令 + `ui-react/src/net.ts` 等价，改一边要同步另一边。
-- **串口列表要带设备描述**（`crates/core/src/serial.rs` 的 `list_ports`）：
+- **串口列表要带设备描述**（`serialtools_core::Registry::list_ports`，实现在 `Core/src/serial.rs`）：
   - `serialport` 只认得出 **USB** 串口（给 VID/PID 与产品名）；虚拟串口、
     FTDI 的 `FTDIBUS` 口这类设备它一律报 `Unknown`，描述会是空的。
-  - 设备友好名称用 SetupAPI 查（`crates/core/src/win_ports.rs`）：枚举 Ports（COM & LPT）类，
+  - 设备友好名称用 SetupAPI 查（`Core/src/win_ports.rs`）：枚举 Ports（COM & LPT）类，
     取 `SPDRP_FRIENDLYNAME`（设备管理器里那一串，如「HHD Software Bridged Serial Port (COM1)」），
     去掉尾部「 (COMx)」后与口名对应。
   - 友好名称里带口名，**显示前必须去掉尾部「 (COMx)」**，
@@ -514,8 +544,8 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
   - **展开的列表里**是「COM1」+ 灰色友好名，**选中后触发框里只有「COM1」**：
     灰色说明是 `SelectOption` 的 `desc` 字段（`.desc()` 追加，空串自动丢弃），
     只在菜单里渲染成 `--dim` 色，触发框仍只显示 `label`。
-  - 与 Tauri2 的 `src-tauri/src/win_ports.rs` **逐字一致**（两个文件是同一份拷贝，
-    `Tauri2/tests/layout-parity-test.mts` 盯着），改一边要同步另一边。
+  - `win_ports.rs` 只有 `Core/` 一份（Tauri 壳已删除重复拷贝），`Tauri2/tests/layout-parity-test.mts`
+    守着它仍在且带 `strip_port_suffix`。
 - **接收卡分四行**：前三行「开关 + 字段」左右成对，第四行「自定义断帧」独占整行。
   - 行一 `HEX 显示` + 编码，行二 `空闲断帧` + 超时，行三 `间隔断帧` + 间隔，
     行四 `自定义断帧`（没有配对的字段）。
@@ -597,7 +627,9 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 
 ### 当前进度
 
-已完成：core（连接 / 帧组装 / 日志落盘 / 配置 / 编码 / HEX / 日志搜索，65 测试）、窗口与标题栏、
+已完成：共享 Core（连接 / 帧组装 / 日志落盘 / 配置 / 编码 / HEX / 日志搜索 / SQLite 原始日志与录制 / 历史 / 导出，100 测试）、
+Tauri2 已接入共享 Core（后端薄壳、事件桥、前端只消费 `LogLine`、日志/录制/历史/导出全部走 Core 的 SQLite 原始日志库）、
+窗口与标题栏、
 三栏布局、主题与基础组件、六个视图区域（左栏 / 发送区 / 侧栏 / 右栏 / 设置页 / 确认框）、
 `AppModel` 状态中心、数据面接线（`LogInbox` 16 ms 合并）、关闭拦截、快捷键、
 日志搜索（区分大小写 / 全字 / 正则 / 只看命中 / 命中高亮）、
@@ -608,7 +640,7 @@ SDK 10.0.26100；只抄 `INCLUDE`/`LIB` 容易漏目录，走 `vcvars64.bat` 最
 日志卡片与右栏 `.rcard` 结构对齐（工具栏/底栏在卡片外）、
 历史日志页（侧栏入口，日志 / 录制文件列表、刷新、打开、删除、一键清空，48 测试）、
 exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
-暂停显示恢复（保留接收内容，恢复后补发；清屏丢弃待显示队列）、
+暂停显示（暂停期间不显示、恢复不补发；原始数据继续记录，清屏丢弃待显示队列）、
 会话默认值/旧配置回退、搜索聚焦、Ctrl+滚轮调字号、分隔条双击复位、
 预设/历史双击填充与独立的新增预设表单 HEX 状态、
 细线焦点框、按钮悬浮提示、搜索「全字匹配」下划线图标、侧栏底部左对齐与分隔线、
@@ -629,11 +661,12 @@ exe 图标（`build.rs` 调 SDK 的 `rc.exe` 嵌入 `assets/icon.ico`）、
 日志面板保留「虚拟列表 + 每行自绘」，选区改由网格模型维护；`views/log_editor.rs`
 保留编译但**不接线**（`#![allow(dead_code)]`），仅作参考，不要再往里打补丁。
 
-验证状态：`cargo test --workspace` 全绿（core 85 + app-gpui 98），`cargo fmt --all` 通过；
+验证状态：`cargo test -p serialtools-core` 100 项全绿；`cargo check -p serialtools --ignore-rust-version` 通过；
+GPUI 壳 `cargo test -p serialtools-gpui` 与 `cargo fmt --all` 通过（Windows 真机）；
 日志选区已做端到端走查（发送造行 → 跨行拖选 → `Ctrl+C` → 剪贴板为三行文本）与压力走查
 （TCP 连通后 10 ms 定时发送、日志滚 20+ 页、连续拖到视口底部边缘触发自动滚动，debug 版
 与发布版均未再崩溃；右键菜单「复制」可用）；
-Tauri2 `npm test`（framing 11 + persist 12 + virtual 8）与 `npm run typecheck` 通过。
+Tauri2 `npm test`（layout / parity / localip / persist / virtual / seconds）与 `npm run typecheck` 通过。
 
 待补：日志选区在满速追加 / 30 万行裁头下的手感复核与「只显示命中行」筛选、
 行淡色底；Windows 真机走查（中文 / IME / 满速日志 / 30 万行滚动 / Snap Layouts）、
