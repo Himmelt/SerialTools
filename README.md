@@ -77,10 +77,10 @@ npm install --registry=https://mirrors.cloud.tencent.com/npm/
 cd ..\..
 
 # 统一构建脚本（在仓库根目录；自动探测并装配 MSVC 环境）
-.\build.ps1                  # 两端 debug
-.\build.ps1 -Release         # 两端 release
-.\build.ps1 -App tauri -Release
-.\build.ps1 -App gpui -Release
+.\Tools\build.ps1                  # 两端 debug
+.\Tools\build.ps1 -Release         # 两端 release
+.\Tools\build.ps1 -App tauri -Release
+.\Tools\build.ps1 -App gpui -Release
 
 # 产物（根目录 dist\，已被 .gitignore 忽略）
 #   dist\serialtools-tauri.exe
@@ -93,7 +93,7 @@ cd ..\..
 cd Tauri2/ui-react && npm run build && cd ../..
 cargo build -p serialtools --release
 cargo build -p serialtools-gpui --release
-# 产物分别来自 cargo target 目录，根 build.ps1 会复制并改名到根目录 dist\
+# 产物分别来自 cargo target 目录，Tools\build.ps1 会复制并改名到根目录 dist\
 ```
 
 > Rust 依赖走仓库根目录 `.cargo/config.toml` 配置的 rsproxy 国内源；
@@ -106,7 +106,9 @@ cargo build -p serialtools-gpui --release
 ```
 SerialTools/              # 根 Cargo workspace
   Cargo.toml
-  build.ps1               # 统一构建脚本（Tauri / GPUI → 根目录 dist\）
+  Tools/                  # 脚本目录
+    build.ps1             # 统一构建脚本（Tauri / GPUI → 根目录 dist\）
+    check-version.mjs     # 全仓版本一致性检查
   dist/                   # 构建产物（忽略）：serialtools-tauri.exe / serialtools-gpui.exe
   .cargo/config.toml      # rsproxy 国内源
   Core/                   # 共享内核 serialtools-core（零 UI 依赖）

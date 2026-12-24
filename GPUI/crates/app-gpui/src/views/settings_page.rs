@@ -984,7 +984,7 @@ fn about(cx: &App) -> AnyElement {
                     div()
                         .text_size(px(12.))
                         .text_color(theme.colors.dim)
-                        .child("版本 0.1.0"),
+                        .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
                 )
                 .child(hint("串口 / TCP / UDP 调试与日志记录工具。", cx))
                 .into_any_element()],

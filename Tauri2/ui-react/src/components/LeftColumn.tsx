@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import { api } from '../ipc';
 import { useStore } from '../store';
 import {
@@ -764,9 +765,11 @@ export function ConfigPage() {
   const [colorText, setColorText] = useState(settings.accent);
   const [selectedShortcut, setSelectedShortcut] = useState<ShortcutId | null>(null);
   const [defaults, setDefaults] = useState<{ logDir: string; recordDir: string } | null>(null);
+  const [appVersion, setAppVersion] = useState('');
 
   useEffect(() => {
     void api.defaultDirs().then(setDefaults).catch(() => undefined);
+    void getVersion().then(setAppVersion).catch(() => undefined);
   }, []);
 
   /* 选中某个快捷键后，捕获下一次按键并写入配置 */
@@ -1058,7 +1061,7 @@ export function ConfigPage() {
                 <h5>关于</h5>
                 <div className="about-info">
                   <div className="about-name">SerialTools</div>
-                  <div className="about-version">版本 0.1.0</div>
+                  <div className="about-version">版本 {appVersion || '—'}</div>
                   <div className="hint">串口 / TCP / UDP 调试与日志记录工具。</div>
                 </div>
               </section>

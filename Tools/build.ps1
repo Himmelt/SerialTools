@@ -9,10 +9,10 @@
     - cargo 的 target 目录可能被全局配置重定向，这里用 `cargo metadata` 查真实路径。
     - 默认 debug；加 -Release 构建发布版；-App 选择只构建某一端（默认 all）。
 .EXAMPLE
-    .\build.ps1
-    .\build.ps1 -Release
-    .\build.ps1 -App tauri -Release
-    .\build.ps1 -App gpui
+    .\Tools\build.ps1
+    .\Tools\build.ps1 -Release
+    .\Tools\build.ps1 -App tauri -Release
+    .\Tools\build.ps1 -App gpui
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +23,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $repoRoot
 
 $profile = 'debug'
 if ($Release) { $profile = 'release' }
@@ -78,7 +79,7 @@ function Publish-Artifact {
     if (-not (Test-Path -LiteralPath $Source)) {
         throw "未找到构建产物：$Source"
     }
-    $dist = Join-Path $PSScriptRoot 'dist'
+    $dist = Join-Path $repoRoot 'dist'
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     $dest = Join-Path $dist $Name
     try {
@@ -103,7 +104,7 @@ function Publish-Artifact {
 
 function Build-Tauri {
     # 先构建前端（tauri::generate_context! 编译期会读取 frontendDist）
-    $ui = Join-Path $PSScriptRoot 'Tauri2\ui-react'
+    $ui = Join-Path $repoRoot 'Tauri2\ui-react'
     if (-not (Test-Path -LiteralPath (Join-Path $ui 'node_modules'))) {
         throw '未找到 Tauri2\ui-react\node_modules，请先在该目录执行 npm install（腾讯云镜像）'
     }

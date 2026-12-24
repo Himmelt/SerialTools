@@ -1,0 +1,534 @@
+name: workflow
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '是否发布：true=发布 GitHub Release 并同步 AtomGit Release；false=只验证构建'
+        type: boolean
+        required: false
+        default: false
+      tag:
+        description: '要发布的已有 tag（如 v1.0.0）；publish=true 时必填，仅构建可留空'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+      skip: ${{ steps.check.outputs.skip }}
+      checkout_ref: ${{ steps.check.outputs.checkout_ref }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_FORCED: ${{ github.event.forced }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          event="${GITHUB_EVENT_NAME}"
+          tag=""
+          version=""
+          publish="false"
+          skip="false"
+          checkout_ref="${GITHUB_SHA}"
+          gh_auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          git_gh() {
+            git -c "http.https://github.com/.extraHeader=Authorization: Basic ${gh_auth}" "$@"
+          }
+
+          remote_has_semver_tag_for_sha() {
+            local sha="$1" out
+            out="$(git_gh ls-remote --tags "${remote}" 'refs/tags/v*')"
+            awk -v sha="${sha}" '{
+              ref = $2
+              sub(/\^\{\}$/, "", ref)
+              if ($1 == sha && ref ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/) found = 1
+            } END { exit(found ? 0 : 1) }' <<<"${out}"
+          }
+
+          case "${event}" in
+            push)
+              if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+                tag="${GITHUB_REF_NAME}"
+                if [ "${EVENT_FORCED:-false}" = "true" ]; then
+                  echo "::error::已存在的标签不允许移动或强制推送：${tag}"
+                  exit 1
+                fi
+                if [[ "${tag}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+                  version="${BASH_REMATCH[1]}"
+                  publish="true"
+                  checkout_ref="refs/tags/${tag}"
+                else
+                  # 非 vX.Y.Z 标签：不构建、不发布
+                  skip="true"
+                fi
+              else
+                # 分支推送：只做代码同步。若同一提交已打发布 tag，则本次是 tag 推送的伴随运行，跳过；
+                # 留出宽限时间等几乎同时推送的 tag 到达远端
+                sleep 30
+                if remote_has_semver_tag_for_sha "${GITHUB_SHA}"; then
+                  echo "提交 ${GITHUB_SHA} 已有 vX.Y.Z 标签，跳过分支流水线（由标签流水线负责）"
+                  skip="true"
+                fi
+              fi
+              ;;
+            workflow_dispatch)
+              want="${INPUT_PUBLISH:-false}"
+              tag="${INPUT_TAG:-}"
+              if [ "${want}" = "true" ]; then
+                if ! [[ "${tag}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+                  echo "::error::publish=true 时必须填写符合 vX.Y.Z 的已有 tag（当前：'${tag}'）"
+                  exit 1
+                fi
+                version="${BASH_REMATCH[1]}"
+                if ! git_gh ls-remote --exit-code --tags "${remote}" "refs/tags/${tag}" >/dev/null; then
+                  echo "::error::远端不存在标签：${tag}"
+                  exit 1
+                fi
+                publish="true"
+                checkout_ref="refs/tags/${tag}"
+              else
+                # 仅验证构建：使用当前提交，不发布、不同步
+                tag=""
+                version=""
+                publish="false"
+                checkout_ref="${GITHUB_SHA}"
+              fi
+              ;;
+          esac
+
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "publish=${publish}"
+            echo "skip=${skip}"
+            echo "checkout_ref=${checkout_ref}"
+          } >> "$GITHUB_OUTPUT"
+
+  verify-version:
+    needs: meta
+    if: needs.meta.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check whole-repo version consistency
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          PUBLISH: ${{ needs.meta.outputs.publish }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${PUBLISH}" = "true" ] && [ -n "${TAG}" ]; then
+            node Tools/check-version.mjs "${TAG}"
+          else
+            node Tools/check-version.mjs
+          fi
+
+  build-tauri:
+    needs: [meta, verify-version]
+    if: needs.meta.outputs.skip != 'true' && (needs.meta.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Tauri2/ui-react/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri
+          workspaces: '. -> target'
+
+      - uses: actions/cache@v4
+        id: node_modules
+        with:
+          path: Tauri2/ui-react/node_modules
+          key: ${{ runner.os }}-node22-${{ hashFiles('Tauri2/ui-react/package-lock.json', 'Tauri2/ui-react/package.json') }}
+
+      - name: Install frontend dependencies
+        if: steps.node_modules.outputs.cache-hit != 'true'
+        working-directory: Tauri2/ui-react
+        shell: pwsh
+        run: npm.cmd ci --registry=https://registry.npmjs.org/ --replace-registry-host=always --no-audit --no-fund
+
+      - name: Use crates.io instead of repo mirror
+        shell: pwsh
+        run: |
+          if (Test-Path .cargo/config.toml) { Remove-Item -Force .cargo/config.toml }
+
+      - name: Build Tauri shell
+        shell: pwsh
+        run: .\Tools\build.ps1 -Release -App tauri
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tauri-exe
+          path: dist/serialtools-tauri.exe
+          if-no-files-found: error
+
+  build-gpui:
+    needs: [meta, verify-version]
+    if: needs.meta.outputs.skip != 'true' && (needs.meta.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui
+          workspaces: '. -> target'
+
+      - name: Use crates.io instead of repo mirror
+        shell: pwsh
+        run: |
+          if (Test-Path .cargo/config.toml) { Remove-Item -Force .cargo/config.toml }
+
+      - name: Build GPUI shell
+        shell: pwsh
+        run: .\Tools\build.ps1 -Release -App gpui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-exe
+          path: dist/serialtools-gpui.exe
+          if-no-files-found: error
+
+  sync-code:
+    needs: [meta, verify-version]
+    if: needs.meta.outputs.skip != 'true' && (github.event_name == 'push' || needs.meta.outputs.publish == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # 多个分支/标签推送可能并发触发同步，串行执行避免互相竞态导致非快进拒绝
+    concurrency:
+      group: atomgit-sync-code
+      cancel-in-progress: false
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+      ATOMGIT_HOST: ${{ vars.ATOMGIT_GIT_HOST || 'atomgit.com' }}
+      ATOMGIT_OWNER: ${{ vars.ATOMGIT_REPO_OWNER || github.repository_owner }}
+      ATOMGIT_REPO: ${{ vars.ATOMGIT_REPO_NAME || github.event.repository.name }}
+      ATOMGIT_USER: ${{ secrets.ATOMGIT_USER }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Validate AtomGit configuration
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ATOMGIT_TOKEN ATOMGIT_USER ATOMGIT_OWNER ATOMGIT_REPO; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::缺少 AtomGit 同步配置：${name}"
+              missing=1
+            fi
+          done
+          [ "${missing}" -eq 0 ]
+
+      - name: Sync branches and tags to AtomGit
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          auth_b64="$(printf '%s:%s' "${ATOMGIT_USER}" "${ATOMGIT_TOKEN}" | base64 -w0)"
+          git remote add atomgit "https://${ATOMGIT_HOST}/${ATOMGIT_OWNER}/${ATOMGIT_REPO}.git"
+          git config "http.https://${ATOMGIT_HOST}/.extraHeader" "Authorization: Basic ${auth_b64}"
+
+          if [ -n "${TAG}" ]; then
+            # 先推标签（Release 的前置），Tag 视为不可变：不加 --force，远端已存在且指向不同提交时会被拒绝
+            echo "推送标签：${TAG}"
+            git push atomgit "refs/tags/${TAG}:refs/tags/${TAG}"
+          fi
+
+          git fetch origin '+refs/heads/*:refs/remotes/origin/*'
+          while read -r ref; do
+            [ "${ref}" = "refs/remotes/origin/HEAD" ] && continue
+            branch="${ref#refs/remotes/origin/}"
+            echo "推送分支：${branch}"
+            git push atomgit "${ref}:refs/heads/${branch}"
+          done < <(git for-each-ref --format='%(refname)' refs/remotes/origin)
+
+  release:
+    needs: [meta, build-tauri, build-gpui]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Rename assets and generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          mv dist/serialtools-tauri.exe "dist/SerialTools-${version}-win-x64-tauri.exe"
+          mv dist/serialtools-gpui.exe "dist/SerialTools-${version}-win-x64-gpui.exe"
+          (cd dist && sha256sum *.exe > SHA256SUMS.txt)
+
+      - name: Generate release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ needs.meta.outputs.tag }}"
+          version="${{ needs.meta.outputs.version }}"
+
+          # 优先读取 tag 对应提交里 CHANGELOG.md 的 "## vX.Y.Z" 段落（兼容 "## [vX.Y.Z]"）
+          : > changelog-section.md
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="${tag}" '
+              function heading_tag(line,   s) {
+                if (line !~ /^##[[:space:]]+/) return ""
+                s = line
+                sub(/^##[[:space:]]+/, "", s)
+                if (substr(s, 1, 1) == "[") {
+                  sub(/^\[/, "", s)
+                  sub(/\].*$/, "", s)
+                } else {
+                  sub(/[[:space:]].*$/, "", s)
+                }
+                return s
+              }
+              {
+                t = heading_tag($0)
+                if (t != "") {
+                  if (found) exit
+                  if (t == tag) { found = 1; next }
+                }
+                if (found) print
+              }
+            ' CHANGELOG.md > changelog-section.md
+          fi
+
+          if grep -q '[^[:space:]]' changelog-section.md; then
+            echo "使用 CHANGELOG.md 中 ${tag} 的发布说明"
+            cat changelog-section.md > release-notes.md
+          else
+            echo "::warning::CHANGELOG.md 中未找到 ${tag} 的说明段落，回退为提交记录自动生成"
+            prev=""
+            if git rev-parse -q --verify "${tag}^" >/dev/null; then
+              prev="$(git tag --merged "${tag}^" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+            fi
+            {
+              echo "## 更新内容"
+              echo
+              if [ -n "${prev}" ]; then
+                git log --no-merges --pretty=format:'- %s (%h)' "${prev}..${tag}"
+              else
+                git log --no-merges --pretty=format:'- %s (%h)' "${tag}"
+              fi
+              echo
+            } > release-notes.md
+          fi
+
+          {
+            echo
+            echo "## 下载"
+            echo
+            echo "- 通用版（Tauri / 需要 WebView2）：\`SerialTools-${version}-win-x64-tauri.exe\`"
+            echo "- 原生版（GPUI / Direct3D 11）：\`SerialTools-${version}-win-x64-gpui.exe\`"
+            echo
+            echo "文件校验见 \`SHA256SUMS.txt\`。"
+          } >> release-notes.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: SerialTools ${{ needs.meta.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            dist/SerialTools-*.exe
+            dist/SHA256SUMS.txt
+          overwrite_files: true
+          fail_on_unmatched_files: true
+
+  sync-atomgit:
+    needs: [meta, release, sync-code]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+      ATOMGIT_API: ${{ vars.ATOMGIT_API_BASE || 'https://api.atomgit.com' }}
+      ATOMGIT_OWNER: ${{ vars.ATOMGIT_REPO_OWNER || github.repository_owner }}
+      ATOMGIT_REPO: ${{ vars.ATOMGIT_REPO_NAME || github.event.repository.name }}
+    steps:
+      - name: Validate AtomGit configuration
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ATOMGIT_TOKEN ATOMGIT_OWNER ATOMGIT_REPO; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::缺少 AtomGit 同步配置：${name}"
+              missing=1
+            fi
+          done
+          [ "${missing}" -eq 0 ]
+
+      - name: Download GitHub release metadata and assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p gh-release/assets
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --json tagName,name,body,isPrerelease > gh-release/meta.json
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir gh-release/assets
+
+      - name: Sync release metadata and assets to AtomGit
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner_api="$(jq -rn --arg v "${ATOMGIT_OWNER}" '$v | @uri')"
+          repo_api="$(jq -rn --arg v "${ATOMGIT_REPO}" '$v | @uri')"
+          api="${ATOMGIT_API%/}/api/v5/repos/${owner_api}/${repo_api}"
+          curl_api() {
+            curl -sS -H "Authorization: Bearer ${ATOMGIT_TOKEN}" \
+              -H "PRIVATE-TOKEN: ${ATOMGIT_TOKEN}" \
+              -H "Accept: application/json" "$@"
+          }
+
+          release_name="$(jq -r '.name // ""' gh-release/meta.json)"
+          [ -n "${release_name}" ] || release_name="${TAG}"
+          if [ "$(jq -r '.isPrerelease' gh-release/meta.json)" = "true" ]; then
+            release_status="pre"
+          else
+            release_status="latest"
+          fi
+          jq -j '.body // ""' gh-release/meta.json > gh-release/body.md
+
+          status="$(curl_api -o gh-release/atomgit-release.json -w '%{http_code}' "${api}/releases/tags/${TAG}")"
+          case "${status}" in
+            200)
+              echo "AtomGit Release ${TAG} 已存在，更新元数据"
+              jq -n --arg name "${release_name}" --rawfile body gh-release/body.md --arg status "${release_status}" \
+                '{name:$name, body:$body, release_status:$status}' > gh-release/payload.json
+              curl_api -fsS -X PATCH -H 'Content-Type: application/json' \
+                --data-binary @gh-release/payload.json "${api}/releases/${TAG}" > gh-release/atomgit-release.json
+              ;;
+            404)
+              echo "AtomGit Release ${TAG} 不存在，创建"
+              jq -n --arg tag "${TAG}" --arg name "${release_name}" --rawfile body gh-release/body.md --arg status "${release_status}" \
+                '{tag_name:$tag, name:$name, body:$body, release_status:$status}' > gh-release/payload.json
+              curl_api -fsS -X POST -H 'Content-Type: application/json' \
+                --data-binary @gh-release/payload.json "${api}/releases" > gh-release/atomgit-release.json
+              ;;
+            *)
+              echo "查询 AtomGit Release 失败：HTTP ${status}" >&2
+              cat gh-release/atomgit-release.json >&2
+              exit 1
+              ;;
+          esac
+
+          jq -r '.assets[]?.name' gh-release/atomgit-release.json > gh-release/existing-assets.txt
+          for file in gh-release/assets/*; do
+            [ -f "${file}" ] || continue
+            name="$(basename "${file}")"
+            if grep -Fxq "${name}" gh-release/existing-assets.txt; then
+              echo "附件已存在，跳过：${name}"
+              continue
+            fi
+            encoded_name="$(jq -rn --arg v "${name}" '$v | @uri')"
+            upload_meta="$(curl_api -fsS "${api}/releases/${TAG}/upload_url?file_name=${encoded_name}")"
+            upload_url="$(jq -r '.url' <<<"${upload_meta}")"
+            upload_headers=()
+            while IFS= read -r header; do
+              upload_headers+=(-H "${header}")
+            done < <(jq -r '.headers | to_entries[] | "\(.key): \(.value)"' <<<"${upload_meta}")
+            echo "上传附件：${name} ($(stat -c%s "${file}") bytes)"
+            curl -fsS -X PUT "${upload_headers[@]}" -H "Expect:" \
+              -H "Content-Length: $(stat -c%s "${file}")" \
+              --upload-file "${file}" "${upload_url}" > /dev/null
+          done
+
+      - name: Verify AtomGit release assets
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner_api="$(jq -rn --arg v "${ATOMGIT_OWNER}" '$v | @uri')"
+          repo_api="$(jq -rn --arg v "${ATOMGIT_REPO}" '$v | @uri')"
+          api="${ATOMGIT_API%/}/api/v5/repos/${owner_api}/${repo_api}"
+          for attempt in 1 2 3; do
+            curl -fsS -H "Authorization: Bearer ${ATOMGIT_TOKEN}" \
+              -H "PRIVATE-TOKEN: ${ATOMGIT_TOKEN}" -H "Accept: application/json" \
+              "${api}/releases/tags/${TAG}" > gh-release/verify.json
+            jq -r '.assets[]?.name' gh-release/verify.json | sort > gh-release/atomgit-assets.txt
+            missing=0
+            for file in gh-release/assets/*; do
+              [ -f "${file}" ] || continue
+              name="$(basename "${file}")"
+              if ! grep -Fxq "${name}" gh-release/atomgit-assets.txt; then
+                echo "AtomGit 缺少附件：${name}（第 ${attempt} 次检查）"
+                missing=1
+              fi
+            done
+            [ "${missing}" -eq 0 ] && { echo "AtomGit Release ${TAG} 附件校验通过"; exit 0; }
+            sleep 3
+          done
+          echo "::error::AtomGit Release ${TAG} 附件校验失败" >&2
+          exit 1

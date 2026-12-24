@@ -28,6 +28,29 @@
 ## 通用约定
 
 - **提交信息**用中文，格式 `类型: 摘要`（如 `fix:` / `feat:` / `build:` / `refactor:` / `docs:`）。
+- **版本发行与 `CHANGELOG.md`**：当用户在 `main` 分支明确给出「发布 / 发行」等语义的指令时：
+  - 从当前位置（`HEAD`）向前回溯到上一个发行版本 tag（`vX.Y.Z`；没有则回溯到仓库初始提交），
+    梳理这期间的重点功能改动；
+  - 将这些改动以条目形式更新到根目录 `CHANGELOG.md`，新版本段落放在最上方，标题格式固定为
+    `## vX.Y.Z - YYYY-MM-DD`（版本号与即将发布的 tag 一致）；
+  - 条目只写面向用户的功能、修复、体验改进与破坏性变更，不写琐碎重构和依赖升级；
+  - CI 发布时从 tag 对应提交的 `CHANGELOG.md` 同名段落读取 Release 说明，找不到才回退为提交记录汇总。
+- **提交前全仓版本一致性检查（AI Agent 必须执行）**：本仓库 100% 由 AI 开发，版本一致性由 AI 在**每次提交前**
+  主动保证，CI 检查只是最后防线，不能拿来兜底：
+  - 每次 `git commit` 前都必须先运行 `node Tools/check-version.mjs` 并通过，不通过不得提交；
+  - 当本次提交包含版本号变更（即准备发布某个版本）时，提交前还必须运行
+    `node Tools/check-version.mjs vX.Y.Z` 并通过（不通过不得提交、不得打 tag、不得推送）；
+  - 所有版本声明必须一致：`Cargo.toml` 的 `[workspace.package].version`、`Core/Cargo.toml`、
+    `GPUI/crates/app-gpui/Cargo.toml`、`Tauri2/src-tauri/Cargo.toml`（继承或显式）、
+    `Tauri2/src-tauri/tauri.conf.json`、`Tauri2/ui-react/package.json`、
+    `Tauri2/ui-react/package-lock.json` 的顶层 `version` 与 `packages[""].version`；
+  - 界面显示的版本必须从包版本动态读取（Rust 用 `env!("CARGO_PKG_VERSION")`，前端用 `getVersion()`），
+    禁止在源码里硬编码版本号；
+  - 预期打 tag 的版本必须**严格大于**已有所有 `vX.Y.Z` 发布 tag：只能增加，不能重复发布、不能回退；
+    已推送的 tag 不允许移动或强推；
+  - 发布类指令（「发布 / 发行」）中，版本号变更、`CHANGELOG.md` 新版本段落应在同一次提交里准备好，
+    提交前完成上述两项检查后，再创建并推送 tag；
+  - CI 的 `verify-version` 任务会在代码同步、构建和发布之前再次强制检查，仅作为漏检时的最后拦截手段。
 - **不提交构建产物**：`target/`、`gen/`、`dist/`、`node_modules/`、根目录 `*.exe` 已在 `.gitignore` 中。
 - **不写死本机路径**：构建脚本按环境变量或现场探测决定工具链位置，不提交含绝对路径的脚本。
 - **工具链**：Node.js 22+、Rust stable + Cargo（GPUI 要求 Rust 1.100+）、MSVC + Windows SDK。
@@ -40,7 +63,7 @@
 SerialTools/
 ├── Cargo.toml       # 根 workspace：Core + GPUI 壳 + Tauri 壳
 ├── Cargo.lock
-├── build.ps1        # 统一构建脚本：-App all|tauri|gpui、-Release
+├── Tools/           # 构建与校验脚本：build.ps1 / check-version.mjs
 ├── .cargo/config.toml  # 全仓库共用 rsproxy 国内源
 ├── AGENTS.md        # 唯一 agent 规范（本文件）
 ├── README.md        # 项目说明
@@ -120,7 +143,7 @@ SerialTools/
    `cargo build -p serialtools --release`（根目录是 workspace，`-p` 只编 Tauri 壳与 Core）。
    首次全量较慢，之后为增量编译。
 5. **收集产物**：把 workspace 的 `target/release/serialtools.exe` 复制到
-   `dist/serialtools-tauri.exe`（统一构建脚本见根目录 `build.ps1`：`.\build.ps1 -App tauri [-Release]`）。
+   `dist/serialtools-tauri.exe`（统一构建脚本见 `Tools/build.ps1`：`.\Tools\build.ps1 -App tauri [-Release]`）。
    - `target` 可能被 `CARGO_TARGET_DIR` 重定向，用
      `cargo metadata --format-version 1` 查询实际目录。
    - 若目标 exe 正被运行，Windows 会锁定文件：此时输出带时间戳的副本并提示，
@@ -360,7 +383,7 @@ SerialTools/
 │   ├── src/event.rs        # CoreEvent / Notifier / RxBatch（契约，不可改签名）
 │   ├── src/registry.rs     # Registry 公开 API 面（契约，不可改签名）
 │   └── src/{serial,net,io,frame,lines,rawlog,logfile,config,codec,state,hex,search,local_ip,win_ports}.rs
-├── build.ps1               # 统一构建脚本（-App all|tauri|gpui、-Release），产物落根目录 dist\
+├── Tools/build.ps1         # 统一构建脚本（-App all|tauri|gpui、-Release），产物落根目录 dist\
 ├── dist/                   # 统一产物（忽略）：serialtools-tauri.exe / serialtools-gpui.exe
 └── GPUI/                   # GPUI 壳
     └── crates/app-gpui/    # 只依赖 serialtools-core
@@ -384,14 +407,14 @@ SerialTools/
 1.95 实测编译失败）、MSVC、Windows SDK。
 渲染后端是 Direct3D 11（feature level 11.0）。
 
-**日常构建走仓库根目录统一脚本 `build.ps1`**（自动探测装配 MSVC 环境，产物统一复制到根目录 `dist\`）：
+**日常构建走统一脚本 `Tools/build.ps1`**（自动探测装配 MSVC 环境，产物统一复制到根目录 `dist\`）：
 
 ```powershell
 # 在仓库根目录
-.\build.ps1 -App gpui            # 只构建 GPUI 壳（debug）
-.\build.ps1 -App gpui -Release   # 发布
-.\build.ps1 -App tauri           # 只构建 Tauri 壳（会先 npm run build 前端）
-.\build.ps1 -Release             # 两端都构建（-App 默认 all）
+.\Tools\build.ps1 -App gpui            # 只构建 GPUI 壳（debug）
+.\Tools\build.ps1 -App gpui -Release   # 发布
+.\Tools\build.ps1 -App tauri           # 只构建 Tauri 壳（会先 npm run build 前端）
+.\Tools\build.ps1 -Release             # 两端都构建（-App 默认 all）
 ```
 
 产物（交付物，`dist/` 已被 `.gitignore` 忽略）：
