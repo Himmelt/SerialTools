@@ -1,0 +1,1197 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>安全更新向导 · SerialTools 交互演示</title>
+<style>
+  :root {
+    --font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+    --accent: #0f8f7e;
+    --accent-2: #14b8a6;
+    --accent-hover: #0b7a6c;
+    --accent-soft: rgba(15, 143, 126, 0.12);
+    --on-accent: #ffffff;
+    --radius: 18px;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --err: #dc2626;
+    --gold: #f59e0b;
+  }
+  html[data-theme="light"] {
+    --bg: #edf0f4;
+    --panel: #ffffff;
+    --panel-2: #f7f9fb;
+    --ctl: #eef2f5;
+    --hover: #f2f5f7;
+    --text: #17202b;
+    --dim: #627083;
+    --dim-2: #96a1b2;
+    --hairline: #e3e8ee;
+    --track: #d5dbe4;
+    --ok-bg: rgba(22, 163, 74, 0.1);
+    --warn-bg: rgba(217, 119, 6, 0.1);
+    --err-bg: rgba(220, 38, 38, 0.08);
+    --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 8px 24px rgba(16, 24, 40, 0.06);
+    --shadow-pop: 0 22px 60px rgba(15, 23, 42, 0.22);
+    --overlay: rgba(16, 22, 30, 0.38);
+  }
+  html[data-theme="dark"] {
+    --bg: #0c0f14;
+    --panel: #151a21;
+    --panel-2: #1a2029;
+    --ctl: #222a35;
+    --hover: #202833;
+    --text: #e9eef4;
+    --dim: #8a97a8;
+    --dim-2: #647183;
+    --hairline: #262f3b;
+    --track: #364252;
+    --ok-bg: rgba(34, 197, 94, 0.12);
+    --warn-bg: rgba(245, 158, 11, 0.13);
+    --err-bg: rgba(239, 68, 68, 0.12);
+    --shadow-card: 0 1px 2px rgba(0,0,0,.3), 0 10px 28px rgba(0,0,0,.25);
+    --shadow-pop: 0 24px 70px rgba(0,0,0,.55);
+    --overlay: rgba(2, 4, 8, 0.62);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background:
+      radial-gradient(900px 500px at 10% -15%, rgba(20, 184, 166, 0.16), transparent 60%),
+      radial-gradient(900px 500px at 100% 110%, rgba(99, 102, 241, 0.14), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font: var(--font);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  svg { display: block; }
+
+  .stage { height: 100vh; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .demo-bar {
+    flex: none; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 8px 12px; border-radius: 12px;
+    background: color-mix(in srgb, var(--panel) 84%, transparent);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+    backdrop-filter: blur(12px);
+  }
+  .demo-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .demo-title .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); animation: pulse 2s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 7px transparent; } }
+  .demo-toggles { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto; }
+  .mini-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); cursor: pointer; white-space: nowrap; }
+  .mini-switch input { accent-color: var(--accent); margin: 0; }
+  .demo-btn { height: 26px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--dim); font-size: 11.5px; }
+  .demo-btn:hover { color: var(--text); background: var(--hover); }
+
+  /* 向导主体 */
+  .wizard {
+    position: relative;
+    flex: 1; min-height: 0; width: min(1140px, 100%); margin: 0 auto;
+    display: grid; grid-template-columns: 286px minmax(0, 1fr);
+    border-radius: var(--radius); overflow: hidden;
+    border: 1px solid var(--hairline);
+    background: var(--panel);
+    box-shadow: var(--shadow-pop);
+  }
+  .rail {
+    position: relative; overflow: hidden;
+    padding: 24px 20px 20px;
+    color: #e8f3f1;
+    background:
+      radial-gradient(340px 260px at 0% 0%, rgba(20, 184, 166, 0.28), transparent 62%),
+      radial-gradient(300px 300px at 100% 100%, rgba(99, 102, 241, 0.24), transparent 62%),
+      linear-gradient(165deg, #10202b 0%, #0d161f 52%, #101826 100%);
+    display: flex; flex-direction: column;
+  }
+  .rail::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(rgba(255,255,255,.028) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.028) 1px, transparent 1px);
+    background-size: 26px 26px;
+    mask-image: linear-gradient(to bottom, #000, transparent 85%);
+    -webkit-mask-image: linear-gradient(to bottom, #000, transparent 85%);
+  }
+  .rail > * { position: relative; z-index: 1; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; }
+  .brand .mark { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, #14b8a6, #0f8f7e); color: #fff; box-shadow: 0 6px 18px rgba(20, 184, 166, 0.35); }
+  .brand .mark svg { width: 23px; height: 23px; }
+  .brand b { display: block; font-size: 14px; letter-spacing: .2px; color: #fff; }
+  .brand span { display: block; font-size: 11px; color: rgba(232, 243, 241, 0.55); margin-top: 1px; }
+  .rail-title { font-size: 10.5px; text-transform: uppercase; letter-spacing: .1em; color: rgba(232, 243, 241, 0.45); font-weight: 600; margin-bottom: 12px; }
+  .rail-steps { display: flex; flex-direction: column; gap: 0; }
+  .rstep { position: relative; display: flex; gap: 12px; padding-bottom: 22px; }
+  .rstep:last-child { padding-bottom: 0; }
+  .rstep::before { content: ""; position: absolute; left: 13px; top: 28px; bottom: 0; width: 1.5px; background: rgba(232, 243, 241, 0.14); }
+  .rstep:last-child::before { display: none; }
+  .rstep.done::before { background: rgba(20, 184, 166, 0.55); }
+  .rstep .dot { width: 27px; height: 27px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 11px; font-weight: 700; border: 1.5px solid rgba(232, 243, 241, 0.25); color: rgba(232, 243, 241, 0.62); background: rgba(13, 22, 31, 0.7); position: relative; z-index: 1; transition: .2s; }
+  .rstep .dot svg { width: 13px; height: 13px; }
+  .rstep.active .dot { border-color: var(--accent-2); color: #fff; background: linear-gradient(135deg, #14b8a6, #0f8f7e); box-shadow: 0 0 0 5px rgba(20, 184, 166, 0.16); }
+  .rstep.done .dot { border-color: transparent; background: rgba(20, 184, 166, 0.2); color: #5eead4; }
+  .rstep.err .dot { border-color: transparent; background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .rstep.warn .dot { border-color: transparent; background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+  .rstep b { display: block; font-size: 12.5px; font-weight: 600; color: rgba(232, 243, 241, 0.62); margin-top: 3px; }
+  .rstep.active b { color: #fff; }
+  .rstep.done b, .rstep.err b, .rstep.warn b { color: rgba(232, 243, 241, 0.88); }
+  .rstep span { display: block; font-size: 11px; color: rgba(232, 243, 241, 0.44); margin-top: 1px; line-height: 1.5; }
+  .rail-foot { margin-top: auto; padding-top: 18px; }
+  .ver-pair { border: 1px solid rgba(232, 243, 241, 0.12); border-radius: 14px; padding: 14px; background: rgba(8, 15, 22, 0.45); backdrop-filter: blur(6px); }
+  .ver-pair .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .ver-pair .row + .row { margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(232, 243, 241, 0.12); }
+  .ver-pair .k { font-size: 10.5px; color: rgba(232, 243, 241, 0.5); text-transform: uppercase; letter-spacing: .06em; }
+  .ver-pair .v { font-family: var(--mono); font-size: 13px; font-weight: 700; color: #fff; }
+  .ver-pair .v.new { color: #5eead4; }
+  .ver-pair .v.done { color: #86efac; }
+  .rail-safe { display: flex; align-items: center; gap: 7px; margin-top: 12px; font-size: 10.5px; color: rgba(232, 243, 241, 0.55); line-height: 1.5; }
+  .rail-safe svg { width: 14px; height: 14px; color: #5eead4; flex: none; }
+
+  .content { min-width: 0; min-height: 0; overflow: auto; background: var(--panel); }
+  .content::-webkit-scrollbar { width: 9px; }
+  .content::-webkit-scrollbar-thumb { background: var(--track); border-radius: 99px; border: 2px solid var(--panel); }
+  .content-inner { padding: 30px 34px 26px; max-width: 800px; }
+  .step-head { margin-bottom: 20px; }
+  .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--accent); }
+  .step-head h1 { margin: 7px 0 6px; font-size: 24px; line-height: 1.25; letter-spacing: -.3px; font-weight: 680; }
+  .step-head p { margin: 0; color: var(--dim); font-size: 12.5px; line-height: 1.65; max-width: 600px; }
+  .step-body { animation: fadeUp .22s ease; }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(5px); } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--track); border-top-color: var(--accent); animation: spin .8s linear infinite; display: inline-block; flex: none; }
+
+  /* 版本对比 */
+  .compare { display: grid; grid-template-columns: 1fr 44px 1fr; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .vcard { padding: 14px 16px; border-radius: 14px; border: 1px solid var(--hairline); background: var(--panel-2); position: relative; overflow: hidden; }
+  .vcard .k { font-size: 10.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+  .vcard .v { margin-top: 3px; font-family: var(--mono); font-size: 21px; font-weight: 700; letter-spacing: -.4px; }
+  .vcard .s { margin-top: 3px; font-size: 11px; color: var(--dim); }
+  .vcard.target { border-color: color-mix(in srgb, var(--accent) 42%, var(--hairline)); background: linear-gradient(140deg, var(--accent-soft), var(--panel-2) 72%); }
+  .vcard.target .v { color: var(--accent); }
+  .vcard .newtag { position: absolute; top: 12px; right: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 9.5px; font-weight: 700; letter-spacing: .03em; }
+  .compare .mid { display: grid; place-items: center; color: var(--dim-2); }
+  .compare .mid svg { width: 20px; height: 20px; }
+
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 14px; box-shadow: var(--shadow-card); padding: 15px; }
+  .panel > h3 { margin: 0 0 10px; font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  .panel > h3 .sub { margin-left: auto; font-size: 10.5px; color: var(--dim-2); font-weight: 400; }
+  .hl-list { display: flex; flex-direction: column; gap: 9px; }
+  .hl-item { display: flex; gap: 9px; align-items: flex-start; }
+  .hl-item .ico { width: 26px; height: 26px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; margin-top: 1px; }
+  .hl-item .ico svg { width: 14px; height: 14px; }
+  .hl-item b { display: block; font-size: 12px; font-weight: 600; }
+  .hl-item span { display: block; font-size: 11px; color: var(--dim); line-height: 1.5; }
+  .source-list { display: flex; flex-direction: column; gap: 7px; }
+  .src { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--panel-2); text-align: left; width: 100%; transition: .15s; }
+  .src:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--hairline)); }
+  .src.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .src .radio { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--track); flex: none; display: grid; place-items: center; }
+  .src.on .radio { border-color: var(--accent); }
+  .src.on .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .src .info { min-width: 0; flex: 1; }
+  .src .info b { display: block; font-size: 12px; font-weight: 600; }
+  .src .info span { display: block; font-size: 10.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .src .lat { font-family: var(--mono); font-size: 10px; color: var(--dim-2); flex: none; }
+  .src.on .lat { color: var(--accent); }
+  .route-box { margin-top: 9px; padding: 8px 10px; border-radius: 9px; background: var(--panel-2); border: 1px dashed var(--hairline); font-size: 10.5px; color: var(--dim); line-height: 1.6; }
+  .route-box b { color: var(--text); font-weight: 600; }
+  .safety-strip { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 11px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--hairline)); font-size: 11.5px; color: var(--text); line-height: 1.55; }
+  .safety-strip svg { width: 17px; height: 17px; color: var(--accent); flex: none; }
+  .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+  .actions .left { margin-right: auto; display: flex; gap: 8px; }
+  .btn { height: 34px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--panel); color: var(--text); font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: .15s; white-space: nowrap; }
+  .btn:hover { background: var(--hover); border-color: var(--track); }
+  .btn svg { width: 15px; height: 15px; }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), #0d7669); border-color: transparent; color: #fff; font-weight: 600; box-shadow: 0 8px 20px var(--accent-soft); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--dim); }
+  .btn.ghost:hover { background: var(--hover); color: var(--text); }
+  .btn.danger { background: transparent; border-color: transparent; color: var(--err); }
+  .btn.danger:hover { background: var(--err-bg); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+  .btn.sm { height: 29px; padding: 0 11px; font-size: 11.5px; }
+
+  /* 下载与校验 */
+  .dl-grid { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 18px; align-items: center; }
+  .ring-wrap { position: relative; width: 176px; height: 176px; margin: 0 auto; display: grid; place-items: center; }
+  .ring-svg { width: 176px; height: 176px; transform: rotate(-90deg); }
+  .ring-bg { fill: none; stroke: var(--ctl); stroke-width: 11; }
+  .ring-fg { fill: none; stroke: url(#ringGrad); stroke-width: 11; stroke-linecap: round; transition: stroke-dashoffset .2s linear; }
+  .ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 2px; }
+  .ring-center .pct { font-family: var(--mono); font-size: 30px; font-weight: 700; letter-spacing: -1px; line-height: 1; }
+  .ring-center .lbl { font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; }
+  .ring-center .ico { color: var(--ok); }
+  .ring-center .ico svg { width: 38px; height: 38px; }
+  .dl-main h3 { margin: 0 0 4px; font-size: 17px; font-weight: 650; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dl-main p { margin: 0; color: var(--dim); font-size: 12px; line-height: 1.65; }
+  .route-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--ok-bg); color: var(--ok); font-size: 10.5px; font-weight: 600; }
+  .route-pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .route-pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 13px; }
+  .stat { padding: 8px 10px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--hairline); }
+  .stat .k { font-size: 10px; color: var(--dim-2); }
+  .stat .v { margin-top: 1px; font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .bar { height: 7px; border-radius: 999px; background: var(--ctl); overflow: hidden; margin-top: 12px; }
+  .bar > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .2s linear; }
+  .dl-actions { display: flex; gap: 8px; margin-top: 13px; flex-wrap: wrap; }
+  .interrupt-banner { display: flex; align-items: center; gap: 9px; margin-top: 12px; padding: 9px 11px; border-radius: 10px; background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--hairline)); font-size: 11.5px; color: var(--text); }
+  .interrupt-banner svg { width: 16px; height: 16px; color: var(--warn); flex: none; }
+  .interrupt-banner .spinner { width: 14px; height: 14px; border-top-color: var(--warn); }
+  .verify-card { margin-top: 14px; }
+  .verify-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; margin-bottom: 9px; }
+  .verify-head svg { width: 16px; height: 16px; color: var(--accent); }
+  .verify-head .badge { margin-left: auto; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 600; }
+  .hash-box { display: flex; flex-direction: column; gap: 5px; font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+  .hash-line { display: flex; gap: 8px; align-items: center; }
+  .hash-line .k { width: 48px; flex: none; color: var(--dim-2); }
+  .hash-line code { font-family: var(--mono); background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 6px; padding: 3px 7px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+  .hash-line code.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 28%, var(--hairline)); background: var(--ok-bg); }
+  .hash-line code.bad { color: var(--err); border-color: color-mix(in srgb, var(--err) 28%, var(--hairline)); background: var(--err-bg); }
+  .verify-fail { border-color: color-mix(in srgb, var(--err) 32%, var(--hairline)); background: var(--err-bg); border-radius: 14px; padding: 15px; box-shadow: none; }
+  .verify-fail .head { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; }
+  .verify-fail .head svg { width: 18px; height: 18px; color: var(--err); }
+  .verify-fail .head h3 { margin: 0; font-size: 13px; color: var(--err); }
+  .verify-fail p { margin: 0 0 10px; color: var(--dim); font-size: 11.5px; line-height: 1.65; }
+
+  /* 预检与安装 */
+  .pf-list { display: flex; flex-direction: column; gap: 7px; }
+  .pf-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--hairline); font-size: 12px; }
+  .pf-row .st { width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--ok-bg); color: var(--ok); }
+  .pf-row .st svg { width: 12px; height: 12px; }
+  .pf-row .txt { min-width: 0; }
+  .pf-row .txt b { display: block; font-weight: 500; }
+  .pf-row .txt small { display: block; font-size: 10.5px; color: var(--dim); }
+  .pf-row .right-tag { margin-left: auto; font-size: 10.5px; color: var(--dim-2); font-family: var(--mono); white-space: nowrap; }
+  .pf-row.warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--hairline)); background: var(--warn-bg); }
+  .pf-row.warn .st { background: var(--panel); color: var(--warn); }
+  .pf-row.err { border-color: color-mix(in srgb, var(--err) 32%, var(--hairline)); background: var(--err-bg); }
+  .pf-row.err .st { background: var(--panel); color: var(--err); }
+  .ack-box { margin-top: 8px; padding: 10px 12px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--warn) 38%, var(--hairline)); background: color-mix(in srgb, var(--warn-bg) 60%, var(--panel)); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px; }
+  .ack-box label { display: flex; align-items: center; gap: 7px; color: var(--text); cursor: pointer; flex: 1; min-width: 220px; }
+  .ack-box input { accent-color: var(--accent); }
+  .install-head { display: flex; align-items: center; gap: 11px; margin-bottom: 14px; }
+  .install-head .ico { width: 38px; height: 38px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; }
+  .install-head .ico.warn { background: var(--warn-bg); color: var(--warn); }
+  .install-head .ico.err { background: var(--err-bg); color: var(--err); }
+  .install-head h3 { margin: 0; font-size: 14px; }
+  .install-head p { margin: 2px 0 0; font-size: 11.5px; color: var(--dim); }
+  .step-list { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
+  .sline { display: flex; align-items: center; gap: 10px; padding: 7px 4px; font-size: 12px; color: var(--dim); }
+  .sline .dot { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--hairline); display: grid; place-items: center; flex: none; font-size: 10px; }
+  .sline.done { color: var(--text); }
+  .sline.done .dot { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
+  .sline.done .dot svg { width: 12px; height: 12px; }
+  .sline.active { color: var(--text); font-weight: 600; }
+  .sline.active .dot { border-color: var(--accent); color: var(--accent); }
+  .sline.fail .dot { background: var(--err-bg); border-color: transparent; color: var(--err); }
+  .sline.fail { color: var(--err); }
+  .term { margin-top: 13px; border-radius: 11px; background: #0b1218; border: 1px solid #1d2a34; padding: 10px 12px; font-family: var(--mono); font-size: 10.5px; line-height: 1.75; color: #8ea6b4; max-height: 132px; overflow: auto; user-select: text; }
+  .term .ok { color: #5eead4; }
+  .term .err { color: #fca5a5; }
+  .term .warn { color: #fcd34d; }
+  .term .dim { color: #5d7381; }
+
+  .result { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 16px 10px 6px; }
+  .result .big-ico { width: 74px; height: 74px; border-radius: 50%; display: grid; place-items: center; background: var(--ok-bg); color: var(--ok); margin-bottom: 12px; position: relative; animation: popIn .35s cubic-bezier(.2,1.4,.4,1); }
+  .result .big-ico svg { width: 34px; height: 34px; }
+  .result .big-ico.warn { background: var(--warn-bg); color: var(--warn); }
+  .result .big-ico.err { background: var(--err-bg); color: var(--err); }
+  .result .big-ico::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 1.5px solid currentColor; opacity: .22; }
+  @keyframes popIn { from { transform: scale(.6); opacity: 0; } }
+  .result h2 { margin: 0 0 5px; font-size: 21px; letter-spacing: -.2px; }
+  .result p { margin: 0; color: var(--dim); font-size: 12.5px; line-height: 1.7; max-width: 480px; }
+  .result .summary { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 14px; }
+  .sum-card { padding: 8px 12px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--hairline); font-size: 11px; color: var(--dim); text-align: left; }
+  .sum-card b { display: block; color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 11px; margin-top: 1px; }
+  .result .actions { justify-content: center; width: 100%; margin-top: 18px; }
+  .result .term { width: 100%; text-align: left; max-height: 140px; }
+
+  /* 更新说明弹窗 */
+  .modal-layer { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 28px; background: var(--overlay); backdrop-filter: blur(6px); opacity: 0; pointer-events: none; transition: opacity .18s; }
+  .modal-layer.open { opacity: 1; pointer-events: auto; }
+  .modal-card { width: min(520px, 100%); max-height: 86%; overflow: auto; background: var(--panel); border: 1px solid var(--hairline); border-radius: 16px; box-shadow: var(--shadow-pop); padding: 18px 20px; transform: translateY(8px) scale(.985); transition: transform .2s; }
+  .modal-layer.open .modal-card { transform: none; }
+  .modal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .modal-head h3 { margin: 0; font-size: 15px; flex: 1; }
+  .modal-head .x { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); display: grid; place-items: center; }
+  .modal-head .x:hover { background: var(--hover); color: var(--text); }
+  .modal-head .x svg { width: 15px; height: 15px; }
+  .notes { display: flex; flex-direction: column; gap: 11px; }
+  .notes h4 { margin: 8px 0 0; font-size: 12px; color: var(--accent); }
+  .notes ul { margin: 0; padding-left: 17px; color: var(--dim); font-size: 12px; line-height: 1.75; user-select: text; }
+  .notes b { color: var(--text); font-weight: 600; }
+
+  .toast-wrap { position: fixed; right: 22px; bottom: 22px; z-index: 30; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+  .toast { pointer-events: auto; display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); box-shadow: 0 14px 36px rgba(0,0,0,.3); font-size: 12px; color: var(--text); animation: toastIn .22s ease; max-width: 380px; }
+  .toast svg { width: 15px; height: 15px; color: var(--accent); flex: none; }
+  .toast.out { animation: toastOut .18s ease forwards; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+  @keyframes toastOut { to { opacity: 0; transform: translateY(6px); } }
+
+  @media (max-width: 900px) {
+    .wizard { grid-template-columns: 1fr; }
+    .rail { display: none; }
+    .content-inner { padding: 22px 20px; }
+    .dl-grid { grid-template-columns: 1fr; justify-items: center; }
+    .dl-main { width: 100%; }
+  }
+  @media (max-width: 680px) {
+    .stage { padding: 8px; }
+    .cols { grid-template-columns: 1fr; }
+    .compare { grid-template-columns: 1fr; }
+    .compare .mid { transform: rotate(90deg); height: 26px; }
+    .stats-grid { grid-template-columns: 1fr 1fr; }
+    .demo-toggles { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="demo-bar">
+    <div class="demo-title"><span class="pulse"></span>交互演示 · 安全更新向导（分步 / 预检 / 回滚）</div>
+    <div class="demo-toggles">
+      <label class="mini-switch"><input type="checkbox" id="demoConn" checked />有活动连接</label>
+      <label class="mini-switch"><input type="checkbox" id="demoVerifyFail" />模拟校验失败</label>
+      <label class="mini-switch"><input type="checkbox" id="demoStartFail" />模拟启动失败</label>
+      <label class="mini-switch"><input type="checkbox" id="demoSlow" />慢速下载</label>
+      <button class="demo-btn" id="themeToggle">切换暗色</button>
+      <button class="demo-btn" id="resetBtn">重置演示</button>
+    </div>
+  </div>
+
+  <div class="wizard">
+    <aside class="rail">
+      <div class="brand">
+        <span class="mark">
+          <svg viewBox="100 100 312 312" aria-hidden="true"><path d="M365.8 136.4 H160.8 V256 H351.2 V375.6 H148.6" fill="none" stroke="currentColor" stroke-width="73.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="365.8" cy="136.4" r="24.4" fill="#ffffff"/></svg>
+        </span>
+        <div><b>SerialTools</b><span>安全更新向导</span></div>
+      </div>
+      <div class="rail-title">更新流程</div>
+      <div class="rail-steps" id="railSteps"></div>
+      <div class="rail-foot">
+        <div class="ver-pair">
+          <div class="row"><span class="k">当前版本</span><span class="v" id="railCurrent">v0.5.0</span></div>
+          <div class="row"><span class="k">目标版本</span><span class="v new" id="railTarget">v0.6.0</span></div>
+        </div>
+        <div class="rail-safe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.4 7.6 8 9 4.6-1.4 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>SHA-256 校验 · 重启前刷盘 · 失败自动回滚</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div class="content-inner">
+        <div class="step-head">
+          <div class="eyebrow" id="stepEyebrow">STEP 1 / 3 · 版本与更新源</div>
+          <h1 id="stepTitle">发现新版本 v0.6.0</h1>
+          <p id="stepSub">查看发布说明并选择下载线路，确认后再开始下载与校验。</p>
+        </div>
+        <div class="step-body" id="stepBody"></div>
+      </div>
+    </main>
+
+    <div class="modal-layer" id="notesModal">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>v0.6.0 完整更新说明</h3>
+          <button class="x" data-act="close-notes" title="关闭">
+            <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="notes">
+          <h4>新增</h4>
+          <ul>
+            <li><b>自动选择更新源</b>：中文环境优先 AtomGit，失败自动回退 GitHub</li>
+            <li><b>下载后台继续与断点续传</b>：关闭窗口不丢进度，网络中断自动续传</li>
+            <li><b>SHA-256 完整性校验</b>：下载完成自动核对发布页校验文件</li>
+          </ul>
+          <h4>改进</h4>
+          <ul>
+            <li><b>重启前安全刷盘</b>：自动保存配置、日志与录制，替换前备份旧版本</li>
+            <li><b>失败自动回滚</b>：新版本无法启动时自动恢复旧版本并重新启动</li>
+            <li><b>大日志性能</b>：30 万行日志下搜索与滚动更流畅</li>
+          </ul>
+          <h4>修复</h4>
+          <ul>
+            <li>修复断线重连后日志时间戳偶尔错位的问题</li>
+            <li>修复关闭断帧时多行日志的时间戳对齐问题</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toasts"></div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const MB = 1048576;
+  const TARGET = '0.6.0';
+  const TOTAL = 12.6 * MB;
+  const C = 2 * Math.PI * 62;
+  const EXPECTED_HASH = '9f2c1a7d4e88b05a3c61d7f2a10e9c3b7d45a8f1c2e6b90d4a7c5e81f2a3d4e4b8';
+
+  const ICONS = {
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>',
+    arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.4 7.6 8 9 4.6-1.4 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>',
+    alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4-4m-4 4-4-4M4 20h16"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5M3 17l9 5 9-5"/></svg>',
+    save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h12l2 2v14H5V4Z"/><path d="M8 4v6h8V4M8 20v-6h8v6"/></svg>',
+    zap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>',
+    external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-4"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="9" y="9" width="10" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
+  };
+
+  const SOURCES = {
+    auto: { label: '自动推荐', desc: '中文环境优先 AtomGit', route: 'AtomGit · 主线路', fallback: 'GitHub 备用线路', lat: '32 ms', alt: '186 ms' },
+    github: { label: 'GitHub', desc: '官方仓库 · 直连', route: 'GitHub · 官方线路', fallback: '无备用线路', lat: '186 ms', alt: '' },
+    atomgit: { label: 'AtomGit', desc: '国内镜像仓库', route: 'AtomGit · 国内线路', fallback: 'GitHub 备用线路', lat: '32 ms', alt: '186 ms' },
+  };
+
+  const HIGHLIGHTS = [
+    { icon: 'layers', title: '自动选择更新源', desc: '中文环境优先 AtomGit，失败自动回退 GitHub' },
+    { icon: 'shield', title: 'SHA-256 完整性校验', desc: '校验不通过的安装包不会被启动' },
+    { icon: 'save', title: '重启前安全刷盘', desc: '保存配置、日志与录制，替换前备份旧版本' },
+    { icon: 'zap', title: '断点续传与大日志优化', desc: '网络中断自动续传；30 万行日志搜索更流畅' },
+  ];
+
+  const INSTALL_STEPS = [
+    '保存窗口、预设与快捷键配置',
+    '刷写原始日志与录制文件',
+    '备份当前版本 v0.5.0 为 SerialTools-0.5.0.bak.exe',
+    '写入新版本 v0.6.0 并替换程序文件',
+    '启动新版本 v0.6.0 并校验运行状态',
+  ];
+  const ROLLBACK_STEPS = [
+    '停止异常退出的新版本进程',
+    '从 SerialTools-0.5.0.bak.exe 恢复旧版本',
+    '校验旧版本文件完整性',
+    '重新启动 v0.5.0 并恢复会话',
+  ];
+
+  const state = {
+    step: 1,
+    phase: 'idle',       // idle | downloading | interrupted | verifying | verify-error | verified | preflight | installing | rolling-back | done | rolled-back
+    source: 'auto',
+    current: '0.5.0',
+    downloaded: 0,
+    resumed: false,
+    resumedFrom: 0,
+    acked: false,
+    activeConn: true,
+    installStep: 0,
+    rollbackStep: 0,
+    logs: [],
+    notesOpen: false,
+    timer: null,
+    verifyTimer: null,
+    advanceTimer: null,
+    interruptTimer: null,
+    installTimer: null,
+    rollbackTimer: null,
+  };
+
+  const els = {
+    railSteps: $('#railSteps'), railCurrent: $('#railCurrent'), railTarget: $('#railTarget'),
+    eyebrow: $('#stepEyebrow'), title: $('#stepTitle'), sub: $('#stepSub'), body: $('#stepBody'),
+    notes: $('#notesModal'), toasts: $('#toasts'),
+  };
+
+  function clearTimers() {
+    clearInterval(state.timer); state.timer = null;
+    clearTimeout(state.verifyTimer); state.verifyTimer = null;
+    clearTimeout(state.advanceTimer); state.advanceTimer = null;
+    clearTimeout(state.interruptTimer); state.interruptTimer = null;
+    clearInterval(state.installTimer); state.installTimer = null;
+    clearInterval(state.rollbackTimer); state.rollbackTimer = null;
+  }
+
+  function toast(msg, kind = 'info') {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="${kind === 'ok' ? 'm8 12 2.6 2.6L16 9' : 'M12 8v5M12 16h.01'}"/></svg><span>${esc(msg)}</span>`;
+    els.toasts.appendChild(el);
+    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 200); }, 2600);
+  }
+
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+
+  function pct() { return Math.min(100, Math.floor((state.downloaded / TOTAL) * 100)); }
+  function isSlow() { return $('#demoSlow').checked; }
+  function tickFactor() { return isSlow() ? 0.02 : 0.04; }
+  function speedBytesPerSec() { return (TOTAL * tickFactor()) / 0.2; }
+  function isBusy() { return ['downloading', 'interrupted', 'verifying', 'installing', 'rolling-back'].includes(state.phase); }
+
+  /* ---------------- 左侧步骤栏 ---------------- */
+  function renderRail() {
+    const step2Sub = {
+      downloading: `${pct()}% · 下载中`,
+      interrupted: '网络中断，等待续传',
+      verifying: '校验 SHA-256…',
+      'verify-error': '校验失败',
+      verified: '已通过 SHA-256',
+    }[state.phase] || 'SHA-256 校验';
+    const step3Sub = {
+      preflight: '保存数据并安全重启',
+      installing: '正在安装…',
+      'rolling-back': '正在回滚…',
+      done: '已完成',
+      'rolled-back': '已回滚到旧版本',
+    }[state.phase] || '保存数据并安全重启';
+    const steps = [
+      { title: '检查与选择', sub: state.step > 1 ? '已完成' : `更新源：${SOURCES[state.source].label}` },
+      { title: '下载与校验', sub: step2Sub },
+      { title: '安全重启', sub: step3Sub },
+    ];
+    els.railSteps.innerHTML = steps.map((s, idx) => {
+      const i = idx + 1;
+      let cls = '';
+      let icon = String(i);
+      if (i < state.step || state.phase === 'done') { cls = 'done'; icon = ICONS.check; }
+      if (i === state.step && state.phase !== 'done' && state.phase !== 'rolled-back') {
+        cls = 'active';
+        if (state.phase === 'rolling-back') cls = 'warn';
+      }
+      if (i === 3 && state.phase === 'rolled-back') { cls = 'err'; icon = ICONS.alert; }
+      return `<div class="rstep ${cls}"><span class="dot">${icon}</span><div><b>${esc(s.title)}</b><span>${esc(s.sub)}</span></div></div>`;
+    }).join('');
+    els.railCurrent.textContent = 'v' + state.current;
+    els.railTarget.textContent = 'v' + (state.phase === 'done' ? state.current : TARGET);
+    els.railTarget.classList.toggle('done', state.phase === 'done');
+  }
+
+  /* ---------------- 第 1 步 ---------------- */
+  function renderStep1() {
+    const src = SOURCES[state.source];
+    const hl = HIGHLIGHTS.map((h) => `
+      <div class="hl-item">
+        <span class="ico">${ICONS[h.icon]}</span>
+        <div><b>${esc(h.title)}</b><span>${esc(h.desc)}</span></div>
+      </div>`).join('');
+    const sources = Object.entries(SOURCES).map(([id, s]) => `
+      <button class="src ${state.source === id ? 'on' : ''}" data-act="source" data-val="${id}">
+        <span class="radio"></span>
+        <span class="info"><b>${esc(s.label)}${id === 'auto' ? ' · 推荐' : ''}</b><span>${esc(s.desc)}</span></span>
+        <span class="lat">${esc(s.lat)}</span>
+      </button>`).join('');
+    return `
+      <div class="compare">
+        <div class="vcard">
+          <div class="k">当前版本</div>
+          <div class="v">v${esc(state.current)}</div>
+          <div class="s">稳定版 · Windows x64 · GPUI 原生版</div>
+        </div>
+        <div class="mid">${ICONS.arrow}</div>
+        <div class="vcard target">
+          <span class="newtag">最新</span>
+          <div class="k">目标版本</div>
+          <div class="v">v${TARGET}</div>
+          <div class="s">2026-12-18 发布 · 12.6 MB</div>
+        </div>
+      </div>
+      <div class="cols">
+        <div class="panel">
+          <h3>${ICONS.zap}本次更新亮点</h3>
+          <div class="hl-list">${hl}</div>
+        </div>
+        <div class="panel">
+          <h3>${ICONS.layers}选择更新源<span class="sub">当前：${esc(src.label)}</span></h3>
+          <div class="source-list">${sources}</div>
+          <div class="route-box">下载线路：<b>${esc(src.route)}</b><br/>${state.source === 'github' ? '当前仅使用官方线路，失败时不会自动换源。' : `失败时自动回退：<b>${esc(src.fallback)}</b>（${esc(src.alt)}）`}</div>
+        </div>
+      </div>
+      <div class="safety-strip">
+        ${ICONS.shield}
+        <span>下载完成后会自动校验 <b>SHA-256</b>，校验不通过的安装包不会被执行；重启前会先保存配置并刷写日志，替换前备份旧版本用于失败回滚。</span>
+      </div>
+      <div class="actions">
+        <div class="left">
+          <button class="btn ghost" data-act="open-notes">查看完整更新说明</button>
+          <button class="btn ghost" data-act="skip">暂不更新</button>
+        </div>
+        <button class="btn primary" data-act="start-download">${ICONS.download}开始下载并校验</button>
+      </div>
+    `;
+  }
+
+  /* ---------------- 第 2 步 ---------------- */
+  function ringSvg(p, cls = '') {
+    const offset = C * (1 - p / 100);
+    return `
+      <svg class="ring-svg" viewBox="0 0 160 160">
+        <defs>
+          <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#0f8f7e"/>
+          </linearGradient>
+        </defs>
+        <circle cx="80" cy="80" r="62" class="ring-bg"/>
+        <circle cx="80" cy="80" r="62" class="ring-fg" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" style="${cls}"/>
+      </svg>`;
+  }
+
+  function renderStep2() {
+    const src = SOURCES[state.source];
+    if (state.phase === 'verify-error') {
+      return `
+        <div class="verify-fail">
+          <div class="head">${ICONS.alert}<h3>SHA-256 校验失败，安装已中止</h3></div>
+          <p>下载文件的哈希与发布页不一致，可能是不完整下载或更新源内容异常。SerialTools 不会执行未通过校验的安装包。</p>
+          <div class="hash-box">
+            <div class="hash-line"><span class="k">预期</span><code>${EXPECTED_HASH.slice(0, 32)}…e4b8</code></div>
+            <div class="hash-line"><span class="k">实际</span><code class="bad">3b81d0c94a2f6e7b1d90c3a5e8f2b6d4a7c1e9f0b2d3c4a5e6f70819a2b3c4d</code></div>
+          </div>
+          <div class="dl-actions" style="margin-top:13px">
+            <button class="btn primary" data-act="start-download">${ICONS.refresh}重新下载</button>
+            <button class="btn" data-act="switch-source">${ICONS.layers}切换更新源</button>
+            <button class="btn ghost" data-act="back-step1">返回第一步</button>
+          </div>
+          <div style="margin-top:10px;font-size:10.5px;color:var(--dim-2)">提示：若在演示控制里勾选了「模拟校验失败」，取消勾选后可重新下载验证通过。</div>
+        </div>
+        <div class="panel verify-card">
+          <div class="verify-head">${ICONS.shield}完整性校验<span class="badge">SHA-256</span></div>
+          <div class="hash-box">
+            <div class="hash-line"><span class="k">预期</span><code>${EXPECTED_HASH}</code></div>
+            <div class="hash-line"><span class="k">实际</span><code class="bad">3b81d0c94a2f7e7b1d90c3a5e8f2b6d4a7c1e9f0b2d3c4a5e6f70819a2b3c4d</code></div>
+          </div>
+        </div>
+      `;
+    }
+    if (state.phase === 'verified') {
+      return `
+        <div class="panel">
+          <div class="dl-grid">
+            <div class="ring-wrap">
+              ${ringSvg(100)}
+              <div class="ring-center"><span class="ico">${ICONS.check}</span><span class="lbl">校验通过</span></div>
+            </div>
+            <div class="dl-main">
+              <h3>SHA-256 完整性校验通过 <span class="route-pill"><i></i>${esc(src.route)}</span></h3>
+              <p>安装包与发布页校验值一致，已准备进入安装前检查。接下来会提示保存配置、刷写日志并处理活动连接。</p>
+              <div class="hash-box" style="margin-top:11px">
+                <div class="hash-line"><span class="k">SHA-256</span><code class="ok">${EXPECTED_HASH}</code></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    const p = state.phase === 'verifying' ? 100 : pct();
+    const interrupted = state.phase === 'interrupted';
+    const verifying = state.phase === 'verifying';
+    const speed = speedBytesPerSec();
+    const eta = speed > 0 ? Math.max(0, (TOTAL - state.downloaded) / speed) : 0;
+    const ringCenter = verifying
+      ? `<span class="spinner" style="width:26px;height:26px;border-width:3px"></span><span class="lbl" style="margin-top:7px">校验中</span>`
+      : interrupted
+        ? `<span class="pct" style="color:var(--warn)">${p}%</span><span class="lbl" style="color:var(--warn)">网络中断</span>`
+        : `<span class="pct">${p}%</span><span class="lbl">Downloading</span>`;
+    return `
+      <div class="panel">
+        <div class="dl-grid">
+          <div class="ring-wrap">
+            ${ringSvg(p)}
+            <div class="ring-center">${ringCenter}</div>
+          </div>
+          <div class="dl-main">
+            <h3>${verifying ? '正在校验 SHA-256…' : `正在下载 v${TARGET}`}
+              <span class="route-pill ${interrupted ? 'warn' : ''}"><i></i>${esc(src.route)}${state.resumed ? ' · 已续传' : ''}</span>
+            </h3>
+            <p>${verifying ? '下载已完成，正在比对发布页提供的校验值，确认文件完整可信。' : '下载在后台进行，支持断点续传；关闭窗口不会丢失已下载的临时分片。'}</p>
+            <div class="stats-grid">
+              <div class="stat"><div class="k">已下载</div><div class="v">${(state.downloaded / MB).toFixed(1)} / ${(TOTAL / MB).toFixed(1)} MB</div></div>
+              <div class="stat"><div class="k">速度</div><div class="v">${verifying ? '—' : (speed / MB).toFixed(2) + ' MB/s'}</div></div>
+              <div class="stat"><div class="k">剩余</div><div class="v">${verifying ? '—' : Math.ceil(eta) + ' 秒'}</div></div>
+              <div class="stat"><div class="k">分片</div><div class="v">${state.resumed ? '已从断点续传' : '4 × 3.15 MB'}</div></div>
+            </div>
+            <div class="bar"><i style="width:${p}%"></i></div>
+            ${interrupted ? `<div class="interrupt-banner"><span class="spinner"></span><span>网络中断，已保留 <b>${(state.downloaded / MB).toFixed(1)} MB</b> 临时分片，正在自动重连并从断点续传…</span></div>` : ''}
+            ${verifying ? `<div class="dl-actions"><span style="display:inline-flex;align-items:center;gap:7px;font-size:11.5px;color:var(--dim)"><span class="spinner" style="width:14px;height:14px"></span>正在比对校验值，通常只需要 1 秒…</span></div>` : `
+            <div class="dl-actions">
+              <button class="btn ghost" data-act="interrupt" ${interrupted ? 'disabled' : ''}>模拟网络中断</button>
+              <button class="btn danger" data-act="cancel">取消下载</button>
+            </div>`}
+          </div>
+        </div>
+      </div>
+      <div class="panel verify-card">
+        <div class="verify-head">${ICONS.shield}完整性校验<span class="badge">SHA-256</span></div>
+        <div class="hash-box">
+          <div class="hash-line"><span class="k">预期</span><code>${EXPECTED_HASH}</code></div>
+          <div class="hash-line"><span class="k">当前</span><code>${verifying ? '正在计算下载文件哈希…' : '等待下载完成后计算…'}</code></div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ---------------- 第 3 步 ---------------- */
+  function renderStep3() {
+    if (state.phase === 'installing') {
+      const lines = state.logs.map((l) => `<div class="${l.cls || ''}">${esc(l.text)}</div>`).join('');
+      return `
+        <div class="panel">
+          <div class="install-head">
+            <span class="ico"><span class="spinner"></span></span>
+            <div><h3>正在安装 v${TARGET}…</h3><p>请勿关闭应用；每一步都写入日志，失败时自动回滚</p></div>
+          </div>
+          <div class="step-list">
+            ${INSTALL_STEPS.map((s, i) => {
+              const done = i < state.installStep;
+              const active = i === state.installStep;
+              const dot = done ? `<span class="dot">${ICONS.check}</span>` : active ? '<span class="dot"><span class="spinner" style="width:11px;height:11px;border-width:1.5px"></span></span>' : `<span class="dot">${i + 1}</span>`;
+              return `<div class="sline ${done ? 'done' : active ? 'active' : ''}">${dot}<span>${esc(s)}</span></div>`;
+            }).join('')}
+          </div>
+          <div class="term">${lines || '<div class="dim">[install] 准备安装 v0.6.0 …</div>'}</div>
+        </div>
+      `;
+    }
+    if (state.phase === 'rolling-back') {
+      const lines = state.logs.map((l) => `<div class="${l.cls || ''}">${esc(l.text)}</div>`).join('');
+      return `
+        <div class="panel" style="border-color:color-mix(in srgb, var(--warn) 32%, var(--hairline))">
+          <div class="install-head">
+            <span class="ico warn">${ICONS.alert}</span>
+            <div><h3>新版本启动失败，正在自动回滚…</h3><p>检测到 v${TARGET} 启动异常（退出码 0xC0000409），正在恢复旧版本，请勿关闭应用</p></div>
+          </div>
+          <div class="step-list">
+            ${ROLLBACK_STEPS.map((s, i) => {
+              const done = i < state.rollbackStep;
+              const active = i === state.rollbackStep;
+              const dot = done ? `<span class="dot">${ICONS.check}</span>` : active ? '<span class="dot"><span class="spinner" style="width:11px;height:11px;border-width:1.5px;border-top-color:var(--warn)"></span></span>' : `<span class="dot">${i + 1}</span>`;
+              return `<div class="sline ${done ? 'done' : active ? 'active' : ''}">${dot}<span>${esc(s)}</span></div>`;
+            }).join('')}
+          </div>
+          <div class="term">${lines}</div>
+        </div>
+      `;
+    }
+    if (state.phase === 'done') {
+      return `
+        <div class="result">
+          <div class="big-ico">${ICONS.check}</div>
+          <h2>已成功更新到 v${TARGET}</h2>
+          <p>新版本已启动并通过运行校验，配置、预设、日志与录制已完整迁移。旧版本备份将在下次成功启动后自动清理。</p>
+          <div class="summary">
+            <div class="sum-card">SHA-256 校验<b>通过</b></div>
+            <div class="sum-card">旧版本备份<b>v0.5.0 已保留</b></div>
+            <div class="sum-card">数据迁移<b>配置 · 日志 · 录制</b></div>
+          </div>
+          <div class="actions">
+            <button class="btn" data-act="open-notes">查看更新说明</button>
+            <button class="btn primary" data-act="reset">重新演示</button>
+          </div>
+        </div>
+      `;
+    }
+    if (state.phase === 'rolled-back') {
+      const lines = state.logs.map((l) => `<div class="${l.cls || ''}">${esc(l.text)}</div>`).join('');
+      return `
+        <div class="result">
+          <div class="big-ico warn">${ICONS.shield}</div>
+          <h2>已安全回滚到 v0.5.0</h2>
+          <p>新版本 v${TARGET} 启动失败后，SerialTools 自动恢复了旧版本并重新启动。你的配置、日志与录制数据完好无损。</p>
+          <div class="summary">
+            <div class="sum-card">当前版本<b>v0.5.0（已恢复）</b></div>
+            <div class="sum-card">备份状态<b>回滚完成</b></div>
+            <div class="sum-card">数据完整性<b>未受影响</b></div>
+          </div>
+          <div class="term" style="margin-top:14px">${lines}</div>
+          <div class="actions">
+            <button class="btn" data-act="copy-log">${ICONS.copy}复制错误日志</button>
+            <button class="btn primary" data-act="retry-update">${ICONS.refresh}重试更新</button>
+          </div>
+        </div>
+      `;
+    }
+    // preflight
+    const conn = state.activeConn;
+    const readyCount = conn ? 3 : 4;
+    return `
+      <div class="panel">
+        <div class="install-head" style="margin-bottom:12px">
+          <span class="ico">${ICONS.shield}</span>
+          <div style="flex:1">
+            <h3 style="display:flex;align-items:center;gap:8px">安装前检查 <span class="route-pill"><i></i>${readyCount} / 4 项就绪</span></h3>
+            <p>确认数据会安全落盘，并处理仍在进行的会话与录制。</p>
+          </div>
+        </div>
+        <div class="pf-list">
+          <div class="pf-row">
+            <span class="st">${ICONS.check}</span>
+            <div class="txt"><b>保存配置与预设</b><small>serialtools.json 将与快捷键、主题一起写入磁盘</small></div>
+            <span class="right-tag">自动</span>
+          </div>
+          <div class="pf-row">
+            <span class="st">${ICONS.check}</span>
+            <div class="txt"><b>刷写原始日志与录制</b><small>SQLite 日志库与录制文件会在退出前完成提交</small></div>
+            <span class="right-tag">自动</span>
+          </div>
+          ${conn ? `
+          <div class="pf-row warn">
+            <span class="st">${ICONS.alert}</span>
+            <div class="txt"><b>检测到活动连接与录制任务</b><small>COM4 · 115200 8N1 仍打开；录制正在写入 records/record-20261225.db</small></div>
+            <span class="right-tag" style="color:var(--warn)">需确认</span>
+          </div>
+          <div class="ack-box">
+            <label><input type="checkbox" id="ackConn" ${state.acked ? 'checked' : ''} />我已知晓：重启会断开当前连接并结束录制，已接收数据会先落盘</label>
+            <button class="btn sm ghost" data-act="disconnect">先断开连接</button>
+          </div>` : `
+          <div class="pf-row">
+            <span class="st">${ICONS.check}</span>
+            <div class="txt"><b>活动连接检测</b><small>没有正在打开的串口 / 网络连接与录制任务</small></div>
+            <span class="right-tag">安全</span>
+          </div>`}
+          <div class="pf-row">
+            <span class="st">${ICONS.check}</span>
+            <div class="txt"><b>备份当前版本 v0.5.0</b><small>保存为 SerialTools-0.5.0.bak.exe，新版本启动失败时自动回滚</small></div>
+            <span class="right-tag">已准备</span>
+          </div>
+        </div>
+      </div>
+      <div class="safety-strip" style="margin-top:14px">
+        ${ICONS.shield}
+        <span>点击安装后会依次执行：保存配置 → 刷写日志与录制 → 备份旧版本 → 替换程序 → 启动新版本并校验运行状态。任何一步失败都会自动回滚，不会丢失你的数据。</span>
+      </div>
+      <div class="actions">
+        <div class="left"><button class="btn ghost" data-act="back-step1">返回上一步</button></div>
+        <button class="btn primary" data-act="install" ${conn && !state.acked ? 'disabled' : ''}>${ICONS.refresh}保存并重启更新</button>
+      </div>
+      ${conn && !state.acked ? '<div style="text-align:right;margin-top:7px;font-size:10.5px;color:var(--dim-2)">请先确认断开活动连接，或点击「先断开连接」</div>' : ''}
+    `;
+  }
+
+  /* ---------------- 头部与总渲染 ---------------- */
+  function renderHeader() {
+    if (state.step === 1) {
+      els.eyebrow.textContent = 'STEP 1 / 3 · 版本与更新源';
+      els.title.textContent = `发现新版本 v${TARGET}`;
+      els.sub.textContent = '查看发布说明并选择下载线路，确认后再开始下载与校验。';
+    } else if (state.step === 2) {
+      els.eyebrow.textContent = 'STEP 2 / 3 · 下载与校验';
+      const meta = {
+        downloading: ['正在下载更新', '下载支持断点续传与后台继续，完成后会自动校验 SHA-256。'],
+        interrupted: ['网络中断，正在重连…', '已保留临时分片，网络恢复后会自动从断点继续，无需从头下载。'],
+        verifying: ['正在校验文件完整性', '正在比对发布页提供的 SHA-256 校验值，确保安装包未被篡改。'],
+        'verify-error': ['校验失败，安装已中止', '文件哈希与发布页不一致，安装包不会被执行。请重试或切换更新源。'],
+        verified: ['校验通过', '安装包完整可信，即将进入安装前检查。'],
+      }[state.phase] || ['下载与校验', ''];
+      els.title.textContent = meta[0];
+      els.sub.textContent = meta[1];
+    } else {
+      els.eyebrow.textContent = 'STEP 3 / 3 · 安全重启';
+      const meta = {
+        preflight: ['安装前检查', '确认要保存的数据，并处理仍在进行的连接与录制，确保重启安全。'],
+        installing: ['正在安装更新', '依次保存配置、刷写日志、备份旧版本并替换程序。'],
+        'rolling-back': ['正在自动回滚', '新版本未能正常启动，正在恢复旧版本与备份数据。'],
+        done: ['更新完成', '新版本已成功启动，数据与配置已完成迁移。'],
+        'rolled-back': ['已安全回滚', '旧版本已恢复运行，你的数据与配置完好无损。'],
+      }[state.phase] || ['安全重启', ''];
+      els.title.textContent = meta[0];
+      els.sub.textContent = meta[1];
+    }
+  }
+
+  function render() {
+    const scroll = $('.content').scrollTop;
+    renderRail();
+    renderHeader();
+    if (state.step === 1) els.body.innerHTML = renderStep1();
+    else if (state.step === 2) els.body.innerHTML = renderStep2();
+    else els.body.innerHTML = renderStep3();
+    els.notes.classList.toggle('open', state.notesOpen);
+    $$('#railSteps .rstep').forEach((el) => el.classList.remove('clickable'));
+    // 仅在阶段切换时回到顶部，避免下载进度刷新时滚动位置跳动
+    if (state.scrollReset) { $('.content').scrollTop = 0; state.scrollReset = false; }
+    else $('.content').scrollTop = scroll;
+  }
+
+  /* ---------------- 流程 ---------------- */
+  function startDownload() {
+    clearTimers();
+    state.step = 2;
+    state.phase = 'downloading';
+    state.downloaded = 0;
+    state.resumed = false;
+    state.resumedFrom = 0;
+    state.logs = [];
+    state.scrollReset = true;
+    render();
+    state.timer = setInterval(() => {
+      if (state.phase !== 'downloading') return;
+      state.downloaded = Math.min(TOTAL, state.downloaded + TOTAL * tickFactor());
+      if (state.downloaded >= TOTAL) {
+        clearInterval(state.timer); state.timer = null;
+        startVerify();
+      } else render();
+    }, 200);
+  }
+
+  function startVerify() {
+    clearTimers();
+    state.phase = 'verifying';
+    render();
+    state.verifyTimer = setTimeout(() => {
+      if ($('#demoVerifyFail').checked) {
+        state.phase = 'verify-error';
+        render();
+        toast('SHA-256 校验失败，安装已中止');
+      } else {
+        state.phase = 'verified';
+        render();
+        state.advanceTimer = setTimeout(() => {
+          state.step = 3;
+          state.phase = 'preflight';
+          state.acked = false;
+          state.scrollReset = true;
+          render();
+          toast('校验通过，进入安装前检查', 'ok');
+        }, 850);
+      }
+    }, isSlow() ? 1900 : 1300);
+  }
+
+  function simulateInterrupt() {
+    if (state.phase !== 'downloading') return;
+    clearInterval(state.timer); state.timer = null;
+    state.phase = 'interrupted';
+    render();
+    state.interruptTimer = setTimeout(() => {
+      if (state.phase !== 'interrupted') return;
+      state.resumed = true;
+      state.resumedFrom = state.downloaded;
+      state.phase = 'downloading';
+      render();
+      toast(`网络恢复，已从 ${Math.floor((state.downloaded / TOTAL) * 100)}% 断点续传`);
+      state.timer = setInterval(() => {
+        if (state.phase !== 'downloading') return;
+        state.downloaded = Math.min(TOTAL, state.downloaded + TOTAL * tickFactor());
+        if (state.downloaded >= TOTAL) {
+          clearInterval(state.timer); state.timer = null;
+          startVerify();
+        } else render();
+      }, 200);
+    }, 1900);
+  }
+
+  function startInstall() {
+    clearTimers();
+    state.step = 3;
+    state.phase = 'installing';
+    state.installStep = 0;
+    state.logs = [{ text: `[install] 开始安装 v${TARGET}（当前 v${state.current}）`, cls: 'dim' }];
+    state.scrollReset = true;
+    render();
+    const logFor = [
+      '[config] 已保存配置、预设与快捷键 (12 ms)',
+      '[log] 已刷写原始日志与录制文件 (86 ms)',
+      '[backup] 已备份 v0.5.0 → SerialTools-0.5.0.bak.exe',
+      '[install] 已写入新版本 v0.6.0 并替换程序文件',
+      '[launch] 正在启动新版本 v0.6.0 …',
+    ];
+    state.installTimer = setInterval(() => {
+      if (state.installStep < INSTALL_STEPS.length) {
+        const line = logFor[state.installStep];
+        state.installStep += 1;
+        state.logs.push({ text: line, cls: 'ok' });
+        if (state.installStep >= INSTALL_STEPS.length) {
+          clearInterval(state.installTimer); state.installTimer = null;
+          if ($('#demoStartFail').checked) {
+            state.phase = 'rolling-back';
+            state.rollbackStep = 0;
+            state.logs.push({ text: '[launch] 启动失败：exit code 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN)', cls: 'err' });
+            state.logs.push({ text: '[rollback] 检测到启动失败，开始自动回滚…', cls: 'warn' });
+            render();
+            toast('新版本启动失败，正在自动回滚…');
+            startRollback();
+          } else {
+            state.phase = 'done';
+            state.current = TARGET;
+            state.logs.push({ text: '[launch] v0.6.0 启动成功，版本校验通过', cls: 'ok' });
+            state.logs.push({ text: '[done] 更新完成，旧版本备份已保留', cls: 'ok' });
+            render();
+            toast(`已成功更新到 v${TARGET}`, 'ok');
+          }
+          return;
+        }
+        render();
+      }
+    }, 620);
+  }
+
+  function startRollback() {
+    const logFor = [
+      '[rollback] 已停止异常进程',
+      '[rollback] 已从备份恢复 SerialTools-0.5.0.bak.exe',
+      '[rollback] 已校验旧版本 SHA-256',
+      '[rollback] 已重新启动 v0.5.0，会话已恢复',
+    ];
+    state.rollbackTimer = setInterval(() => {
+      if (state.rollbackStep < ROLLBACK_STEPS.length) {
+        const line = logFor[state.rollbackStep];
+        state.rollbackStep += 1;
+        state.logs.push({ text: line, cls: state.rollbackStep === ROLLBACK_STEPS.length ? 'ok' : 'warn' });
+        if (state.rollbackStep >= ROLLBACK_STEPS.length) {
+          clearInterval(state.rollbackTimer); state.rollbackTimer = null;
+          state.phase = 'rolled-back';
+          state.current = '0.5.0';
+          render();
+          toast('已安全回滚到 v0.5.0，数据完好无损', 'ok');
+          return;
+        }
+        render();
+      }
+    }, 620);
+  }
+
+  function resetFlow(silent = false) {
+    clearTimers();
+    state.step = 1;
+    state.phase = 'idle';
+    state.current = '0.5.0';
+    state.downloaded = 0;
+    state.resumed = false;
+    state.resumedFrom = 0;
+    state.acked = false;
+    state.installStep = 0;
+    state.rollbackStep = 0;
+    state.logs = [];
+    state.notesOpen = false;
+    state.activeConn = $('#demoConn').checked;
+    state.scrollReset = true;
+    render();
+    if (!silent) toast('已重置更新向导');
+  }
+
+  /* ---------------- 事件 ---------------- */
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) {
+      if (e.target === els.notes) { state.notesOpen = false; render(); }
+      return;
+    }
+    const act = btn.dataset.act;
+    if (act === 'source') {
+      if (state.step !== 1 || isBusy()) return;
+      const src = btn.dataset.val;
+      if (src === state.source) return;
+      state.source = src;
+      render();
+      toast(`已选择更新源：${SOURCES[src].label}`);
+    }
+    else if (act === 'start-download') { startDownload(); }
+    else if (act === 'interrupt') simulateInterrupt();
+    else if (act === 'cancel') {
+      if (state.step !== 2) return;
+      clearTimers();
+      state.step = 1;
+      state.phase = 'idle';
+      state.downloaded = 0;
+      state.resumed = false;
+      state.scrollReset = true;
+      render();
+      toast('已取消下载，临时分片已清理');
+    }
+    else if (act === 'switch-source') {
+      clearTimers();
+      state.source = state.source === 'github' ? 'atomgit' : 'github';
+      state.step = 1;
+      state.phase = 'idle';
+      state.downloaded = 0;
+      state.resumed = false;
+      state.scrollReset = true;
+      render();
+      toast(`已切换更新源：${SOURCES[state.source].label}，请重新下载`);
+    }
+    else if (act === 'back-step1') {
+      clearTimers();
+      state.step = 1;
+      state.phase = 'idle';
+      state.downloaded = 0;
+      state.resumed = false;
+      state.scrollReset = true;
+      render();
+    }
+    else if (act === 'disconnect') {
+      state.activeConn = false;
+      state.acked = false;
+      $('#demoConn').checked = false;
+      render();
+      toast('已断开 COM4 并结束录制，日志已刷写', 'ok');
+    }
+    else if (act === 'install') {
+      if (state.phase !== 'preflight') return;
+      if (state.activeConn && !state.acked) return;
+      startInstall();
+    }
+    else if (act === 'open-notes') { state.notesOpen = true; render(); }
+    else if (act === 'close-notes') { state.notesOpen = false; render(); }
+    else if (act === 'skip') { toast('已暂不更新，下次启动会再次提醒'); }
+    else if (act === 'reset') { resetFlow(); }
+    else if (act === 'retry-update') { resetFlow(true); toast('已重置向导，可重新尝试更新'); }
+    else if (act === 'copy-log') {
+      const text = state.logs.map((l) => l.text).join('\n');
+      const ok = await copyText(text);
+      toast(ok ? '已复制错误日志到剪贴板' : '复制失败，请手动选择日志文本', ok ? 'ok' : 'info');
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'ackConn') {
+      state.acked = e.target.checked;
+      render();
+    } else if (e.target.id === 'demoConn') {
+      state.activeConn = e.target.checked;
+      if (!state.activeConn) state.acked = false;
+      if (state.step === 3 && state.phase === 'preflight') render();
+    }
+  });
+
+  $('#resetBtn').addEventListener('click', () => {
+    $('#demoConn').checked = true;
+    $('#demoVerifyFail').checked = false;
+    $('#demoStartFail').checked = false;
+    $('#demoSlow').checked = false;
+    resetFlow();
+  });
+  $('#themeToggle').addEventListener('click', (e) => {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    e.currentTarget.textContent = dark ? '切换暗色' : '切换浅色';
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.notesOpen) {
+      state.notesOpen = false;
+      render();
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
