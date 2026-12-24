@@ -80,7 +80,7 @@ export interface Store {
   history: HistoryItem[];
   clearHistory: () => void;
   /** 立即把当前配置与会话状态写盘（退出前调用，绕过防抖） */
-  flushPersist: () => void;
+  flushPersist: () => Promise<void>;
   addPreset: (p: Omit<Preset, 'id'>) => void;
   removePreset: (id: string) => void;
   /** 改一条预设（编辑弹窗里「保存」） */
@@ -663,7 +663,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     window.clearTimeout(persistTimer.current);
     const { snap, idx } = snapshotSessions(sessionsRef.current, activeIdRef.current);
     const next = { ...settingsRef.current, sessions: snap, activeIndex: idx };
-    void api.saveConfig({ commands: legacyCommands.current, settings: next }).catch(() => undefined);
+    return api.saveConfig({ commands: legacyCommands.current, settings: next }).catch(() => undefined);
   }, []);
 
   /* 选项卡变化后写回配置（防抖） */

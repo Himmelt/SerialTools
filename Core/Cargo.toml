@@ -16,6 +16,8 @@ regex.workspace = true
 if-addrs.workspace = true
 # 原始日志存储层：bundled 静态链接 SQLite（无需系统 DLL），仅用 SQL/事务与 BLOB
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+# 检查更新 / 下载 Release 附件
+reqwest.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # 查串口设备的友好名称（SetupAPI）：只在 Windows 上用

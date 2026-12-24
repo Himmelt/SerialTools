@@ -92,6 +92,9 @@ pub trait TitleBarHost: Sized + 'static {
 
     /// 打开设置页的「关于」页签。
     fn open_about(&mut self, _cx: &mut Context<Self>) {}
+
+    /// 检查更新（标题栏云朵下载按钮）。
+    fn request_update(&mut self, _cx: &mut Context<Self>) {}
 }
 
 #[derive(Clone, Copy)]
@@ -140,7 +143,7 @@ pub fn render_title_bar<H: TitleBarHost>(
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
     let on_toggle_theme = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_theme(cx));
-    let on_update = cx.listener(|_this, _: &ClickEvent, _window, _cx| {});
+    let on_update = cx.listener(|this, _: &ClickEvent, _window, cx| this.request_update(cx));
     let on_github = cx.listener(|_this, _: &ClickEvent, _window, cx| {
         cx.open_url("https://github.com/Himmelt/SerialTools");
     });
@@ -222,7 +225,7 @@ pub fn render_title_bar<H: TitleBarHost>(
         .child(tool_button(
             "title-bar-update",
             false,
-            "检查更新（暂未开放）",
+            "检查更新",
             colors,
             icons::cloud_download(18.),
             on_update,

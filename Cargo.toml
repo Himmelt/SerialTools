@@ -19,6 +19,8 @@ regex = "1"
 if-addrs = "0.13"
 # 查串口设备的友好名称（SetupAPI）：虚拟串口等 serialport 认不出的设备靠它补描述
 windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation"] }
+# 检查更新 / 下载 Release 附件：阻塞请求 + rustls（不依赖系统 OpenSSL）
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
 [profile.release]
 opt-level = "s"

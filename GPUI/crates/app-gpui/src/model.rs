@@ -23,6 +23,7 @@ use serialtools_core::types::{
     AppConfig, ConnStatus, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
     SerialParams, Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab, ThemeMode,
 };
+use serialtools_core::update::{self, ShellVariant, UpdateInfo};
 use serialtools_core::{
     next_line_id, ExportFormat, ExportOptions, HistoryFile, PortItem, RawRecord, RecordKind,
     RecordingDb, Registry,
@@ -165,6 +166,28 @@ impl ConfirmRequest {
             Self::DeleteHistoryFile { .. } | Self::ClearHistoryFiles { .. } => "删除",
         }
     }
+}
+
+/// 在线更新对话框阶段。
+#[derive(Clone, Debug)]
+pub enum UpdatePhase {
+    Checking,
+    Available(UpdateInfo),
+    Downloading {
+        info: UpdateInfo,
+        downloaded: u64,
+        total: u64,
+    },
+    Ready {
+        info: UpdateInfo,
+        path: String,
+    },
+    Error(String),
+}
+
+enum UpdateDownloadMsg {
+    Progress(u64, u64),
+    Done(Result<std::path::PathBuf, String>),
 }
 
 /// 导出对象：当前会话的自动日志，或历史页里的某个原始日志库文件。
@@ -382,6 +405,8 @@ pub struct AppModel {
     pub export_dialog: Option<ExportDialogState>,
     /// 「自定义断帧」配置弹窗是否打开
     pub custom_framing_open: bool,
+    /// 在线更新对话框（None 表示未打开）
+    pub update_dialog: Option<UpdatePhase>,
     /// 处于「暂停录制」状态的会话 id 集合
     recording_paused: HashSet<String>,
     /// 正在拖动排序的侧栏会话
@@ -585,6 +610,7 @@ impl AppModel {
             history_files: Vec::new(),
             export_dialog: None,
             custom_framing_open: false,
+            update_dialog: None,
             recording_paused: HashSet::new(),
             session_drag: None,
             suppress_session_click: false,
@@ -2213,6 +2239,153 @@ impl AppModel {
     /// 关闭「自定义断帧」配置弹窗。
     pub fn close_custom_framing(&mut self, cx: &mut Context<Self>) {
         self.custom_framing_open = false;
+        cx.notify();
+    }
+
+    // ── 在线更新 ────────────────────────────────────────────────────────
+
+    /// 标题栏「检查更新」：后台请求 GitHub 最新 Release。
+    pub fn request_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_dialog.is_some()
+            && !matches!(self.update_dialog.as_ref(), Some(UpdatePhase::Error(_)))
+        {
+            return;
+        }
+        self.update_dialog = Some(UpdatePhase::Checking);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { update::check_update(ShellVariant::Gpui) })
+                .await;
+            this.update(cx, |model, cx| match result {
+                Ok(info) if info.available => {
+                    model.update_dialog = Some(UpdatePhase::Available(info));
+                    cx.notify();
+                }
+                Ok(_) => {
+                    model.update_dialog = None;
+                    model.toast("当前已是最新版本", cx);
+                }
+                Err(e) => {
+                    model.update_dialog = None;
+                    model.toast(&format!("检查更新失败：{e}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 下载当前可用更新；进度通过 mpsc 通道回传，每 100ms 刷新一次界面。
+    pub fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        let Some(UpdatePhase::Available(info)) = self.update_dialog.clone() else {
+            return;
+        };
+        let total = info.size;
+        self.update_dialog = Some(UpdatePhase::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total,
+        });
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel::<UpdateDownloadMsg>();
+        let info_thread = info.clone();
+        std::thread::spawn(move || {
+            let result = {
+                let mut progress = |downloaded: u64, total: u64| {
+                    let _ = tx.send(UpdateDownloadMsg::Progress(downloaded, total));
+                };
+                update::download_update(&info_thread, ShellVariant::Gpui, &mut progress)
+            };
+            let _ = tx.send(UpdateDownloadMsg::Done(result));
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let mut latest_progress: Option<(u64, u64)> = None;
+            let mut finished: Option<Result<std::path::PathBuf, String>> = None;
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    UpdateDownloadMsg::Progress(downloaded, total) => {
+                        latest_progress = Some((downloaded, total));
+                    }
+                    UpdateDownloadMsg::Done(result) => finished = Some(result),
+                }
+            }
+            let is_done = finished.is_some();
+            let alive = this.update(cx, |model, cx| {
+                if let Some((downloaded, total)) = latest_progress {
+                    if let Some(UpdatePhase::Downloading {
+                        downloaded: cur,
+                        total: cur_total,
+                        ..
+                    }) = model.update_dialog.as_mut()
+                    {
+                        *cur = downloaded;
+                        if total > 0 {
+                            *cur_total = total;
+                        }
+                        cx.notify();
+                    }
+                }
+                if let Some(result) = finished {
+                    let info = match model.update_dialog.take() {
+                        Some(UpdatePhase::Downloading { info, .. }) => Some(info),
+                        other => {
+                            model.update_dialog = other;
+                            None
+                        }
+                    };
+                    match (result, info) {
+                        (Ok(path), Some(info)) => {
+                            model.update_dialog = Some(UpdatePhase::Ready {
+                                info,
+                                path: path.to_string_lossy().into_owned(),
+                            });
+                        }
+                        (Err(e), _) => {
+                            model.update_dialog =
+                                Some(UpdatePhase::Error(format!("下载更新失败：{e}")));
+                        }
+                        (Ok(_), None) => {}
+                    }
+                    cx.notify();
+                }
+            });
+            if is_done || alive.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// 关闭更新对话框；检查 / 下载进行中不允许关闭。
+    pub fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_dialog.as_ref(),
+            Some(UpdatePhase::Checking) | Some(UpdatePhase::Downloading { .. })
+        ) {
+            return;
+        }
+        self.update_dialog = None;
+        cx.notify();
+    }
+
+    /// 已下载完成的新 exe 路径（用于重启替换）。
+    pub fn update_ready_path(&self) -> Option<String> {
+        match &self.update_dialog {
+            Some(UpdatePhase::Ready { path, .. }) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    /// 重启替换失败时把错误显示回更新弹窗。
+    pub fn update_restart_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.update_dialog = Some(UpdatePhase::Error(message));
         cx.notify();
     }
 

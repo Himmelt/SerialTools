@@ -20,6 +20,7 @@ use crate::components::{switch_row_cfg, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
 use crate::model::{
     AppModel, ConfirmRequest, DragSource, ExportDialogState, ExportFlag, Page, SettingsTab,
+    UpdatePhase,
 };
 use crate::theme::DesignTheme as _;
 use crate::title_bar::{render_title_bar, TitleBarHost, TITLE_BAR_HEIGHT};
@@ -1418,6 +1419,14 @@ impl AppShell {
             window.prevent_default();
             return;
         }
+        if self.model.read(cx).update_dialog.is_some()
+            && ev.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            self.model.update(cx, |m, cx| m.close_update_dialog(cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.model.read(cx).renaming.is_some() && ev.keystroke.key.eq_ignore_ascii_case("escape")
         {
             self.model.update(cx, |m, cx| m.cancel_renaming(cx));
@@ -1681,6 +1690,221 @@ impl AppShell {
                     ),
             )
             .into_any_element()
+    }
+
+    /// 在线更新弹窗：检查中 / 有新版本 / 下载进度 / 已下载 / 失败。
+    fn render_update_dialog(&self, phase: &UpdatePhase, cx: &mut Context<AppShell>) -> AnyElement {
+        let theme = cx.design();
+
+        let mut title = "检查更新".to_string();
+        let mut description = "正在从 GitHub 获取最新版本信息…".to_string();
+        let mut body = div().flex().flex_col().gap(px(10.));
+        let mut actions = div().flex().justify_end().gap(px(8.)).pt(px(2.));
+        let show_actions = !matches!(
+            phase,
+            UpdatePhase::Checking | UpdatePhase::Downloading { .. }
+        );
+
+        match phase {
+            UpdatePhase::Checking => {
+                body = body.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.colors.dim)
+                        .child("正在连接 GitHub…"),
+                );
+            }
+            UpdatePhase::Available(info) => {
+                title = format!("发现新版本 v{}", info.latest);
+                description = format!("当前版本 v{}，最新版本 v{}。", info.current, info.latest);
+                let notes = if info.notes.trim().is_empty() {
+                    "暂无更新说明".to_string()
+                } else {
+                    info.notes.trim().to_string()
+                };
+                let mut notes_box = div()
+                    .id("update-notes")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .p(px(8.))
+                    .rounded(theme.metrics.radius_ctl)
+                    .bg(theme.colors.ctl)
+                    .text_size(px(12.))
+                    .text_color(theme.colors.dim);
+                for line in notes.lines() {
+                    notes_box = notes_box.child(div().child(line.to_string()));
+                }
+                body = body.child(notes_box);
+                let m_later = self.model.clone();
+                let m_download = self.model.clone();
+                actions = actions
+                    .child(
+                        StButton::new("update-later")
+                            .ghost()
+                            .label("稍后")
+                            .on_click(move |_, _, cx| {
+                                m_later.update(cx, |m, cx| m.close_update_dialog(cx));
+                            }),
+                    )
+                    .child(
+                        StButton::new("update-download")
+                            .primary()
+                            .label("下载并更新")
+                            .on_click(move |_, _, cx| {
+                                m_download.update(cx, |m, cx| m.start_update_download(cx));
+                            }),
+                    );
+            }
+            UpdatePhase::Downloading {
+                info,
+                downloaded,
+                total,
+            } => {
+                title = format!("正在下载 v{}", info.latest);
+                description = "下载完成后可选择立即重启应用更新。".to_string();
+                let total = if *total > 0 { *total } else { info.size };
+                let pct = if total > 0 {
+                    (*downloaded * 100 / total).min(100) as f32
+                } else {
+                    0.0
+                };
+                let bar_w = (426.0 * pct / 100.0).max(0.0);
+                let progress_text = if total > 0 {
+                    format!(
+                        "{:.0}%（{:.1} / {:.1} MB）",
+                        pct,
+                        *downloaded as f64 / 1048576.0,
+                        total as f64 / 1048576.0
+                    )
+                } else {
+                    format!("已下载 {:.1} MB", *downloaded as f64 / 1048576.0)
+                };
+                body = body
+                    .child(
+                        div()
+                            .h(px(6.))
+                            .w_full()
+                            .rounded(px(999.))
+                            .bg(theme.colors.ctl)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(bar_w))
+                                    .rounded(px(999.))
+                                    .bg(theme.accent),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.colors.dim)
+                            .child(progress_text),
+                    );
+            }
+            UpdatePhase::Ready { info, .. } => {
+                title = "更新已下载".to_string();
+                description = format!("新版本 v{} 已下载完成，重启应用后生效。", info.latest);
+                body = body.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.colors.dim)
+                        .child(format!("当前版本 v{} → v{}", info.current, info.latest)),
+                );
+                let m_later = self.model.clone();
+                let on_restart = cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.restart_for_update(window, cx)
+                });
+                actions = actions
+                    .child(
+                        StButton::new("update-later")
+                            .ghost()
+                            .label("稍后")
+                            .on_click(move |_, _, cx| {
+                                m_later.update(cx, |m, cx| m.close_update_dialog(cx));
+                            }),
+                    )
+                    .child(
+                        StButton::new("update-restart")
+                            .primary()
+                            .label("立即重启")
+                            .on_click(on_restart),
+                    );
+            }
+            UpdatePhase::Error(message) => {
+                title = "更新失败".to_string();
+                description = message.clone();
+                let m_close = self.model.clone();
+                actions = actions.child(StButton::new("update-close").label("关闭").on_click(
+                    move |_, _, cx| {
+                        m_close.update(cx, |m, cx| m.close_update_dialog(cx));
+                    },
+                ));
+            }
+        }
+
+        let mut card = div()
+            .id("update-card")
+            .occlude()
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(theme.metrics.radius)
+            .bg(theme.colors.panel)
+            .border_1()
+            .border_color(theme.colors.hairline)
+            .shadow(theme.pop_shadows())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.colors.text)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.colors.dim)
+                    .child(description),
+            )
+            .child(body);
+        if show_actions {
+            card = card.child(actions);
+        }
+
+        div()
+            .id("update-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.colors.overlay)
+            .occlude()
+            .child(card)
+            .into_any_element()
+    }
+
+    /// 保存配置后启动替换助手，并退出当前进程。
+    fn restart_for_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.model.read(cx).update_ready_path() else {
+            return;
+        };
+        self.model.update(cx, |m, _| m.save_config_now());
+        match serialtools_core::update::apply_update_and_restart(std::path::Path::new(&path)) {
+            Ok(()) => {
+                window.remove_window();
+                cx.quit();
+            }
+            Err(e) => self.model.update(cx, |m, cx| {
+                m.update_restart_failed(format!("重启更新失败：{e}"), cx)
+            }),
+        }
     }
 
     /// 「自定义断帧」配置弹窗：起始 / 结束标记与边界字节。
@@ -2122,6 +2346,10 @@ impl TitleBarHost for AppShell {
         });
         cx.notify();
     }
+
+    fn request_update(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| m.request_update(cx));
+    }
 }
 
 impl Render for AppShell {
@@ -2144,6 +2372,7 @@ impl Render for AppShell {
         let export_dialog = self.model.read(cx).export_dialog.clone();
         let toast = self.model.read(cx).toast_text().cloned();
         let framing_open = self.model.read(cx).custom_framing_open;
+        let update_dialog = self.model.read(cx).update_dialog.clone();
         let preset_open = self.model.read(cx).preset_form.open;
         let confirm_el = confirm
             .as_ref()
@@ -2152,6 +2381,9 @@ impl Render for AppShell {
             .as_ref()
             .map(|state| self.render_export_dialog(state, cx));
         let framing_el = framing_open.then(|| self.render_custom_framing_dialog(cx));
+        let update_el = update_dialog
+            .as_ref()
+            .map(|phase| self.render_update_dialog(phase, cx));
         let preset_el =
             preset_open.then(|| right_panel::preset_dialog(&self.model, &self.inputs, cx));
 
@@ -2198,6 +2430,7 @@ impl Render for AppShell {
             .when_some(export_el, |this, el| this.child(el))
             .when_some(framing_el, |this, el| this.child(el))
             .when_some(preset_el, |this, el| this.child(el))
+            .when_some(update_el, |this, el| this.child(el))
             .when_some(shortcuts, |this, rows| {
                 this.child(modal::shortcuts_overlay(&rows, cx, close_shortcuts))
             })

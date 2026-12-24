@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { api } from '../ipc';
+import { api, onUpdateProgress, type UpdateInfo } from '../ipc';
 import { useStore } from '../store';
 import { SHORTCUT_LABELS, type Settings, type ShortcutId } from '../types';
 import { comboParts } from '../utils';
-import { ShortcutsDialog, type ShortcutRow } from './ui';
+import { FormDialog, ShortcutsDialog, type ShortcutRow } from './ui';
 
 /** 应用图标标记：字母 S 走数字方波折线（与 src-tauri/icons/icon.svg 的 1.22 放大版同造型） */
 function LogoMark() {
@@ -139,10 +139,37 @@ function shortcutRows(settings: Settings): ShortcutRow[] {
   ];
 }
 
+type UpdateView =
+  | { phase: 'checking' }
+  | { phase: 'available'; info: UpdateInfo }
+  | { phase: 'downloading'; info: UpdateInfo; downloaded: number; total: number }
+  | { phase: 'ready'; info: UpdateInfo; path: string }
+  | { phase: 'error'; message: string };
+
+const errText = (e: unknown) => String(e).replace(/^Error:\s*/, '');
+
 export function TitleBar() {
-  const { settings, updateSettings, setPage, setConfigTab } = useStore();
+  const { settings, updateSettings, setPage, setConfigTab, toast, flushPersist } = useStore();
   const [scOpen, setScOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
+  const [update, setUpdate] = useState<UpdateView | null>(null);
+
+  useEffect(() => {
+    const p = onUpdateProgress((pr) => {
+      setUpdate((cur) =>
+        cur && cur.phase === 'downloading'
+          ? {
+              ...cur,
+              downloaded: pr.downloaded,
+              total: pr.total > 0 ? pr.total : cur.total || cur.info.size,
+            }
+          : cur
+      );
+    });
+    return () => {
+      void p.then((unlisten) => unlisten());
+    };
+  }, []);
 
   /* 最大化图标跟随窗口状态；双击标题栏最大化时也能同步 */
   useEffect(() => {
@@ -170,6 +197,123 @@ export function TitleBar() {
       /* 窗口不可用时保持原状态 */
     }
   };
+
+  const checkUpdate = async () => {
+    if (update && update.phase !== 'error') return;
+    setUpdate({ phase: 'checking' });
+    try {
+      const info = await api.checkUpdate();
+      if (!info.available) {
+        setUpdate(null);
+        toast('当前已是最新版本');
+        return;
+      }
+      setUpdate({ phase: 'available', info });
+    } catch (e) {
+      setUpdate(null);
+      toast(`检查更新失败：${errText(e)}`);
+    }
+  };
+
+  const startDownload = async (info: UpdateInfo) => {
+    setUpdate({ phase: 'downloading', info, downloaded: 0, total: info.size });
+    try {
+      const path = await api.downloadUpdate(info);
+      setUpdate({ phase: 'ready', info, path });
+    } catch (e) {
+      setUpdate({ phase: 'error', message: `下载更新失败：${errText(e)}` });
+    }
+  };
+
+  const restartForUpdate = async (path: string) => {
+    try {
+      await flushPersist();
+      await api.applyUpdate(path);
+    } catch (e) {
+      setUpdate({ phase: 'error', message: `重启更新失败：${errText(e)}` });
+    }
+  };
+
+  let updateTitle = '检查更新';
+  let updateDescription = '正在检查是否有新版本…';
+  let updateBody: ReactNode = null;
+  let updateActions: ReactNode = <span />;
+  if (update) {
+    if (update.phase === 'checking') {
+      updateTitle = '检查更新';
+      updateDescription = '正在从 GitHub 获取最新版本信息…';
+      updateBody = <div className="update-progress-text">正在连接 GitHub…</div>;
+    } else if (update.phase === 'available') {
+      updateTitle = `发现新版本 v${update.info.latest}`;
+      updateDescription = `当前版本 v${update.info.current}，最新版本 v${update.info.latest}。`;
+      updateBody = (
+        <pre className="update-notes">{update.info.notes.trim() || '暂无更新说明'}</pre>
+      );
+      updateActions = (
+        <>
+          <button type="button" className="btn sm ghost" onClick={() => setUpdate(null)}>
+            稍后
+          </button>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => void startDownload(update.info)}
+          >
+            下载并更新
+          </button>
+        </>
+      );
+    } else if (update.phase === 'downloading') {
+      const total = update.total > 0 ? update.total : update.info.size;
+      const pct = total > 0 ? Math.min(100, Math.floor((update.downloaded / total) * 100)) : 0;
+      updateTitle = `正在下载 v${update.info.latest}`;
+      updateDescription = '下载完成后可选择立即重启应用更新。';
+      const progressText =
+        total > 0
+          ? `${pct}%（${(update.downloaded / 1048576).toFixed(1)} / ${(
+              total / 1048576
+            ).toFixed(1)} MB）`
+          : `已下载 ${(update.downloaded / 1048576).toFixed(1)} MB`;
+      updateBody = (
+        <div className="update-progress">
+          <div className="update-bar">
+            <span style={{ width: `${pct}%` }} />
+          </div>
+          <div className="update-progress-text">{progressText}</div>
+        </div>
+      );
+    } else if (update.phase === 'ready') {
+      updateTitle = '更新已下载';
+      updateDescription = `新版本 v${update.info.latest} 已下载完成，重启应用后生效。`;
+      updateBody = (
+        <div className="update-progress-text">
+          当前版本 v{update.info.current} → v{update.info.latest}
+        </div>
+      );
+      updateActions = (
+        <>
+          <button type="button" className="btn sm ghost" onClick={() => setUpdate(null)}>
+            稍后
+          </button>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => void restartForUpdate(update.path)}
+          >
+            立即重启
+          </button>
+        </>
+      );
+    } else {
+      updateTitle = '更新失败';
+      updateDescription = update.message;
+      updateActions = (
+        <button type="button" className="btn sm" onClick={() => setUpdate(null)}>
+          关闭
+        </button>
+      );
+    }
+  }
 
   return (
     <div className="titlebar" data-tauri-drag-region>
@@ -199,7 +343,12 @@ export function TitleBar() {
       >
         {settings.theme === 'light' ? <SunIcon /> : settings.theme === 'dark' ? <MoonIcon /> : <AutoIcon />}
       </button>
-      <button type="button" className="tb-btn" title="检查更新（暂未开放）">
+      <button
+        type="button"
+        className={`tb-btn ${update ? 'on' : ''}`}
+        title="检查更新"
+        onClick={() => void checkUpdate()}
+      >
         <CloudDownloadIcon />
       </button>
       <button
@@ -247,6 +396,20 @@ export function TitleBar() {
         </button>
       </div>
       <ShortcutsDialog open={scOpen} onClose={() => setScOpen(false)} rows={shortcutRows(settings)} />
+      <FormDialog
+        open={update !== null}
+        onClose={() => {
+          if (!update) return;
+          if (update.phase === 'checking' || update.phase === 'downloading') return;
+          setUpdate(null);
+        }}
+        title={updateTitle}
+        description={updateDescription}
+        wide
+        actions={updateActions}
+      >
+        {updateBody}
+      </FormDialog>
     </div>
   );
 }

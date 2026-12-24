@@ -21,6 +21,7 @@ pub mod rawlog;
 pub mod registry;
 pub mod search;
 pub mod types;
+pub mod update;
 
 mod codec;
 mod config;
@@ -50,6 +51,7 @@ pub use types::{
     SendItem, SendOptions, SerialParams, Session, SessionParams, SessionSnapshot, Settings,
     ShortcutId, Shortcuts, StyleId, StylePreset, StyleValues, Tab, ThemeMode,
 };
+pub use update::{ShellVariant, UpdateInfo};
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

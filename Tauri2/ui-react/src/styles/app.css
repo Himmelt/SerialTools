@@ -883,6 +883,35 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .dlg-content h5 { margin: 0; font-size: 14px; }
 .dlg-content p { margin: 0; color: var(--dim); line-height: 1.6; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.update-notes {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-ctl);
+  background: var(--ctl);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.update-progress { display: flex; flex-direction: column; gap: 6px; }
+.update-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ctl);
+  overflow: hidden;
+}
+.update-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.12s ease;
+}
+.update-progress-text { font-size: 12px; color: var(--dim); }
 
 /* ---------------- 快捷键指引 ---------------- */
 .scdlg { width: 480px; max-height: min(70vh, 560px); overflow: auto; }

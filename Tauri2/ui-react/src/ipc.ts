@@ -70,6 +70,21 @@ export interface ExportOutcome {
   bytes: number;
 }
 
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  available: boolean;
+  notes: string;
+  assetName?: string | null;
+  downloadUrl?: string | null;
+  size: number;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+}
+
 export const api = {
   listPorts: () => invoke<PortItem[]>('list_ports'),
   listLocalIps: () => invoke<string[]>('list_local_ips'),
@@ -114,6 +129,9 @@ export const api = {
   winToggleMaximize: () => invoke<boolean>('win_toggle_maximize'),
   winClose: () => invoke<void>('win_close'),
   forceExit: () => invoke<void>('force_exit'),
+  checkUpdate: () => invoke<UpdateInfo>('check_update'),
+  downloadUpdate: (info: UpdateInfo) => invoke<string>('download_update', { info }),
+  applyUpdate: (path: string) => invoke<void>('apply_update', { path }),
   onCloseConfirm: (fn: (count: number) => void) => listen<number>('close-confirm', (e) => fn(e.payload)),
 };
 
@@ -131,4 +149,7 @@ export function onConnClosed(fn: (p: ClosedPayload) => void): Promise<UnlistenFn
 }
 export function onToast(fn: (msg: string) => void): Promise<UnlistenFn> {
   return listen<string>('toast-msg', (e) => fn(e.payload));
+}
+export function onUpdateProgress(fn: (p: UpdateProgress) => void): Promise<UnlistenFn> {
+  return listen<UpdateProgress>('update-progress', (e) => fn(e.payload));
 }

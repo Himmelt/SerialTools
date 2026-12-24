@@ -6,11 +6,12 @@
 //! 共享的 `serialtools-core`；本 crate 只是 Tauri 外壳：薄命令包装、
 //! 窗口控制、对话框与事件桥。
 
-mod conn;
 mod config;
+mod conn;
 mod event;
 mod log;
 mod state;
+mod update;
 #[cfg(windows)]
 mod webview2;
 mod window;
@@ -74,7 +75,10 @@ fn main() {
             window::win_minimize,
             window::win_toggle_maximize,
             window::win_close,
-            window::force_exit
+            window::force_exit,
+            update::check_update,
+            update::download_update,
+            update::apply_update
         ])
         .run(tauri::generate_context!());
 
