@@ -1,6 +1,6 @@
 [package]
 name = "serialtools"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
 description = "串口 / 网络调试助手 (Tauri)"
 
