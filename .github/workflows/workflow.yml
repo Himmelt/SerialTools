@@ -30,6 +30,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       publish: ${{ steps.check.outputs.publish }}
       skip: ${{ steps.check.outputs.skip }}
+      docs_only: ${{ steps.check.outputs.docs_only }}
       checkout_ref: ${{ steps.check.outputs.checkout_ref }}
     steps:
       - id: check
@@ -37,6 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_FORCED: ${{ github.event.forced }}
+          EVENT_BEFORE: ${{ github.event.before }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
@@ -46,6 +48,7 @@ jobs:
           version=""
           publish="false"
           skip="false"
+          docs_only="false"
           checkout_ref="${GITHUB_SHA}"
           gh_auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
           remote="https://github.com/${GITHUB_REPOSITORY}.git"
@@ -87,6 +90,22 @@ jobs:
                   echo "提交 ${GITHUB_SHA} 已有 vX.Y.Z 标签，跳过分支流水线（由标签流水线负责）"
                   skip="true"
                 fi
+                # main 分支纯文档改动跳过双壳构建（仍正常执行版本检查与代码同步）；比较失败或文件数达到 API 上限则照常构建
+                if [ "${skip}" != "true" ] && [ "${GITHUB_REF_NAME}" = "main" ] \
+                  && [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+                  compare="$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" \
+                    -H "Accept: application/vnd.github+json" \
+                    "https://api.github.com/repos/${GITHUB_REPOSITORY}/compare/${EVENT_BEFORE}...${GITHUB_SHA}" || true)"
+                  if [ -n "${compare}" ]; then
+                    file_count="$(jq '.files | length' <<<"${compare}" 2>/dev/null || echo 0)"
+                    if [ "${file_count}" -gt 0 ] && [ "${file_count}" -lt 300 ] && \
+                      jq -e '([.files[].filename] | all(test("(^|/)docs/|\\.(md|mdx)$|(^|/)(LICENSE|LICENSE\\.[^/]+)$|(^|/)\\.gitignore$")))' \
+                        >/dev/null 2>&1 <<<"${compare}"; then
+                      docs_only="true"
+                      echo "main 提交仅包含文档类改动，跳过双壳构建"
+                    fi
+                  fi
+                fi
               fi
               ;;
             workflow_dispatch)
@@ -119,6 +138,7 @@ jobs:
             echo "version=${version}"
             echo "publish=${publish}"
             echo "skip=${skip}"
+            echo "docs_only=${docs_only}"
             echo "checkout_ref=${checkout_ref}"
           } >> "$GITHUB_OUTPUT"
 
@@ -153,7 +173,13 @@ jobs:
 
   build-tauri:
     needs: [meta, verify-version]
-    if: needs.meta.outputs.skip != 'true' && (needs.meta.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
+    # 版本一致性检查通过后构建：main 分支提交（顺带维护可跨 tag 复用的 Rust 缓存）、发布 tag、手动触发；纯文档提交跳过
+    if: >-
+      needs.meta.outputs.skip != 'true' && needs.meta.outputs.docs_only != 'true' && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.meta.outputs.publish == 'true' ||
+        (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == 'main')
+      )
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -202,7 +228,13 @@ jobs:
 
   build-gpui:
     needs: [meta, verify-version]
-    if: needs.meta.outputs.skip != 'true' && (needs.meta.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
+    # 版本一致性检查通过后构建：main 分支提交（顺带维护可跨 tag 复用的 Rust 缓存）、发布 tag、手动触发；纯文档提交跳过
+    if: >-
+      needs.meta.outputs.skip != 'true' && needs.meta.outputs.docs_only != 'true' && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.meta.outputs.publish == 'true' ||
+        (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == 'main')
+      )
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -532,3 +564,41 @@ jobs:
           done
           echo "::error::AtomGit Release ${TAG} 附件校验失败" >&2
           exit 1
+
+  cleanup-caches:
+    # 发布成功后清理所有 tag 级 Actions 缓存；跨 tag 复用依赖 main 分支作用域的缓存
+    needs: [meta, release]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Delete tag-scoped caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ids=()
+          page=1
+          while :; do
+            response="$(gh api "repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100&page=${page}")"
+            count="$(jq '.actions_caches | length' <<<"${response}")"
+            [ "${count}" -eq 0 ] && break
+            while IFS= read -r id; do
+              [ -n "${id}" ] && ids+=("${id}")
+            done < <(jq -r '.actions_caches[] | select(.ref | startswith("refs/tags/")) | .id' <<<"${response}")
+            total="$(jq '.total_count // 0' <<<"${response}")"
+            [ $((page * 100)) -ge "${total}" ] && break
+            page=$((page + 1))
+          done
+          if [ "${#ids[@]}" -eq 0 ]; then
+            echo "没有需要清理的 tag 级缓存"
+            exit 0
+          fi
+          for id in "${ids[@]}"; do
+            echo "删除 tag 级缓存：${id}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" >/dev/null
+          done
+          echo "已清理 ${#ids[@]} 个 tag 级缓存"
