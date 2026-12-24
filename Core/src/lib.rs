@@ -51,7 +51,7 @@ pub use types::{
     SendItem, SendOptions, SerialParams, Session, SessionParams, SessionSnapshot, Settings,
     ShortcutId, Shortcuts, StyleId, StylePreset, StyleValues, Tab, ThemeMode,
 };
-pub use update::{ShellVariant, UpdateInfo};
+pub use update::{ShellVariant, UpdateInfo, UpdateSource};
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

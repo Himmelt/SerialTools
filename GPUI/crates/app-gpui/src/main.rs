@@ -57,6 +57,8 @@ fn main() {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 let inputs = Rc::new(Inputs::new(window, cx));
                 let model = cx.new(|cx| AppModel::new(registry.clone(), config.clone(), cx));
+                // 启动后在后台自动检查一次更新，有新版本时标题栏显示红点。
+                model.update(cx, |model, cx| model.auto_check_update(cx));
                 cx.new(|cx| AppShell::new(model, inputs, cx))
             })
             .detach();

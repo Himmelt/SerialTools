@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, onUpdateProgress, type UpdateInfo } from '../ipc';
 import { useStore } from '../store';
-import { SHORTCUT_LABELS, type Settings, type ShortcutId } from '../types';
+import { SHORTCUT_LABELS, type Settings, type ShortcutId, type UpdateSource } from '../types';
 import { comboParts } from '../utils';
-import { FormDialog, ShortcutsDialog, type ShortcutRow } from './ui';
+import { FormDialog, Select, ShortcutsDialog, type ShortcutRow } from './ui';
 
 /** 应用图标标记：字母 S 走数字方波折线（与 src-tauri/icons/icon.svg 的 1.22 放大版同造型） */
 function LogoMark() {
@@ -53,6 +53,29 @@ const GithubIcon = () => (
   <OfficeIcon>
     <path transform="translate(2 2)" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
   </OfficeIcon>
+);
+/* 更新源图标：GitHub 与 AtomGit（下拉列表 / 触发框内使用） */
+const SourceGithubIcon = () => (
+  <svg className="src-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+  </svg>
+);
+const AtomGitIcon = () => (
+  <svg className="src-ico src-atomgit" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="m15.585 4.586l.486-.274q.032.17.06.303c.032.158.06.289.072.418c.103 1.118.665 1.941 1.462 2.127c1.165.27 2.264-.177 2.856-1.164c.711-1.184.403-2.634-.808-3.507C16.346.061 12.647-.609 8.663.56C.072 3.095-2.867 13.65 3.23 20.122c2.608 2.769 5.92 3.964 9.68 3.873c4.817-.113 8.285-2.513 10.5-6.674c1.57-2.952-.137-6.178-3.405-6.849a21 21 0 0 0-5.675-.362a4.8 4.8 0 0 0-1.805.548c-.625.325-.805.998-.735 1.666c.065.608.531.972 1.086 1.064c1.118.175 2.25.277 3.378.37c.327.027.657.03.986.033c.473.005.944.01 1.405.086c1.314.217 1.766 1.284 1.09 2.425a4.7 4.7 0 0 1-.577.766a6.55 6.55 0 0 1-3.318 1.964c-2.333.57-4.669.603-6.99-.13c-2.645-.835-4.221-2.777-4.277-5.392A9.1 9.1 0 0 1 5.76 8.907c.36-.654.558-1.327.503-2.067a26 26 0 0 1-.05-.972l-.025-.565q.401.084.792.212c1.011.406 2.007.592 3.102.294a5.6 5.6 0 0 1 1.902-.122a4.76 4.76 0 0 0 2.921-.714c.218-.128.439-.251.681-.387" />
+  </svg>
+);
+/* 复制图标：两张重叠的纸（实心路径，避免细描边在部分 WebView 下不可见） */
+const CopyIcon = () => (
+  <svg className="copy-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M16 2H7a2 2 0 0 0-2 2v12a1 1 0 0 0 2 0V4h9a1 1 0 0 0 0-2Zm2 4H10a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Zm0 14h-8V8h8v12Z" />
+  </svg>
+);
+/* 复制成功后的绿色对号 */
+const CheckIcon = () => (
+  <svg className="copy-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+  </svg>
 );
 /* info_20_regular（与 GPUI 的 info.svg 同源） */
 const InfoIcon = () => (
@@ -140,24 +163,90 @@ function shortcutRows(settings: Settings): ShortcutRow[] {
 }
 
 type UpdateView =
-  | { phase: 'checking' }
-  | { phase: 'available'; info: UpdateInfo }
-  | { phase: 'downloading'; info: UpdateInfo; downloaded: number; total: number }
-  | { phase: 'ready'; info: UpdateInfo; path: string }
-  | { phase: 'error'; message: string };
+  | { kind: 'idle' }
+  | { kind: 'checking'; source: UpdateSource }
+  | { kind: 'available'; info: UpdateInfo }
+  | { kind: 'latest'; info: UpdateInfo }
+  | { kind: 'downloading'; info: UpdateInfo; downloaded: number; total: number }
+  | { kind: 'ready'; info: UpdateInfo; path: string }
+  | { kind: 'error'; message: string };
+
+const UPDATE_SOURCE_INFO: Record<UpdateSource, { label: string; repo: string; releases: string }> = {
+  github: {
+    label: 'GitHub',
+    repo: 'https://github.com/Himmelt/SerialTools',
+    releases: 'https://github.com/Himmelt/SerialTools/releases',
+  },
+  atomgit: {
+    label: 'AtomGit',
+    repo: 'https://atomgit.com/Himmelt/SerialTools.git',
+    releases: 'https://atomgit.com/Himmelt/SerialTools/releases',
+  },
+};
 
 const errText = (e: unknown) => String(e).replace(/^Error:\s*/, '');
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 回退到 execCommand */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function TitleBar() {
-  const { settings, updateSettings, setPage, setConfigTab, toast, flushPersist } = useStore();
+  const { ready, settings, updateSettings, setPage, setConfigTab, toast, flushPersist } = useStore();
   const [scOpen, setScOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
-  const [update, setUpdate] = useState<UpdateView | null>(null);
+  const [update, setUpdate] = useState<UpdateView>({ kind: 'idle' });
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [sourceCopied, setSourceCopied] = useState(false);
+  const checkSeq = useRef(0);
+  const sourceRef = useRef<UpdateSource>(settings.updateSource);
+  sourceRef.current = settings.updateSource;
+
+  const runCheck = useCallback(async (source: UpdateSource) => {
+    const seq = ++checkSeq.current;
+    setUpdate({ kind: 'checking', source });
+    try {
+      const info = await api.checkUpdate(source);
+      if (seq !== checkSeq.current) return;
+      setUpdate(info.available ? { kind: 'available', info } : { kind: 'latest', info });
+    } catch (e) {
+      if (seq !== checkSeq.current) return;
+      setUpdate({ kind: 'error', message: `检查更新失败：${errText(e)}` });
+    }
+  }, []);
+
+  /* 配置载入完成后后台自动检查一次，有新版本时标题栏图标显示红点 */
+  useEffect(() => {
+    if (!ready) return;
+    const timer = window.setTimeout(() => {
+      void runCheck(sourceRef.current);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [ready, runCheck]);
 
   useEffect(() => {
     const p = onUpdateProgress((pr) => {
       setUpdate((cur) =>
-        cur && cur.phase === 'downloading'
+        cur && cur.kind === 'downloading'
           ? {
               ...cur,
               downloaded: pr.downloaded,
@@ -198,30 +287,28 @@ export function TitleBar() {
     }
   };
 
-  const checkUpdate = async () => {
-    if (update && update.phase !== 'error') return;
-    setUpdate({ phase: 'checking' });
-    try {
-      const info = await api.checkUpdate();
-      if (!info.available) {
-        setUpdate(null);
-        toast('当前已是最新版本');
-        return;
-      }
-      setUpdate({ phase: 'available', info });
-    } catch (e) {
-      setUpdate(null);
-      toast(`检查更新失败：${errText(e)}`);
-    }
+  const openUpdateCenter = () => {
+    setSourceCopied(false);
+    setUpdateOpen(true);
+  };
+
+  const changeUpdateSource = (value: string) => {
+    const source = value as UpdateSource;
+    if (source === settings.updateSource) return;
+    if (update.kind === 'downloading' || update.kind === 'ready') return;
+    updateSettings({ updateSource: source });
+    checkSeq.current += 1;
+    setSourceCopied(false);
+    setUpdate({ kind: 'idle' });
   };
 
   const startDownload = async (info: UpdateInfo) => {
-    setUpdate({ phase: 'downloading', info, downloaded: 0, total: info.size });
+    setUpdate({ kind: 'downloading', info, downloaded: 0, total: info.size });
     try {
       const path = await api.downloadUpdate(info);
-      setUpdate({ phase: 'ready', info, path });
+      setUpdate({ kind: 'ready', info, path });
     } catch (e) {
-      setUpdate({ phase: 'error', message: `下载更新失败：${errText(e)}` });
+      setUpdate({ kind: 'error', message: `下载更新失败：${errText(e)}` });
     }
   };
 
@@ -230,90 +317,143 @@ export function TitleBar() {
       await flushPersist();
       await api.applyUpdate(path);
     } catch (e) {
-      setUpdate({ phase: 'error', message: `重启更新失败：${errText(e)}` });
+      setUpdate({ kind: 'error', message: `重启更新失败：${errText(e)}` });
     }
   };
 
-  let updateTitle = '检查更新';
-  let updateDescription = '正在检查是否有新版本…';
+  const currentSource = settings.updateSource;
+  const sourceInfo = UPDATE_SOURCE_INFO[currentSource];
+  const sourceOptions = (['github', 'atomgit'] as UpdateSource[]).map((id) => ({
+    value: id,
+    label: UPDATE_SOURCE_INFO[id].label,
+    icon: id === 'github' ? <SourceGithubIcon /> : <AtomGitIcon />,
+  }));
+  const copySourceUrl = async (url: string) => {
+    const ok = await copyText(url);
+    if (ok) {
+      toast('已复制更新源地址');
+      setSourceCopied(true);
+    } else {
+      toast('复制失败，请手动复制');
+    }
+  };
+  const openDownloadPage = () => {
+    void api.openUrl(sourceInfo.releases).catch((e) => toast(`打开下载页失败：${errText(e)}`));
+  };
+  const openReleaseButton = (
+    <button type="button" className="btn sm" onClick={openDownloadPage}>
+      打开下载页
+    </button>
+  );
+  const sourceLocked = update.kind === 'downloading' || update.kind === 'ready';
+  const updateTitle = '更新中心';
+  const checkButton = (primary = false) => (
+    <button
+      type="button"
+      className={`btn sm${primary ? ' primary' : ''}`}
+      onClick={() => void runCheck(settings.updateSource)}
+    >
+      检查更新
+    </button>
+  );
+  let updateDescription = '';
   let updateBody: ReactNode = null;
   let updateActions: ReactNode = <span />;
-  if (update) {
-    if (update.phase === 'checking') {
-      updateTitle = '检查更新';
-      updateDescription = '正在从 GitHub 获取最新版本信息…';
-      updateBody = <div className="update-progress-text">正在连接 GitHub…</div>;
-    } else if (update.phase === 'available') {
-      updateTitle = `发现新版本 v${update.info.latest}`;
-      updateDescription = `当前版本 v${update.info.current}，最新版本 v${update.info.latest}。`;
-      updateBody = (
-        <pre className="update-notes">{update.info.notes.trim() || '暂无更新说明'}</pre>
-      );
-      updateActions = (
-        <>
-          <button type="button" className="btn sm ghost" onClick={() => setUpdate(null)}>
-            稍后
-          </button>
-          <button
-            type="button"
-            className="btn sm primary"
-            onClick={() => void startDownload(update.info)}
-          >
-            下载并更新
-          </button>
-        </>
-      );
-    } else if (update.phase === 'downloading') {
-      const total = update.total > 0 ? update.total : update.info.size;
-      const pct = total > 0 ? Math.min(100, Math.floor((update.downloaded / total) * 100)) : 0;
-      updateTitle = `正在下载 v${update.info.latest}`;
-      updateDescription = '下载完成后可选择立即重启应用更新。';
-      const progressText =
-        total > 0
-          ? `${pct}%（${(update.downloaded / 1048576).toFixed(1)} / ${(
-              total / 1048576
-            ).toFixed(1)} MB）`
-          : `已下载 ${(update.downloaded / 1048576).toFixed(1)} MB`;
-      updateBody = (
-        <div className="update-progress">
-          <div className="update-bar">
-            <span style={{ width: `${pct}%` }} />
-          </div>
-          <div className="update-progress-text">{progressText}</div>
-        </div>
-      );
-    } else if (update.phase === 'ready') {
-      updateTitle = '更新已下载';
-      updateDescription = `新版本 v${update.info.latest} 已下载完成，重启应用后生效。`;
-      updateBody = (
-        <div className="update-progress-text">
-          当前版本 v{update.info.current} → v{update.info.latest}
-        </div>
-      );
-      updateActions = (
-        <>
-          <button type="button" className="btn sm ghost" onClick={() => setUpdate(null)}>
-            稍后
-          </button>
-          <button
-            type="button"
-            className="btn sm primary"
-            onClick={() => void restartForUpdate(update.path)}
-          >
-            立即重启
-          </button>
-        </>
-      );
-    } else {
-      updateTitle = '更新失败';
-      updateDescription = update.message;
-      updateActions = (
-        <button type="button" className="btn sm" onClick={() => setUpdate(null)}>
-          关闭
+  if (update.kind === 'idle') {
+    updateActions = (
+      <>
+        {checkButton(true)}
+        {openReleaseButton}
+      </>
+    );
+  } else if (update.kind === 'checking') {
+    updateDescription = `正在从 ${UPDATE_SOURCE_INFO[update.source].label} 检查最新版本…`;
+    updateBody = (
+      <div className="update-progress-text">正在连接 {UPDATE_SOURCE_INFO[update.source].label}…</div>
+    );
+    updateActions = (
+      <>
+        <button type="button" className="btn sm primary" disabled>
+          检查中…
         </button>
-      );
-    }
+        {openReleaseButton}
+      </>
+    );
+  } else if (update.kind === 'available') {
+    updateDescription = `当前版本 v${update.info.current}，发现新版本 v${update.info.latest}。`;
+    updateBody = (
+      <pre className="update-notes">{update.info.notes.trim() || '暂无更新说明'}</pre>
+    );
+    updateActions = (
+      <>
+        {checkButton(false)}
+        {openReleaseButton}
+        <button
+          type="button"
+          className="btn sm primary"
+          onClick={() => void startDownload(update.info)}
+        >
+          下载并更新
+        </button>
+      </>
+    );
+  } else if (update.kind === 'latest') {
+    updateDescription = `当前版本 v${update.info.current}，已是最新版本。`;
+    updateActions = (
+      <>
+        {checkButton(true)}
+        {openReleaseButton}
+      </>
+    );
+  } else if (update.kind === 'downloading') {
+    const total = update.total > 0 ? update.total : update.info.size;
+    const pct = total > 0 ? Math.min(100, Math.floor((update.downloaded / total) * 100)) : 0;
+    updateDescription = `正在下载 v${update.info.latest}，下载完成后可选择立即重启应用更新。`;
+    const progressText =
+      total > 0
+        ? `${pct}%（${(update.downloaded / 1048576).toFixed(1)} / ${(
+            total / 1048576
+          ).toFixed(1)} MB）`
+        : `已下载 ${(update.downloaded / 1048576).toFixed(1)} MB`;
+    updateBody = (
+      <div className="update-progress">
+        <div className="update-bar">
+          <span style={{ width: `${pct}%` }} />
+        </div>
+        <div className="update-progress-text">{progressText}</div>
+      </div>
+    );
+  } else if (update.kind === 'ready') {
+    updateDescription = `新版本 v${update.info.latest} 已下载完成，重启应用后生效。`;
+    updateBody = (
+      <div className="update-progress-text">
+        当前版本 v{update.info.current} → v{update.info.latest}
+      </div>
+    );
+    updateActions = (
+      <>
+        {openReleaseButton}
+        <button
+          type="button"
+          className="btn sm primary"
+          onClick={() => void restartForUpdate(update.path)}
+        >
+          立即重启
+        </button>
+      </>
+    );
+  } else {
+    // 失败时不显示错误文字，保留说明区的空白间隙
+    updateDescription = '';
+    updateActions = (
+      <>
+        {checkButton(true)}
+        {openReleaseButton}
+      </>
+    );
   }
+  const hasUpdate =
+    update.kind === 'available' || update.kind === 'downloading' || update.kind === 'ready';
 
   return (
     <div className="titlebar" data-tauri-drag-region>
@@ -345,11 +485,12 @@ export function TitleBar() {
       </button>
       <button
         type="button"
-        className={`tb-btn ${update ? 'on' : ''}`}
-        title="检查更新"
-        onClick={() => void checkUpdate()}
+        className={`tb-btn ${updateOpen ? 'on' : ''}`}
+        title="更新中心"
+        onClick={openUpdateCenter}
       >
         <CloudDownloadIcon />
+        {hasUpdate ? <span className="update-dot" /> : null}
       </button>
       <button
         type="button"
@@ -397,18 +538,49 @@ export function TitleBar() {
       </div>
       <ShortcutsDialog open={scOpen} onClose={() => setScOpen(false)} rows={shortcutRows(settings)} />
       <FormDialog
-        open={update !== null}
+        open={updateOpen}
         onClose={() => {
-          if (!update) return;
-          if (update.phase === 'checking' || update.phase === 'downloading') return;
-          setUpdate(null);
+          if (update.kind === 'downloading') return;
+          setUpdateOpen(false);
         }}
         title={updateTitle}
         description={updateDescription}
         wide
+        cornerClose
+        dialogClassName="update-dialog"
         actions={updateActions}
       >
-        {updateBody}
+        <div className="update-source">
+          <div className="update-source-label">更新源</div>
+          <div className="update-source-row">
+            <div className="update-source-select">
+              <Select
+                value={currentSource}
+                onChange={changeUpdateSource}
+                options={sourceOptions}
+                disabled={sourceLocked}
+              />
+            </div>
+            <div className="update-source-link">
+              <input
+                className="update-source-url"
+                readOnly
+                value={sourceInfo.repo}
+                title={sourceInfo.repo}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="button"
+                className={`update-copy-btn${sourceCopied ? ' copied' : ''}`}
+                title={sourceCopied ? '已复制' : '复制更新源地址'}
+                onClick={() => void copySourceUrl(sourceInfo.repo)}
+              >
+                {sourceCopied ? <CheckIcon /> : <CopyIcon />}
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="update-body">{updateBody}</div>
       </FormDialog>
     </div>
   );

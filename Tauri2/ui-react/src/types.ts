@@ -4,6 +4,9 @@ export type ConfigTab = 'appearance' | 'storage' | 'log' | 'shortcuts' | 'about'
 
 export type NetMode = 'tcp-client' | 'tcp-server' | 'udp';
 
+/** 在线更新源：GitHub 主仓库或 AtomGit 镜像仓库 */
+export type UpdateSource = 'github' | 'atomgit';
+
 export interface SerialParams {
   port: string;
   baud: string;
@@ -352,6 +355,8 @@ export interface Settings extends Density {
   recordDirectShortcut: boolean;
   /** 可自定义快捷键 */
   shortcuts: Shortcuts;
+  /** 在线更新源：GitHub 或 AtomGit */
+  updateSource: UpdateSource;
   /** 日志缓冲行数上限，超出丢弃最早的行 */
   logMaxLines: number;
   /** 日志区字号（px） */
@@ -420,6 +425,7 @@ export const DEFAULT_SETTINGS: Settings = {
   recordDirectManual: true,
   recordDirectShortcut: true,
   shortcuts: { ...DEFAULT_SHORTCUTS },
+  updateSource: 'github',
   logMaxLines: 3000,
   logFontSize: 12.5,
   invis: false,

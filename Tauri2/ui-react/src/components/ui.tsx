@@ -6,6 +6,8 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 export interface Option {
   value: string;
   label: string;
+  /** 标签前的小图标（如更新源的 GitHub / AtomGit 标记） */
+  icon?: ReactNode;
   /**
    * 列表里跟在主文本后面的灰色说明（串口的设备友好名）。
    * 只出现在展开的列表里；选中后触发框里只显示 label。
@@ -96,7 +98,12 @@ export function Select({
                 >
                   {/* 主文本放进 ItemText：Radix 只把它的内容复制进触发框，
                       灰色说明放在外面，于是选中后触发框里只剩主文本。 */}
-                  <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
+                  <SelectPrimitive.ItemText>
+                    <span className="opt-with-icon">
+                      {o.icon}
+                      <span>{o.label}</span>
+                    </span>
+                  </SelectPrimitive.ItemText>
                   {o.desc ? <span className="opt-sub">{o.desc}</span> : null}
                   <SelectPrimitive.ItemIndicator className="tick">
                     <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
@@ -353,6 +360,8 @@ export function FormDialog({
   title,
   description,
   wide,
+  cornerClose,
+  dialogClassName,
   actions,
   children,
 }: {
@@ -363,6 +372,10 @@ export function FormDialog({
   description: string;
   /** 加宽：给十六进制标记这类长输入留位置 */
   wide?: boolean;
+  /** 在右上角显示 X 关闭按钮 */
+  cornerClose?: boolean;
+  /** 额外附加到弹窗内容容器的类名 */
+  dialogClassName?: string;
   /** 自定义底部操作按钮；不传时只放一个「关闭」 */
   actions?: ReactNode;
   children: ReactNode;
@@ -376,7 +389,24 @@ export function FormDialog({
     >
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="dlg-overlay" />
-        <DialogPrimitive.Content className={wide ? 'dlg-content wide' : 'dlg-content'}>
+        <DialogPrimitive.Content
+          className={`dlg-content${wide ? ' wide' : ''}${dialogClassName ? ` ${dialogClassName}` : ''}`}
+        >
+          {cornerClose ? (
+            <DialogPrimitive.Close asChild>
+              <button type="button" className="dlg-close" title="关闭" aria-label="关闭">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <path
+                    d="M3.5 3.5l9 9M12.5 3.5l-9 9"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </DialogPrimitive.Close>
+          ) : null}
           <DialogPrimitive.Title asChild>
             <h5>{title}</h5>
           </DialogPrimitive.Title>

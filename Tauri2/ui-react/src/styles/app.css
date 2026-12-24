@@ -67,6 +67,7 @@ body {
 .io-stats i { font-style: normal; color: var(--dim-2); margin: 0 5px; }
 
 .tb-btn {
+  position: relative;
   width: 34px; height: 34px;
   padding: 0;
   border: 0; border-radius: 50%;
@@ -75,6 +76,16 @@ body {
   display: grid; place-items: center;
 }
 .tb-btn:hover { background-color: var(--hover); color: var(--text); }
+/* 标题栏更新按钮右上角红点：有可用新版本时显示 */
+.update-dot {
+  position: absolute;
+  top: 5px; right: 5px;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px var(--panel);
+  pointer-events: none;
+}
 /* 窗口控制：三个按钮加宽、紧挨在一起，悬浮底色铺满整条标题栏高度（直角、不留白边） */
 .win-controls { display: flex; align-self: stretch; }
 .win-controls .tb-btn { width: 46px; height: 100%; padding: 0; border-radius: 0; background-clip: border-box; }
@@ -380,6 +391,9 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 .select-trigger:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
 .select-trigger .v { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-trigger .v .invalid-tag { color: var(--dim); }
+/* 带图标的选项（更新源下拉）：图标与文字同行 */
+.opt-with-icon { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.src-ico { width: 15px; height: 15px; display: block; flex: none; }
 .select-trigger .chev {
   flex: none; margin-left: auto;
   display: inline-flex; color: var(--dim);
@@ -387,7 +401,7 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 }
 .select-trigger[data-state="open"] .chev { transform: rotate(180deg); }
 .select-content {
-  z-index: 40;
+  z-index: 80;
   /* 默认与下拉框一样宽；内容更长时按最长内容展开（超出的部分靠 align="end" 向左展开） */
   min-width: var(--radix-select-trigger-width);
   width: max-content;
@@ -881,6 +895,20 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
 }
 .dlg-content.wide { width: 420px; }
 .dlg-content h5 { margin: 0; font-size: 14px; }
+.dlg-close {
+  position: absolute;
+  top: 10px; right: 10px;
+  width: 26px; height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.dlg-close:hover { background: var(--hover); color: var(--text); }
 .dlg-content p { margin: 0; color: var(--dim); line-height: 1.6; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .update-notes {
@@ -912,6 +940,89 @@ textarea.input { height: 100%; padding: 8px 10px; resize: none; line-height: 1.5
   transition: width 0.12s ease;
 }
 .update-progress-text { font-size: 12px; color: var(--dim); }
+/* 更新中心：固定宽度与高度，内部状态变化不改变弹窗整体尺寸 */
+.dlg-content.update-dialog { width: 580px; height: 420px; overflow: hidden; }
+.update-dialog > p { min-height: 21px; }
+.update-dialog .dlg-actions { margin-top: auto; min-height: 30px; align-items: center; }
+.update-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-source { display: flex; flex-direction: row; align-items: center; gap: 12px; }
+.update-source-label { flex: none; font-size: 13px; color: var(--text); }
+/* 下拉 + 链接地址 + 复制按钮拼成一个无缝整体 */
+.update-source-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  height: 36px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-ctl);
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.update-source-select { width: 112px; flex: none; min-width: 0; }
+.update-source-select .select-trigger {
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  justify-content: space-between;
+  gap: 6px;
+}
+.update-source-select .select-trigger:focus { box-shadow: none; }
+.update-source-select .select-trigger .v { flex: 1; min-width: 0; text-align: left; }
+.update-source-select .select-trigger .chev { margin-left: 0; }
+.update-source-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  border: 0;
+  border-left: 1px solid var(--hairline);
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+}
+.update-source-url {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  padding: 0 10px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+}
+.update-copy-btn {
+  flex: none;
+  align-self: stretch;
+  width: 36px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.update-copy-btn:hover { background: var(--hover); color: var(--text); }
+.update-copy-btn.copied, .update-copy-btn.copied:hover { color: #16a34a; }
+.copy-ico { width: 16px; height: 16px; display: block; }
+.src-ico.src-atomgit { color: rgb(218, 32, 62); }
 
 /* ---------------- 快捷键指引 ---------------- */
 .scdlg { width: 480px; max-height: min(70vh, 560px); overflow: auto; }

@@ -417,6 +417,10 @@ SerialTools/
 .\Tools\build.ps1 -Release             # 两端都构建（-App 默认 all）
 ```
 
+**AI 修改代码后的必做流程**：代码修改完成后，先运行编译/类型检查（`cargo check`、前端 `npm run typecheck`），
+通过后**必须执行 `.\Tools\build.ps1 -Release` 完成实际构建**，确保 `dist\serialtools-gpui.exe` 与
+`dist\serialtools-tauri.exe` 已更新；不能只 `cargo check` 而不 build（`cargo check` 不会产出可执行文件）。
+
 产物（交付物，`dist/` 已被 `.gitignore` 忽略）：
 
 - `dist\serialtools-gpui.exe`

@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::update::UpdateSource;
+
 // ── 连接参数 ────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -883,6 +885,8 @@ pub struct Settings {
     pub record_direct_shortcut: bool,
     /// 可自定义快捷键
     pub shortcuts: Shortcuts,
+    /// 在线更新源：GitHub 或 AtomGit
+    pub update_source: UpdateSource,
     /// 日志缓冲行数上限，超出丢弃最早的行
     pub log_max_lines: usize,
     /// 日志区字号（px）
@@ -931,6 +935,7 @@ impl Default for Settings {
             record_direct_manual: true,
             record_direct_shortcut: true,
             shortcuts: default_shortcuts(),
+            update_source: UpdateSource::GitHub,
             log_max_lines: 3000,
             log_font_size: 12.5,
             invis: false,
@@ -1014,6 +1019,7 @@ mod tests {
         let json = serde_json::to_value(Settings::default()).unwrap();
         for key in [
             "sideCollapsed",
+            "updateSource",
             "rightCollapsed",
             "sideW",
             "leftW",

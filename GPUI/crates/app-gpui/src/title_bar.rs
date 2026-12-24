@@ -93,8 +93,13 @@ pub trait TitleBarHost: Sized + 'static {
     /// 打开设置页的「关于」页签。
     fn open_about(&mut self, _cx: &mut Context<Self>) {}
 
-    /// 检查更新（标题栏云朵下载按钮）。
+    /// 打开更新中心（标题栏云朵下载按钮）。
     fn request_update(&mut self, _cx: &mut Context<Self>) {}
+
+    /// 是否有可用更新（标题栏更新按钮右上角红点）。
+    fn update_available(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +144,7 @@ pub fn render_title_bar<H: TitleBarHost>(
     let maximized = window.is_maximized();
     let show_theme = host.show_theme_toggle();
     let theme_mode = host.theme_mode();
+    let has_update = host.update_available();
 
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
@@ -192,6 +198,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             "折叠 / 展开侧栏",
             colors,
             icons::panel_left(18.),
+            false,
             on_toggle_side,
         ))
         // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
@@ -209,6 +216,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             "快捷键说明",
             colors,
             icons::keyboard(18.),
+            false,
             on_shortcuts,
         ))
         .when(show_theme, |this| {
@@ -218,6 +226,7 @@ pub fn render_title_bar<H: TitleBarHost>(
                 theme_tooltip(theme_mode),
                 colors,
                 theme_icon(theme_mode),
+                false,
                 on_toggle_theme,
             ))
         })
@@ -225,9 +234,10 @@ pub fn render_title_bar<H: TitleBarHost>(
         .child(tool_button(
             "title-bar-update",
             false,
-            "检查更新",
+            "更新中心",
             colors,
             icons::cloud_download(18.),
+            has_update,
             on_update,
         ))
         .child(tool_button(
@@ -236,6 +246,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             "GitHub 仓库",
             colors,
             icons::github(18.),
+            false,
             on_github,
         ))
         .child(tool_button(
@@ -244,6 +255,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             "关于",
             colors,
             icons::info(18.),
+            false,
             on_about,
         ))
         .child(tool_button(
@@ -252,6 +264,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             "折叠 / 展开右栏",
             colors,
             icons::panel_right(18.),
+            false,
             on_toggle_right,
         ))
         // 分隔线（Tauri2 `.tb-sep`）
@@ -433,6 +446,7 @@ fn tool_button<F>(
 
     colors: BarColors,
     icon: Svg,
+    dot: bool,
     on_click: F,
 ) -> impl IntoElement
 where
@@ -455,7 +469,29 @@ where
         .hover(|style| style.bg(colors.hover).text_color(hover_text))
         .active(|style| style.bg(colors.hover).text_color(hover_text))
         .on_click(on_click)
-        .child(button_icon(icon, id, base, hover_text))
+        .child(if dot {
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(button_icon(icon, id, base, hover_text))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(-1.))
+                        .right(px(-1.))
+                        .w(px(7.))
+                        .h(px(7.))
+                        .rounded(px(3.5))
+                        .bg(rgb(0xef4444))
+                        .border_1()
+                        .border_color(colors.bar_bg),
+                )
+                .into_any_element()
+        } else {
+            button_icon(icon, id, base, hover_text)
+        })
         .hint(hint)
 }
 

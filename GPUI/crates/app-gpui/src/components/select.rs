@@ -49,6 +49,13 @@ const EMPTY_ICON: f32 = 28.;
 /// 选项行与菜单自身的固定内边距之和：文字宽度之外还要放得下勾选标记。
 const MENU_CHROME: f32 = ITEM_PAD * 2. + ITEM_GAP + TICK_W + MENU_PAD * 2.;
 
+/// 选项前置图标（目前用于更新源选择）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectIcon {
+    GitHub,
+    AtomGit,
+}
+
 /// 下拉选项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectOption {
@@ -59,6 +66,8 @@ pub struct SelectOption {
     /// 列表里跟在主文字后面的灰色说明（串口的设备友好名）。
     /// 只出现在展开的列表里，选中后触发框只显示 `label`。
     pub desc: Option<SharedString>,
+    /// 主文字前显示的小图标。
+    pub icon: Option<SelectIcon>,
 }
 
 impl SelectOption {
@@ -67,6 +76,7 @@ impl SelectOption {
             value: value.into(),
             label: label.into(),
             desc: None,
+            icon: None,
         }
     }
 
@@ -77,6 +87,7 @@ impl SelectOption {
             label: value.clone(),
             value,
             desc: None,
+            icon: None,
         }
     }
 
@@ -88,6 +99,34 @@ impl SelectOption {
         }
         self
     }
+
+    /// 设置前置图标。
+    pub fn icon(mut self, icon: SelectIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+}
+
+fn select_icon(icon: SelectIcon, size: f32, color: Hsla) -> AnyElement {
+    // AtomGit 使用品牌色 rgb(218, 32, 62)，GitHub 跟随当前文字颜色。
+    let icon_color = match icon {
+        SelectIcon::GitHub => color,
+        SelectIcon::AtomGit => rgb(0xda203e).into(),
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            match icon {
+                SelectIcon::GitHub => icons::github(size),
+                SelectIcon::AtomGit => icons::atomgit(size),
+            }
+            .text_color(icon_color)
+            .into_any_element(),
+        )
+        .into_any_element()
 }
 
 /// 下拉状态发出的事件。
@@ -109,6 +148,8 @@ pub struct StSelectState {
     missing_suffix: Option<SharedString>,
     /// 禁用标记：连接中 / 已连接时禁止改连接参数；`None` 表示始终可用。
     disabled: Option<Rc<Cell<bool>>>,
+    /// 无缝嵌入外部容器：去掉自身边框 / 圆角 / 背景，由外层统一绘制。
+    seamless: bool,
     /// 键盘高亮项下标（菜单展开时有效）。
     highlight: usize,
     /// 触发器在窗口中的位置（`on_prepaint` 量出来的），弹层按它定位。
@@ -143,6 +184,7 @@ impl StSelectState {
                 placeholder: "请选择...".into(),
                 missing_suffix: None,
                 disabled,
+                seamless: false,
                 highlight: 0,
                 bounds: Cell::new(Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.)))),
                 label_width: Cell::new(px(0.)),
@@ -164,6 +206,14 @@ impl StSelectState {
             self.highlight = 0;
         }
         cx.notify();
+    }
+
+    /// 无缝嵌入外部容器（更新源下拉与外层链接 / 复制按钮拼成一个整体）。
+    pub fn set_seamless(&mut self, seamless: bool, cx: &mut Context<Self>) {
+        if self.seamless != seamless {
+            self.seamless = seamless;
+            cx.notify();
+        }
     }
 
     /// 设置当前取值（模型 → 控件）。
@@ -223,6 +273,11 @@ impl StSelectState {
         self.options.get(index).map(|option| option.label.clone())
     }
 
+    fn selected_icon(&self) -> Option<SelectIcon> {
+        let index = self.selected_index()?;
+        self.options.get(index).and_then(|option| option.icon)
+    }
+
     /// 量出最长选项文字的宽度：弹层宽度与展开方向都按它算。
     fn measure_label_width(&self, window: &Window) -> Pixels {
         let style = window.text_style();
@@ -240,6 +295,9 @@ impl StSelectState {
         for option in &self.options {
             // 灰色说明也占宽度：列表里它跟在主文字后面
             let mut w = measure(&option.label);
+            if option.icon.is_some() {
+                w += px(15. + ITEM_GAP);
+            }
             if let Some(desc) = &option.desc {
                 w += px(ITEM_GAP) + measure(desc);
             }
@@ -407,6 +465,7 @@ impl Render for StSelectState {
         }
 
         let selected = self.selected_label();
+        let selected_icon = self.selected_icon();
         let missing_value = self.missing_value();
         let has_value = selected.is_some() || missing_value.is_some();
         let entity_id = cx.entity_id();
@@ -434,6 +493,24 @@ impl Render for StSelectState {
                         .text_color(theme.colors.dim)
                         .child(suffix),
                 )
+        } else if let Some(icon) = selected_icon {
+            let display = selected.unwrap_or_else(|| self.placeholder.clone());
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .overflow_hidden()
+                .child(select_icon(icon, 15., theme.colors.text))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(display),
+                )
         } else {
             let display = selected.unwrap_or_else(|| self.placeholder.clone());
             div()
@@ -444,24 +521,27 @@ impl Render for StSelectState {
                 .truncate()
                 .child(display)
         };
-
+        let seamless = self.seamless;
         let trigger = div()
             .id(("select-trigger", entity_id))
             .relative()
             .w_full()
-            .h(theme.metrics.ctl_h)
+            .when(seamless, |this| this.h_full())
+            .when(!seamless, |this| this.h(theme.metrics.ctl_h))
             .px(px(10.))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(6.))
-            .rounded(theme.metrics.radius_ctl)
-            .bg(theme.colors.panel_2)
-            .border_1()
-            .border_color(if self.open {
-                theme.accent
-            } else {
-                theme.colors.hairline
+            .when(!seamless, |this| {
+                this.rounded(theme.metrics.radius_ctl)
+                    .bg(theme.colors.panel_2)
+                    .border_1()
+                    .border_color(if self.open {
+                        theme.accent
+                    } else {
+                        theme.colors.hairline
+                    })
             })
             .text_size(px(font::SIZE))
             .text_color(if has_value {
@@ -490,7 +570,10 @@ impl Render for StSelectState {
                     .text_color(theme.colors.dim),
             );
 
-        let mut root = div().w_full().child(trigger);
+        let mut root = div().w_full().when(seamless, |this| {
+            this.h_full().flex().items_center()
+        });
+        root = root.child(trigger);
 
         if self.open {
             let bounds = self.bounds.get();
@@ -589,6 +672,9 @@ impl StSelectState {
                             .gap(px(ITEM_GAP))
                             .flex_1()
                             .min_w(px(0.))
+                            .when_some(option.icon, |this, icon| {
+                                this.child(select_icon(icon, 15., theme.colors.text))
+                            })
                             .child(div().flex_none().child(option.label.clone()))
                             .when_some(option.desc.clone(), |this, desc| {
                                 this.child(
@@ -616,7 +702,7 @@ impl StSelectState {
 
 #[cfg(test)]
 mod tests {
-    use super::{menu_align, SelectOption, EDGE_MARGIN, MENU_CHROME};
+    use super::{menu_align, SelectIcon, SelectOption, EDGE_MARGIN, MENU_CHROME};
     use gpui_kit::base::Align;
     use gpui_kit::px;
 
@@ -633,6 +719,13 @@ mod tests {
     fn empty_desc_is_dropped() {
         let option = SelectOption::new("COM3", "COM3").desc("  ");
         assert!(option.desc.is_none());
+    }
+
+    #[test]
+    fn option_can_carry_icon() {
+        let option = SelectOption::new("github", "GitHub").icon(SelectIcon::GitHub);
+        assert_eq!(option.icon, Some(SelectIcon::GitHub));
+        assert_eq!(SelectOption::simple("x").icon, None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { LogLine, NetParams, RecvOptions, SendItem, SerialParams, Settings } from './types';
+import type { LogLine, NetParams, RecvOptions, SendItem, SerialParams, Settings, UpdateSource } from './types';
 
 export interface PortItem {
   name: string;
@@ -129,7 +129,7 @@ export const api = {
   winToggleMaximize: () => invoke<boolean>('win_toggle_maximize'),
   winClose: () => invoke<void>('win_close'),
   forceExit: () => invoke<void>('force_exit'),
-  checkUpdate: () => invoke<UpdateInfo>('check_update'),
+  checkUpdate: (source: UpdateSource) => invoke<UpdateInfo>('check_update', { source }),
   downloadUpdate: (info: UpdateInfo) => invoke<string>('download_update', { info }),
   applyUpdate: (path: string) => invoke<void>('apply_update', { path }),
   onCloseConfirm: (fn: (count: number) => void) => listen<number>('close-confirm', (e) => fn(e.payload)),

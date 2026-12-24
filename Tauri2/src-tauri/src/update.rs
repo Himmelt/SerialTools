@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use serde::Serialize;
-use serialtools_core::update::{self, ShellVariant, UpdateInfo};
+use serialtools_core::update::{self, ShellVariant, UpdateInfo, UpdateSource};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Clone, Serialize)]
@@ -15,10 +15,12 @@ struct UpdateProgress {
 }
 
 #[tauri::command]
-pub async fn check_update() -> Result<UpdateInfo, String> {
-    tauri::async_runtime::spawn_blocking(|| update::check_update(ShellVariant::Tauri))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn check_update(source: UpdateSource) -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update::check_update(ShellVariant::Tauri, source)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

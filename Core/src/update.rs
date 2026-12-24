@@ -12,8 +12,67 @@ use serde::{Deserialize, Serialize};
 
 /// 项目仓库地址（标题栏 GitHub 按钮与更新信息共用）。
 pub const REPO_URL: &str = "https://github.com/Himmelt/SerialTools";
+/// AtomGit 镜像仓库地址（更新源选择与仓库页共用）。
+pub const ATOMGIT_REPO_URL: &str = "https://atomgit.com/Himmelt/SerialTools";
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/Himmelt/SerialTools/releases/latest";
+const ATOMGIT_LATEST_RELEASE_API: &str =
+    "https://api.atomgit.com/api/v5/repos/Himmelt/SerialTools/releases/latest?type=latest";
+const ATOMGIT_RELEASES_API: &str =
+    "https://api.atomgit.com/api/v5/repos/Himmelt/SerialTools/releases?per_page=100";
 const USER_AGENT: &str = concat!("SerialTools/", env!("CARGO_PKG_VERSION"));
+
+/// 在线更新源：GitHub 主仓库或 AtomGit 镜像仓库。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateSource {
+    #[default]
+    GitHub,
+    AtomGit,
+}
+
+impl UpdateSource {
+    pub const ALL: [UpdateSource; 2] = [Self::GitHub, Self::AtomGit];
+
+    /// 配置与前端持久化使用的取值（小写）。
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::AtomGit => "atomgit",
+        }
+    }
+
+    /// 界面显示名称。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::AtomGit => "AtomGit",
+        }
+    }
+
+    /// 仓库页面 / 克隆地址。
+    pub fn repo_url(self) -> &'static str {
+        match self {
+            Self::GitHub => REPO_URL,
+            Self::AtomGit => ATOMGIT_REPO_URL,
+        }
+    }
+
+    /// 对应更新源的 Release 列表页（「打开下载页」按钮）。
+    pub fn releases_url(self) -> &'static str {
+        match self {
+            Self::GitHub => "https://github.com/Himmelt/SerialTools/releases",
+            Self::AtomGit => "https://atomgit.com/Himmelt/SerialTools/releases",
+        }
+    }
+
+    /// 从配置字符串解析；未知值回退为 GitHub。
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "atomgit" => Self::AtomGit,
+            _ => Self::GitHub,
+        }
+    }
+}
 
 /// 当前运行的是哪一个外壳；Release 附件按后缀区分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,16 +111,49 @@ pub struct UpdateInfo {
     pub size: u64,
 }
 
-/// 检查 GitHub 上的最新 Release 是否比当前版本新。
-pub fn check_update(variant: ShellVariant) -> Result<UpdateInfo, String> {
+/// 检查更新源上的最新 Release 是否比当前版本新。
+pub fn check_update(variant: ShellVariant, source: UpdateSource) -> Result<UpdateInfo, String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("初始化网络客户端失败：{e}"))?;
+    let body = fetch_latest_release_json(&client, source)?;
+    let mut info = parse_latest_release(&body, variant, env!("CARGO_PKG_VERSION"))?;
+    if let Some(url) = info.download_url.as_mut() {
+        if url.starts_with('/') {
+            let base = match source {
+                UpdateSource::GitHub => "https://github.com",
+                UpdateSource::AtomGit => "https://atomgit.com",
+            };
+            *url = format!("{base}{url}");
+        }
+    }
+    Ok(info)
+}
+
+fn fetch_latest_release_json(
+    client: &reqwest::blocking::Client,
+    source: UpdateSource,
+) -> Result<String, String> {
+    match source {
+        UpdateSource::GitHub => fetch_text(client, LATEST_RELEASE_API),
+        UpdateSource::AtomGit => match fetch_text(client, ATOMGIT_LATEST_RELEASE_API) {
+            Ok(body) => Ok(body),
+            Err(latest_err) => match fetch_text(client, ATOMGIT_RELEASES_API) {
+                Ok(list) => select_latest_release_from_list(&list).ok_or_else(|| {
+                    format!("获取最新版本失败：{} 仓库暂无可用 Release", source.label())
+                }),
+                Err(_) => Err(latest_err),
+            },
+        },
+    }
+}
+
+fn fetch_text(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
     let resp = client
-        .get(LATEST_RELEASE_API)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .map_err(|e| format!("获取最新版本失败：{e}"))?;
@@ -72,6 +164,7 @@ pub fn check_update(variant: ShellVariant) -> Result<UpdateInfo, String> {
             .ok()
             .and_then(|v| {
                 v.get("message")
+                    .or_else(|| v.get("error"))
                     .and_then(|m| m.as_str())
                     .map(str::to_string)
             })
@@ -81,7 +174,31 @@ pub fn check_update(variant: ShellVariant) -> Result<UpdateInfo, String> {
             status.as_u16()
         ));
     }
-    parse_latest_release(&body, variant, env!("CARGO_PKG_VERSION"))
+    Ok(body)
+}
+
+/// AtomGit 的 latest 接口在部分情况下会失败，此时从 Release 列表中按语义化版本挑选最新正式版。
+fn select_latest_release_from_list(body: &str) -> Option<String> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(body).ok()?;
+    let mut best: Option<((u64, u64, u64), &serde_json::Value)> = None;
+    for item in &list {
+        if item.get("prerelease").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        if item.get("release_status").and_then(|v| v.as_str()) == Some("pre") {
+            continue;
+        }
+        let Some(tag) = item.get("tag_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(version) = parse_version(tag) else {
+            continue;
+        };
+        if best.is_none_or(|(best_version, _)| version > best_version) {
+            best = Some((version, item));
+        }
+    }
+    best.map(|(_, item)| item.to_string())
 }
 
 /// 解析 GitHub Release JSON（纯函数，便于单测）。
@@ -432,5 +549,45 @@ mod tests {
     fn invalid_release_json_is_error() {
         assert!(parse_latest_release("not json", ShellVariant::Tauri, "0.1.0").is_err());
         assert!(parse_latest_release("{}", ShellVariant::Tauri, "0.1.0").is_err());
+    }
+
+    #[test]
+    fn atomgit_release_list_picks_highest_stable_version() {
+        let list = serde_json::json!([
+            { "tag_name": "v0.3.0", "prerelease": true, "body": "pre", "assets": [] },
+            { "tag_name": "v0.2.0", "prerelease": false, "body": "old", "assets": [] },
+            {
+                "tag_name": "v0.4.0",
+                "prerelease": false,
+                "body": "new",
+                "assets": [{
+                    "name": "SerialTools-0.4.0-win-x64-tauri.exe",
+                    "size": 123,
+                    "browser_download_url": "https://example.com/SerialTools-0.4.0-win-x64-tauri.exe"
+                }]
+            },
+            { "tag_name": "v0.1.0", "prerelease": false, "body": "oldest", "assets": [] }
+        ])
+        .to_string();
+        let picked = select_latest_release_from_list(&list).expect("应能选出最新版本");
+        let info = parse_latest_release(&picked, ShellVariant::Tauri, "0.1.0").unwrap();
+        assert_eq!(info.latest, "0.4.0");
+        assert!(info.available);
+        assert_eq!(info.notes, "new");
+        assert!(select_latest_release_from_list("[]").is_none());
+        assert!(select_latest_release_from_list("not json").is_none());
+    }
+
+    #[test]
+    fn update_source_round_trips_lowercase_id() {
+        assert_eq!(UpdateSource::default(), UpdateSource::GitHub);
+        assert_eq!(UpdateSource::GitHub.id(), "github");
+        assert_eq!(UpdateSource::AtomGit.id(), "atomgit");
+        assert_eq!(UpdateSource::from_id("atomgit"), UpdateSource::AtomGit);
+        assert_eq!(UpdateSource::from_id("unknown"), UpdateSource::GitHub);
+        let json = serde_json::to_string(&UpdateSource::AtomGit).unwrap();
+        assert_eq!(json, "\"atomgit\"");
+        let parsed: UpdateSource = serde_json::from_str("\"github\"").unwrap();
+        assert_eq!(parsed, UpdateSource::GitHub);
     }
 }

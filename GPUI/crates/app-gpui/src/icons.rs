@@ -74,6 +74,20 @@ pub fn github(size: f32) -> Svg {
     glyph(GITHUB, size)
 }
 
+const ATOMGIT: &[u8] = include_bytes!("../assets/fluent/atomgit.svg");
+
+/// AtomGit 图标（Simple Icons 官方字形）。
+pub fn atomgit(size: f32) -> Svg {
+    glyph(ATOMGIT, size)
+}
+
+const COPY: &[u8] = include_bytes!("../assets/fluent/copy.svg");
+
+/// 复制图标（两张重叠的纸）。
+pub fn copy(size: f32) -> Svg {
+    glyph(COPY, size)
+}
+
 // ── 标题栏（20×20）──────────────────────────────────────────────────────
 
 const LOGO: &[u8] = include_bytes!("../assets/fluent/logo.svg");

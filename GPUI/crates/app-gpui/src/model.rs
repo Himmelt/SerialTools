@@ -23,7 +23,7 @@ use serialtools_core::types::{
     AppConfig, ConnStatus, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
     SerialParams, Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab, ThemeMode,
 };
-use serialtools_core::update::{self, ShellVariant, UpdateInfo};
+use serialtools_core::update::{self, ShellVariant, UpdateInfo, UpdateSource};
 use serialtools_core::{
     next_line_id, ExportFormat, ExportOptions, HistoryFile, PortItem, RawRecord, RecordKind,
     RecordingDb, Registry,
@@ -171,8 +171,10 @@ impl ConfirmRequest {
 /// 在线更新对话框阶段。
 #[derive(Clone, Debug)]
 pub enum UpdatePhase {
+    Idle,
     Checking,
     Available(UpdateInfo),
+    Latest(UpdateInfo),
     Downloading {
         info: UpdateInfo,
         downloaded: u64,
@@ -405,8 +407,14 @@ pub struct AppModel {
     pub export_dialog: Option<ExportDialogState>,
     /// 「自定义断帧」配置弹窗是否打开
     pub custom_framing_open: bool,
-    /// 在线更新对话框（None 表示未打开）
+    /// 更新中心弹窗是否打开
+    pub update_open: bool,
+    /// 更新中心当前阶段（关闭后仍保留，重新打开直接展示）
     pub update_dialog: Option<UpdatePhase>,
+    /// 后台检查到的新版本（标题栏红点；切换更新源时清空）
+    update_available: Option<UpdateInfo>,
+    /// 检查更新请求序号：切换更新源 / 手动重试时丢弃过期结果
+    update_check_seq: u64,
     /// 处于「暂停录制」状态的会话 id 集合
     recording_paused: HashSet<String>,
     /// 正在拖动排序的侧栏会话
@@ -610,7 +618,10 @@ impl AppModel {
             history_files: Vec::new(),
             export_dialog: None,
             custom_framing_open: false,
-            update_dialog: None,
+            update_open: false,
+            update_dialog: Some(UpdatePhase::Idle),
+            update_available: None,
+            update_check_seq: 0,
             recording_paused: HashSet::new(),
             session_drag: None,
             suppress_session_click: false,
@@ -2244,33 +2255,85 @@ impl AppModel {
 
     // ── 在线更新 ────────────────────────────────────────────────────────
 
-    /// 标题栏「检查更新」：后台请求 GitHub 最新 Release。
+    /// 启动后台自动检查更新（不打开弹窗）；有新版本时标题栏图标显示红点。
+    pub fn auto_check_update(&mut self, cx: &mut Context<Self>) {
+        let source = self.settings.update_source;
+        self.spawn_update_check(source, cx);
+    }
+
+    /// 标题栏更新按钮：打开「更新中心」并展示当前状态，不自动检查。
     pub fn request_update(&mut self, cx: &mut Context<Self>) {
-        if self.update_dialog.is_some()
-            && !matches!(self.update_dialog.as_ref(), Some(UpdatePhase::Error(_)))
-        {
+        self.update_open = true;
+        if self.update_dialog.is_none() {
+            self.update_dialog = Some(UpdatePhase::Idle);
+        }
+        cx.notify();
+    }
+
+    /// 更新中心切换更新源：保存到设置并重置为空闲状态（不立即检查）。
+    pub fn set_update_source(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_dialog.as_ref(),
+            Some(UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. })
+        ) {
             return;
         }
+        if self.settings.update_source == source {
+            return;
+        }
+        self.settings.update_source = source;
+        self.update_available = None;
+        self.update_check_seq = self.update_check_seq.wrapping_add(1);
+        self.update_dialog = Some(UpdatePhase::Idle);
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    /// 点击「检查更新」按钮：立即按当前更新源检查。
+    pub fn check_update_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_dialog.as_ref(),
+            Some(UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. })
+        ) {
+            return;
+        }
+        let source = self.settings.update_source;
+        self.spawn_update_check(source, cx);
+    }
+
+    /// 标题栏红点：后台检查发现可用更新时保持显示。
+    pub fn has_update_available(&self) -> bool {
+        self.update_available.is_some()
+    }
+
+    fn spawn_update_check(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
+        self.update_check_seq = self.update_check_seq.wrapping_add(1);
+        let seq = self.update_check_seq;
         self.update_dialog = Some(UpdatePhase::Checking);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async { update::check_update(ShellVariant::Gpui) })
+                .spawn(async move { update::check_update(ShellVariant::Gpui, source) })
                 .await;
-            this.update(cx, |model, cx| match result {
-                Ok(info) if info.available => {
-                    model.update_dialog = Some(UpdatePhase::Available(info));
-                    cx.notify();
+            this.update(cx, |model, cx| {
+                if model.update_check_seq != seq {
+                    return;
                 }
-                Ok(_) => {
-                    model.update_dialog = None;
-                    model.toast("当前已是最新版本", cx);
+                match result {
+                    Ok(info) if info.available => {
+                        model.update_available = Some(info.clone());
+                        model.update_dialog = Some(UpdatePhase::Available(info));
+                    }
+                    Ok(info) => {
+                        model.update_available = None;
+                        model.update_dialog = Some(UpdatePhase::Latest(info));
+                    }
+                    Err(e) => {
+                        model.update_dialog = Some(UpdatePhase::Error(format!("检查更新失败：{e}")));
+                    }
                 }
-                Err(e) => {
-                    model.update_dialog = None;
-                    model.toast(&format!("检查更新失败：{e}"), cx);
-                }
+                cx.notify();
             })
             .ok();
         })
@@ -2363,15 +2426,12 @@ impl AppModel {
         .detach();
     }
 
-    /// 关闭更新对话框；检查 / 下载进行中不允许关闭。
+    /// 关闭更新中心；下载进行中不允许关闭，检查可关闭（结果仍会回到后台红点）。
     pub fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_dialog.as_ref(),
-            Some(UpdatePhase::Checking) | Some(UpdatePhase::Downloading { .. })
-        ) {
+        if matches!(self.update_dialog.as_ref(), Some(UpdatePhase::Downloading { .. })) {
             return;
         }
-        self.update_dialog = None;
+        self.update_open = false;
         cx.notify();
     }
 

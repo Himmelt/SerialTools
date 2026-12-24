@@ -14,7 +14,8 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 
 use crate::components::{new_select_state, new_textarea_state};
-pub use crate::components::{SelectEvent, SelectOption, StSelectState};
+pub use crate::components::{SelectEvent, SelectIcon, SelectOption, StSelectState};
+use serialtools_core::update::UpdateSource;
 
 /// 波特率候选（与 Tauri2 的 `BAUDS` 一致）。
 pub const BAUDS: [&str; 11] = [
@@ -67,6 +68,20 @@ pub fn encoding_options() -> Vec<SelectOption> {
         SelectOption::new("gbk", "GBK"),
         SelectOption::new("big5", "BIG5"),
     ]
+}
+
+/// 更新源候选：GitHub 与 AtomGit，带各自图标。
+pub fn update_source_options() -> Vec<SelectOption> {
+    UpdateSource::ALL
+        .iter()
+        .map(|source| {
+            let icon = match source {
+                UpdateSource::GitHub => SelectIcon::GitHub,
+                UpdateSource::AtomGit => SelectIcon::AtomGit,
+            };
+            SelectOption::new(source.id(), source.label()).icon(icon)
+        })
+        .collect()
 }
 
 /// 「结尾」候选：无 / \r / \n / \r\n。
@@ -174,6 +189,11 @@ pub struct Inputs {
     /// 预设弹窗里编码下拉的锁定标记：「使用接收编码」开启时置灰。
     pub preset_enc_locked: Rc<Cell<bool>>,
 
+    /// 更新中心：更新源下拉
+    pub update_source: Entity<StSelectState>,
+    /// 更新中心：下载中 / 已下载时锁定更新源
+    pub update_source_locked: Rc<Cell<bool>>,
+
     /// 预设卡整张的窗口 bounds（窗口坐标）：历史条目拖到它上面就算「存为预设」。
     pub preset_card_bounds: Rc<Cell<Bounds<Pixels>>>,
 
@@ -212,8 +232,16 @@ impl Inputs {
         let conn_locked = Rc::new(Cell::new(false));
         let send_enc_locked = Rc::new(Cell::new(false));
         let preset_enc_locked = Rc::new(Cell::new(false));
+        let update_source_locked = Rc::new(Cell::new(false));
         let port = new_select_state(Vec::new(), None, Some(conn_locked.clone()), cx);
         port.update(cx, |state, cx| state.set_missing_suffix(Some(" (无效)"), cx));
+        let update_source = new_select_state(
+            update_source_options(),
+            Some("github"),
+            Some(update_source_locked.clone()),
+            cx,
+        );
+        update_source.update(cx, |state, cx| state.set_seamless(true, cx));
 
         Self {
             draft,
@@ -235,6 +263,8 @@ impl Inputs {
             conn_locked: conn_locked.clone(),
             send_enc_locked: send_enc_locked.clone(),
             preset_enc_locked: preset_enc_locked.clone(),
+            update_source,
+            update_source_locked,
             preset_card_bounds: Rc::new(Cell::new(Bounds::default())),
             preset_row_bounds: Rc::new(RefCell::new(Vec::new())),
             port,

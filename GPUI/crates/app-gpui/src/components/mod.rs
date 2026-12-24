@@ -16,7 +16,7 @@ use gpui_kit::*;
 pub use button::StButton;
 pub use card::Card;
 pub use input::{mono_textarea, new_textarea_state, search_input, text_input};
-pub use select::{new_select_state, SelectEvent, SelectOption, StSelectState};
+pub use select::{new_select_state, SelectEvent, SelectIcon, SelectOption, StSelectState};
 pub use switch::{
     switch_row_cfg, switch_row_cfg_end, switch_row_cfg_end_extra, SwitchRow,
 };

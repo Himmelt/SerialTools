@@ -15,8 +15,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use serialtools_core::types::{FrameInclude, NetMode, Tab, ThemeMode};
+use serialtools_core::update::UpdateSource;
 
-use crate::components::{switch_row_cfg, StButton, SwitchRow};
+use crate::components::{switch_row_cfg, HintExt as _, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
 use crate::model::{
     AppModel, ConfirmRequest, DragSource, ExportDialogState, ExportFlag, Page, SettingsTab,
@@ -252,6 +253,10 @@ pub struct AppShell {
     page: Page,
     /// 当前主题模式（亮色 / 暗色 / 自动）
     mode: ThemeMode,
+    /// 是否有可用更新（标题栏更新按钮红点）
+    update_available: bool,
+    /// 更新源地址刚复制完成（复制图标临时变为绿色对号）
+    update_copied: bool,
     /// 设置页的取色器 / 滑块状态（首次打开设置页时创建）
     controls: SettingsControls,
     /// 快捷键说明弹窗是否打开
@@ -275,6 +280,8 @@ impl AppShell {
             local_ips_sig: None,
             page: Page::Session,
             mode: ThemeMode::Light,
+            update_available: false,
+            update_copied: false,
             controls: SettingsControls::new(),
             shortcuts_open: false,
         }
@@ -285,6 +292,7 @@ impl AppShell {
         let app = self.model.read(cx);
         self.page = app.page();
         self.mode = app.settings().theme;
+        self.update_available = app.has_update_available();
     }
 
     /// 用户确认后真正关闭窗口。
@@ -1167,8 +1175,19 @@ impl AppShell {
                     .update(cx, |m, cx| m.set_preset_form_newline(v, cx));
             },
         );
+        // 更新中心：切换更新源（写入设置并立即重新检查）。
+        self.bind_select(
+            window,
+            cx,
+            &self.inputs.update_source.clone(),
+            |this, v, _w, cx| {
+                let source = UpdateSource::from_id(v);
+                this.update_copied = false;
+                this.model.update(cx, |m, cx| m.set_update_source(source, cx));
+            },
+        );
 
-        // 首帧同步一次控件值
+        // 首帧同步一次控件。
         self.sync_inputs(window, cx);
     }
 
@@ -1213,12 +1232,15 @@ impl AppShell {
             &self.inputs.preset_encoding,
             &self.inputs.preset_eol,
             &self.inputs.preset_newline,
+            &self.inputs.update_source,
         ] {
             state.update(cx, |state, cx| state.close(cx));
         }
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let update_source = self.model.read(cx).settings().update_source;
+        set_select(&self.inputs.update_source, update_source.id(), cx);
         let fields = {
             let m = self.model.read(cx);
             let s = m.active();
@@ -1419,7 +1441,7 @@ impl AppShell {
             window.prevent_default();
             return;
         }
-        if self.model.read(cx).update_dialog.is_some()
+        if self.model.read(cx).update_open
             && ev.keystroke.key.eq_ignore_ascii_case("escape")
         {
             self.model.update(cx, |m, cx| m.close_update_dialog(cx));
@@ -1692,31 +1714,152 @@ impl AppShell {
             .into_any_element()
     }
 
-    /// 在线更新弹窗：检查中 / 有新版本 / 下载进度 / 已下载 / 失败。
+    /// 更新中心弹窗：更新源选择 + 检查中 / 有新版本 / 已是最新 / 下载进度 / 已下载 / 失败。
     fn render_update_dialog(&self, phase: &UpdatePhase, cx: &mut Context<AppShell>) -> AnyElement {
         let theme = cx.design();
-
-        let mut title = "检查更新".to_string();
-        let mut description = "正在从 GitHub 获取最新版本信息…".to_string();
-        let mut body = div().flex().flex_col().gap(px(10.));
-        let mut actions = div().flex().justify_end().gap(px(8.)).pt(px(2.));
-        let show_actions = !matches!(
+        let source = self.model.read(cx).settings().update_source;
+        let source_label = source.label();
+        let source_locked = matches!(
             phase,
-            UpdatePhase::Checking | UpdatePhase::Downloading { .. }
+            UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. }
         );
+        self.inputs.update_source_locked.set(source_locked);
+
+        let mut description = String::new();
+        let copy_url = source.repo_url().to_string();
+        let on_copy = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+            this.update_copied = true;
+            cx.notify();
+            this.model.update(cx, |m, cx| m.toast("已复制更新源地址", cx));
+        });
+        let open_release = move || {
+            let url = source.releases_url();
+            StButton::new("update-open-release")
+                .label("打开下载页")
+                .on_click(move |_, _, cx| cx.open_url(url))
+        };
+        let source_field = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(36.))
+            .rounded(theme.metrics.radius_ctl)
+            .bg(theme.colors.panel_2)
+            .border_1()
+            .border_color(theme.colors.hairline)
+            .child(
+                div()
+                    .w(px(112.))
+                    .h_full()
+                    .flex_none()
+                    .child(self.inputs.update_source.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .border_l_1()
+                    .border_color(theme.colors.hairline)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px(px(10.))
+                            .text_size(px(11.5))
+                            .text_color(theme.colors.dim)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(source.repo_url().to_string()),
+                    )
+                    .child(
+                        div()
+                            .id("update-source-copy")
+                            .group("update-source-copy")
+                            .w(px(36.))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_l_1()
+                            .border_color(theme.colors.hairline)
+                            .cursor(CursorStyle::PointingHand)
+                            .text_color(theme.colors.dim)
+                            .hover(|style| {
+                                style.bg(theme.colors.hover).text_color(theme.colors.text)
+                            })
+                            .on_click(on_copy)
+                            .child(if self.update_copied {
+                                crate::icons::checkmark(16.)
+                                    .text_color(rgb(0x16a34a))
+                            } else {
+                                crate::icons::copy(16.)
+                                    .text_color(theme.colors.dim)
+                                    .group_hover("update-source-copy", |style| {
+                                        style.text_color(theme.colors.text)
+                                    })
+                            })
+                            .hint(if self.update_copied {
+                                "已复制"
+                            } else {
+                                "复制更新源地址"
+                            }),
+                    ),
+            );
+        let source_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.))
+                    .text_color(theme.colors.text)
+                    .child("更新源"),
+            )
+            .child(source_field.flex_1().min_w(px(0.)));
+        let mut body = div().flex().flex_col().gap(px(10.));
+        let mut actions = div().flex().justify_end().gap(px(8.)).p(px(2.)).min_h(px(28.));
 
         match phase {
+            UpdatePhase::Idle => {
+                let m_check = self.model.clone();
+                actions = actions
+                    .child(
+                        StButton::new("update-check")
+                            .primary()
+                            .label("检查更新")
+                            .on_click(move |_, _, cx| {
+                                m_check.update(cx, |m, cx| m.check_update_now(cx));
+                            }),
+                    )
+                    .child(open_release());
+            }
             UpdatePhase::Checking => {
+                description = format!("正在从 {source_label} 检查最新版本…");
                 body = body.child(
                     div()
                         .text_size(px(12.))
                         .text_color(theme.colors.dim)
-                        .child("正在连接 GitHub…"),
+                        .child(format!("正在连接 {source_label}…")),
                 );
+                actions = actions
+                    .child(
+                        StButton::new("update-check")
+                            .primary()
+                            .disabled(true)
+                            .label("检查中…"),
+                    )
+                    .child(open_release());
             }
             UpdatePhase::Available(info) => {
-                title = format!("发现新版本 v{}", info.latest);
-                description = format!("当前版本 v{}，最新版本 v{}。", info.current, info.latest);
+                description = format!("当前版本 v{}，发现新版本 v{}。", info.current, info.latest);
                 let notes = if info.notes.trim().is_empty() {
                     "暂无更新说明".to_string()
                 } else {
@@ -1738,17 +1881,18 @@ impl AppShell {
                     notes_box = notes_box.child(div().child(line.to_string()));
                 }
                 body = body.child(notes_box);
-                let m_later = self.model.clone();
+                let m_check = self.model.clone();
                 let m_download = self.model.clone();
                 actions = actions
                     .child(
-                        StButton::new("update-later")
+                        StButton::new("update-check")
                             .ghost()
-                            .label("稍后")
+                            .label("检查更新")
                             .on_click(move |_, _, cx| {
-                                m_later.update(cx, |m, cx| m.close_update_dialog(cx));
+                                m_check.update(cx, |m, cx| m.check_update_now(cx));
                             }),
                     )
+                    .child(open_release())
                     .child(
                         StButton::new("update-download")
                             .primary()
@@ -1758,20 +1902,36 @@ impl AppShell {
                             }),
                     );
             }
+            UpdatePhase::Latest(info) => {
+                description = format!("当前版本 v{}，已是最新版本。", info.current);
+                let m_check = self.model.clone();
+                actions = actions
+                    .child(
+                        StButton::new("update-check")
+                            .primary()
+                            .label("检查更新")
+                            .on_click(move |_, _, cx| {
+                                m_check.update(cx, |m, cx| m.check_update_now(cx));
+                            }),
+                    )
+                    .child(open_release());
+            }
             UpdatePhase::Downloading {
                 info,
                 downloaded,
                 total,
             } => {
-                title = format!("正在下载 v{}", info.latest);
-                description = "下载完成后可选择立即重启应用更新。".to_string();
+                description = format!(
+                    "正在下载 v{}，下载完成后可选择立即重启应用更新。",
+                    info.latest
+                );
                 let total = if *total > 0 { *total } else { info.size };
                 let pct = if total > 0 {
                     (*downloaded * 100 / total).min(100) as f32
                 } else {
                     0.0
                 };
-                let bar_w = (426.0 * pct / 100.0).max(0.0);
+                let bar_w = (446.0 * pct / 100.0).max(0.0);
                 let progress_text = if total > 0 {
                     format!(
                         "{:.0}%（{:.1} / {:.1} MB）",
@@ -1806,7 +1966,6 @@ impl AppShell {
                     );
             }
             UpdatePhase::Ready { info, .. } => {
-                title = "更新已下载".to_string();
                 description = format!("新版本 v{} 已下载完成，重启应用后生效。", info.latest);
                 body = body.child(
                     div()
@@ -1814,19 +1973,11 @@ impl AppShell {
                         .text_color(theme.colors.dim)
                         .child(format!("当前版本 v{} → v{}", info.current, info.latest)),
                 );
-                let m_later = self.model.clone();
                 let on_restart = cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.restart_for_update(window, cx)
                 });
                 actions = actions
-                    .child(
-                        StButton::new("update-later")
-                            .ghost()
-                            .label("稍后")
-                            .on_click(move |_, _, cx| {
-                                m_later.update(cx, |m, cx| m.close_update_dialog(cx));
-                            }),
-                    )
+                    .child(open_release())
                     .child(
                         StButton::new("update-restart")
                             .primary()
@@ -1834,22 +1985,32 @@ impl AppShell {
                             .on_click(on_restart),
                     );
             }
-            UpdatePhase::Error(message) => {
-                title = "更新失败".to_string();
-                description = message.clone();
-                let m_close = self.model.clone();
-                actions = actions.child(StButton::new("update-close").label("关闭").on_click(
-                    move |_, _, cx| {
-                        m_close.update(cx, |m, cx| m.close_update_dialog(cx));
-                    },
-                ));
+            UpdatePhase::Error(_message) => {
+                // 失败时不显示错误文字，保留说明区的空白间隙
+                let m_check = self.model.clone();
+                actions = actions
+                    .child(
+                        StButton::new("update-check")
+                            .primary()
+                            .label("检查更新")
+                            .on_click(move |_, _, cx| {
+                                m_check.update(cx, |m, cx| m.check_update_now(cx));
+                            }),
+                    )
+                    .child(open_release());
             }
         }
 
-        let mut card = div()
+        let close_enabled = !matches!(phase, UpdatePhase::Downloading { .. });
+        let m_close_x = self.model.clone();
+        let on_close_x = cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+            m_close_x.update(cx, |m, cx| m.close_update_dialog(cx));
+        });
+        let card = div()
             .id("update-card")
             .occlude()
-            .w(px(460.))
+            .w(px(580.))
+            .h(px(420.))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -1861,21 +2022,64 @@ impl AppShell {
             .shadow(theme.pop_shadows())
             .child(
                 div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.text)
-                    .child(title),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.colors.text)
+                            .child("更新中心"),
+                    )
+                    .child(
+                        div()
+                            .id("update-close-x")
+                            .group("update-close-x")
+                            .w(px(24.))
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.metrics.radius_sm)
+                            .text_color(theme.colors.dim)
+                            .when(close_enabled, |this| {
+                                this.cursor(CursorStyle::PointingHand)
+                                    .hover(|style| {
+                                        style.bg(theme.colors.hover).text_color(theme.colors.text)
+                                    })
+                                    .on_click(on_close_x)
+                            })
+                            .when(!close_enabled, |this| this.opacity(0.4))
+                            .child(
+                                crate::icons::close(14.)
+                                    .text_color(theme.colors.dim)
+                                    .when(close_enabled, |this| {
+                                        this.group_hover("update-close-x", |style| {
+                                            style.text_color(theme.colors.text)
+                                        })
+                                    }),
+                            )
+                            .hint("关闭"),
+                    ),
             )
             .child(
                 div()
+                    .min_h(px(21.))
                     .text_size(px(12.))
                     .text_color(theme.colors.dim)
                     .child(description),
             )
-            .child(body);
-        if show_actions {
-            card = card.child(actions);
-        }
+            .child(source_row)
+            .child(
+                div()
+                    .id("update-body-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .child(actions);
 
         div()
             .id("update-overlay")
@@ -2348,7 +2552,12 @@ impl TitleBarHost for AppShell {
     }
 
     fn request_update(&mut self, cx: &mut Context<Self>) {
+        self.update_copied = false;
         self.model.update(cx, |m, cx| m.request_update(cx));
+    }
+
+    fn update_available(&self) -> bool {
+        self.update_available
     }
 }
 
@@ -2372,7 +2581,13 @@ impl Render for AppShell {
         let export_dialog = self.model.read(cx).export_dialog.clone();
         let toast = self.model.read(cx).toast_text().cloned();
         let framing_open = self.model.read(cx).custom_framing_open;
-        let update_dialog = self.model.read(cx).update_dialog.clone();
+        let (update_open, update_dialog) = {
+            let m = self.model.read(cx);
+            (
+                m.update_open,
+                m.update_dialog.clone().unwrap_or(UpdatePhase::Idle),
+            )
+        };
         let preset_open = self.model.read(cx).preset_form.open;
         let confirm_el = confirm
             .as_ref()
@@ -2381,9 +2596,8 @@ impl Render for AppShell {
             .as_ref()
             .map(|state| self.render_export_dialog(state, cx));
         let framing_el = framing_open.then(|| self.render_custom_framing_dialog(cx));
-        let update_el = update_dialog
-            .as_ref()
-            .map(|phase| self.render_update_dialog(phase, cx));
+        let update_el = update_open
+            .then(|| self.render_update_dialog(&update_dialog, cx));
         let preset_el =
             preset_open.then(|| right_panel::preset_dialog(&self.model, &self.inputs, cx));
 
