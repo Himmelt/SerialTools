@@ -3,38 +3,43 @@
 //! **零 UI 依赖**：不得引入 `gpui` 或 `tauri`。串口 / 网络 / 帧组装 / 日志落盘 /
 //! 配置都在这里，外壳（GPUI 或 Tauri）只负责把事件投递进来、把状态渲染出去。
 //!
-//! 模块划分按领域，依赖方向单向：
+//! 模块划分按领域与目录分层，依赖方向单向：
 //!
 //! ```text
-//! registry（对外 API 面）
+//! transport/registry（对外 API 面）
 //!    ↓
-//! serial / net / io / frame / logfile / rawlog / config / codec（领域）
+//! transport/{serial,net,win_ports,local_ip} · protocol/* · logging/* · config/*（领域）
 //!    ↓
-//! event / types（内核）
+//! protocol/{event,state} · types/*（内核）
 //! ```
+//!
+//! 目录：
+//! - `config/`：配置文件位置、兼容解析与原子落盘
+//! - `transport/`：串口 / TCP / UDP 连接、端口发现与 [`registry::Registry`]
+//! - `protocol/`：断帧、编解码、十六进制、行缓冲、搜索、IO、事件
+//! - `logging/`：自动日志库、导出、录制与原始日志文件
+//! - `types/`：配置、会话、断帧、外观等数据模型
+//! - `lifecycle.rs` / `update.rs`：统一安全退出与在线更新适配
 //!
 //! 外壳只需要依赖 [`registry::Registry`] 与 [`event::CoreEvent`]。
 
-pub mod event;
-pub mod hex;
 pub mod lifecycle;
-pub mod rawlog;
-pub mod registry;
-pub mod search;
 pub mod types;
 pub mod update;
 
-mod codec;
 mod config;
-mod frame;
-mod io;
-mod lines;
-mod local_ip;
-mod logfile;
-mod net;
-mod serial;
-mod state;
-mod win_ports;
+mod logging;
+mod protocol;
+mod transport;
+
+// 对外模块与 crate 内领域模块统一从 crate 根暴露，保持原有路径与导出稳定。
+pub use logging::rawlog;
+pub use protocol::{event, hex, search};
+pub use transport::registry;
+
+pub(crate) use logging::logfile;
+pub(crate) use protocol::{codec, frame, io, lines, state};
+pub(crate) use transport::{local_ip, net, serial, win_ports};
 
 #[cfg(test)]
 mod tests;
