@@ -15,13 +15,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use serialtools_core::types::{FrameInclude, NetMode, Tab, ThemeMode};
-use serialtools_core::update::UpdateSource;
+use serialtools_core::update::{
+    releases_url, repo_url, UpdateErrorFrom, UpdateInfo, UpdatePhase, UpdateSource,
+};
+use serialtools_core::ActiveWork;
 
-use crate::components::{switch_row_cfg, HintExt as _, StButton, SwitchRow};
+use crate::components::{switch_row_cfg, switch_row_cfg_end, HintExt as _, StButton, SwitchRow};
 use crate::layout::{render_layout, ContentPage, LayoutHost, LayoutState, ResizeDrag, ResizeKind};
 use crate::model::{
     AppModel, ConfirmRequest, DragSource, ExportDialogState, ExportFlag, Page, SettingsTab,
-    UpdatePhase,
 };
 use crate::theme::DesignTheme as _;
 use crate::title_bar::{render_title_bar, TitleBarHost, TITLE_BAR_HEIGHT};
@@ -120,16 +122,16 @@ pub fn fit_bounds(desired: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pix
 
 /// 注册关闭拦截：标题栏 ✕、Alt+F4、任务栏关闭都会走到这里。
 ///
-/// - `open_count` 返回仍在连接 / 监听的会话数；`> 0` 时阻止关闭并调用 `on_intercept`，
-///   由外壳弹确认框；
-/// - 确认后外壳调用 [`AppShell::confirm_close`] 才会真正关闭；
-/// - 没有连接时调用 `on_allow`（外壳在这里落盘）并放行。
+/// - `active_work` 返回 Core 判定的活动工作（活动连接 + 未停止的录制）；
+///   非空时阻止关闭并调用 `on_intercept`，由外壳弹确认框；
+/// - 确认后外壳调用 [`AppShell::confirm_close`]（走统一的 Core 安全退出收口）才会真正关闭；
+/// - 没有活动工作时调用 `on_allow`（同样走统一收口）并放行。
 pub fn install_close_guard<V: 'static>(
     window: &Window,
     cx: &App,
     entity: &Entity<V>,
-    open_count: impl Fn(&V, &App) -> usize + 'static,
-    on_intercept: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+    active_work: impl Fn(&V, &App) -> ActiveWork + 'static,
+    on_intercept: impl Fn(&mut V, ActiveWork, &mut Window, &mut Context<V>) + 'static,
     on_allow: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) {
     let entity = entity.downgrade();
@@ -138,9 +140,9 @@ pub fn install_close_guard<V: 'static>(
             return true;
         };
         entity.update(cx, |view, cx| {
-            let open = open_count(view, cx);
-            if open > 0 {
-                on_intercept(view, open, window, cx);
+            let work = active_work(view, cx);
+            if !work.is_empty() {
+                on_intercept(view, work, window, cx);
                 false
             } else {
                 on_allow(view, window, cx);
@@ -255,8 +257,10 @@ pub struct AppShell {
     mode: ThemeMode,
     /// 是否有可用更新（标题栏更新按钮红点）
     update_available: bool,
-    /// 更新源地址刚复制完成（复制图标临时变为绿色对号）
+    update_bg_progress: Option<f32>,
+    update_hint: String,
     update_copied: bool,
+
     /// 设置页的取色器 / 滑块状态（首次打开设置页时创建）
     controls: SettingsControls,
     /// 快捷键说明弹窗是否打开
@@ -281,6 +285,8 @@ impl AppShell {
             page: Page::Session,
             mode: ThemeMode::Light,
             update_available: false,
+            update_bg_progress: None,
+            update_hint: "更新中心".to_string(),
             update_copied: false,
             controls: SettingsControls::new(),
             shortcuts_open: false,
@@ -293,22 +299,27 @@ impl AppShell {
         self.page = app.page();
         self.mode = app.settings().theme;
         self.update_available = app.has_update_available();
+        self.update_bg_progress = app.update_background_progress();
+        self.update_hint = app.update_button_hint();
     }
 
-    /// 用户确认后真正关闭窗口。
+    /// 用户确认后真正关闭窗口：走 Core 统一安全退出收口。
     pub fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, _| m.save_config_now());
-        self.model.update(cx, |m, cx| m.cancel_confirm(cx));
+        self.model.update(cx, |m, cx| {
+            /* 保存配置 + 刷写原始日志 + 结束录制区间，全部由 Core 统一完成 */
+            let _ = m.prepare_exit_now();
+            m.cancel_confirm(cx);
+        });
         window.remove_window();
         cx.quit();
     }
 
     /// 主动请求关闭（与标题栏 ✕ / Alt+F4 走同一套判定）。
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.model.read(cx).open_count();
-        if open > 0 {
+        let work = self.model.read(cx).active_work();
+        if !work.is_empty() {
             self.model.update(cx, |m, cx| {
-                m.set_confirm(ConfirmRequest::ExitApp { open_count: open }, cx)
+                m.set_confirm(ConfirmRequest::ExitApp { active: work }, cx)
             });
         } else {
             self.confirm_close(window, cx);
@@ -389,15 +400,17 @@ impl AppShell {
             window,
             &**cx,
             &cx.entity(),
-            move |_view, cx| model.read(cx).open_count(),
-            |view, open, _window, cx| {
+            move |_view, cx| model.read(cx).active_work(),
+            |view, work, _window, cx| {
                 let model = view.model.clone();
                 model.update(cx, |m, cx| {
-                    m.set_confirm(ConfirmRequest::ExitApp { open_count: open }, cx)
+                    m.set_confirm(ConfirmRequest::ExitApp { active: work }, cx)
                 });
             },
             |view, _window, cx| {
-                view.model.update(cx, |m, _| m.save_config_now());
+                view.model.update(cx, |m, _| {
+                    let _ = m.prepare_exit_now();
+                });
                 cx.quit();
             },
         );
@@ -1441,7 +1454,22 @@ impl AppShell {
             window.prevent_default();
             return;
         }
-        if self.model.read(cx).update_open
+        if self.model.read(cx).update_confirm_open
+            && ev.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            self.model.update(cx, |m, cx| m.dismiss_update_confirm(cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if self.model.read(cx).update_busy
+            && ev.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if self.model.read(cx).update_open()
             && ev.keystroke.key.eq_ignore_ascii_case("escape")
         {
             self.model.update(cx, |m, cx| m.close_update_dialog(cx));
@@ -1714,47 +1742,281 @@ impl AppShell {
             .into_any_element()
     }
 
-    /// 更新中心弹窗：更新源选择 + 检查中 / 有新版本 / 已是最新 / 下载进度 / 已下载 / 失败。
+    /// Release 发布时间：取 ISO 字符串里的日期部分。
+    fn update_date_text(iso: &str) -> String {
+        let iso = iso.trim();
+        if iso.len() >= 10 && iso.as_bytes().get(4) == Some(&b'-') {
+            iso[..10].to_string()
+        } else {
+            iso.to_string()
+        }
+    }
+
+    /// 上次检查时间 → 「刚刚 / N 分钟前 / N 小时前 / N 天前」。
+    fn update_relative_text(ts_ms: i64) -> String {
+        if ts_ms <= 0 {
+            return "从未检查".to_string();
+        }
+        let now = util::now_ms() as i64;
+        let diff = (now - ts_ms).max(0);
+        let mins = diff / 60_000;
+        if mins < 1 {
+            "刚刚".to_string()
+        } else if mins < 60 {
+            format!("{mins} 分钟前")
+        } else if mins < 1440 {
+            format!("{} 小时前", mins / 60)
+        } else {
+            format!("{} 天前", mins / 1440)
+        }
+    }
+
+    fn update_short_sha(sha: &str) -> String {
+        if sha.len() > 14 {
+            format!("{}…{}", &sha[..8], &sha[sha.len() - 4..])
+        } else {
+            sha.to_string()
+        }
+    }
+
+    /// 更新中心弹窗：更新源选择 + 空闲 / 检查中 / 有新版本 / 已是最新 / 下载 / 校验 / 已就绪 / 失败 / 已跳过。
     fn render_update_dialog(&self, phase: &UpdatePhase, cx: &mut Context<AppShell>) -> AnyElement {
         let theme = cx.design();
-        let source = self.model.read(cx).settings().update_source;
-        let source_label = source.label();
-        let source_locked = matches!(
-            phase,
-            UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. }
-        );
-        self.inputs.update_source_locked.set(source_locked);
+        let text = theme.colors.text;
+        let dim = theme.colors.dim;
+        let dim_2 = theme.colors.dim_2;
+        let hairline = theme.colors.hairline;
+        let panel = theme.colors.panel;
+        let panel_2 = theme.colors.panel_2;
+        let ctl = theme.colors.ctl;
+        let hover = theme.colors.hover;
+        let accent = theme.accent;
+        let ok = theme.colors.ok;
+        let warn = theme.colors.warn;
+        let err = theme.colors.err;
+        let ok_soft = ok.opacity(0.12);
+        let warn_soft = warn.opacity(0.12);
+        let err_soft = err.opacity(0.11);
+        let accent_soft = accent.opacity(0.13);
+        let radius = theme.metrics.radius;
+        let radius_ctl = theme.metrics.radius_ctl;
+        let radius_sm = theme.metrics.radius_sm;
 
-        let mut description = String::new();
-        let copy_url = source.repo_url().to_string();
+        let (source, auto_check, last_checked) = {
+            let m = self.model.read(cx);
+            let s = m.settings();
+            (s.update_source, s.auto_check_update, s.last_update_check_at)
+        };
+        let source_locked = phase.locked();
+        self.inputs.update_source_locked.set(source_locked);
+        let source_label = source.label();
+        let current_ver = env!("CARGO_PKG_VERSION").trim_start_matches(['v', 'V']).to_string();
+
+        let description = match phase {
+            UpdatePhase::Idle => "检查更新、查看版本说明，或切换更稳定的下载源".to_string(),
+            UpdatePhase::Checking { .. } => format!("正在从 {source_label} 检查最新版本…"),
+            UpdatePhase::Available(info) => {
+                format!("当前版本 v{}，发现新版本 v{}", info.current, info.latest)
+            }
+            UpdatePhase::Downloading { info, .. } => {
+                format!("正在下载 v{}，可关闭窗口在后台继续", info.latest)
+            }
+            UpdatePhase::Verifying { .. } => {
+                "校验下载文件的完整性，确保安装包未被篡改".to_string()
+            }
+            UpdatePhase::Ready { info, .. } => {
+                format!("新版本 v{} 已下载完成，重启后生效", info.latest)
+            }
+            UpdatePhase::Latest(info) => {
+                format!("当前版本 v{}，已是最新版本", info.current)
+            }
+            UpdatePhase::Ignored(info) => {
+                format!("已跳过 v{}，该版本不会再打扰你", info.latest)
+            }
+            UpdatePhase::Error { from, .. } => match from {
+                UpdateErrorFrom::Check => "检查更新未能完成，请查看原因后重试".to_string(),
+                _ => "更新未能完成，请查看原因后重试".to_string(),
+            },
+        };
+
+        let open_url = phase
+            .info()
+            .map(|i| i.release_url.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| releases_url(source));
+        let route_for = |info: Option<&UpdateInfo>| -> &'static str {
+            info.map(|i| i.source).unwrap_or(source).route_label()
+        };
+
+        let hint_line = |msg: String| -> AnyElement {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(11.))
+                .text_color(dim_2)
+                .child(crate::icons::info(13.).text_color(dim_2))
+                .child(msg)
+                .into_any_element()
+        };
+
+        let badge = |label: String, fg: Hsla, bg: Hsla, icon: Option<Svg>| -> AnyElement {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(21.))
+                .px(px(8.))
+                .rounded(px(999.))
+                .bg(bg)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .when_some(icon, |this, ic| this.child(ic.text_color(fg)))
+                .child(label)
+                .into_any_element()
+        };
+
+        // ── 标题栏 ──
+        let (head_bg, head_glyph): (Hsla, AnyElement) = match phase {
+            UpdatePhase::Error { .. } => (
+                err_soft,
+                crate::icons::alert(20.).text_color(err).into_any_element(),
+            ),
+            UpdatePhase::Ready { .. } | UpdatePhase::Latest(_) => (
+                ok_soft,
+                crate::icons::checkmark(20.).text_color(ok).into_any_element(),
+            ),
+            UpdatePhase::Ignored(_) => (
+                warn_soft,
+                crate::icons::alert(20.).text_color(warn).into_any_element(),
+            ),
+            _ => (
+                accent_soft,
+                crate::icons::cloud_download(20.)
+                    .text_color(accent)
+                    .into_any_element(),
+            ),
+        };
+        let m_close_x = self.model.clone();
+        let on_close_x = cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+            m_close_x.update(cx, |m, cx| m.close_update_dialog(cx));
+        });
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .px(px(18.))
+            .pt(px(16.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .w(px(36.))
+                    .h(px(36.))
+                    .flex_none()
+                    .rounded(px(11.))
+                    .bg(head_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(head_glyph),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child("更新中心"),
+                    )
+                    .child(
+                        div()
+                            .min_h(px(19.))
+                            .text_size(px(12.))
+                            .text_color(dim)
+                            .child(description.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("update-close-x")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(dim)
+                    .hover(|style| style.bg(hover).text_color(text))
+                    .on_click(on_close_x)
+                    .child(crate::icons::close(15.).text_color(dim)),
+            );
+
+        // ── 更新源：自动 / GitHub / AtomGit + 仓库地址 + 复制 ──
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(3.))
+            .flex_none()
+            .rounded(radius_sm)
+            .bg(ctl);
+        for s in UpdateSource::ALL {
+            let active = s == source;
+            let m_src = self.model.clone();
+            let on_tab = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.update_copied = false;
+                m_src.update(cx, |m, cx| m.set_update_source(s, cx));
+            });
+            tabs = tabs.child(
+                div()
+                    .id(ElementId::Name(format!("update-src-tab-{}", s.id()).into()))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(if active { text } else { dim })
+                    .when(active, |d| {
+                        d.bg(panel).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!active, |d| d.hover(|style| style.text_color(text)))
+                    .when(source_locked, |d| d.opacity(0.45))
+                    .when(!source_locked, |d| {
+                        d.cursor(CursorStyle::PointingHand).on_click(on_tab)
+                    })
+                    .child(s.label()),
+            );
+        }
+        let copy_url = repo_url(source);
+        let copied = self.update_copied;
         let on_copy = cx.listener(move |this, _: &ClickEvent, _window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
             this.update_copied = true;
             cx.notify();
             this.model.update(cx, |m, cx| m.toast("已复制更新源地址", cx));
         });
-        let open_release = move || {
-            let url = source.releases_url();
-            StButton::new("update-open-release")
-                .label("打开下载页")
-                .on_click(move |_, _, cx| cx.open_url(url))
-        };
-        let source_field = div()
-            .flex()
-            .flex_row()
-            .items_center()
+        let source_box = div()
+            .flex_1()
+            .min_w(px(0.))
             .h(px(36.))
-            .rounded(theme.metrics.radius_ctl)
-            .bg(theme.colors.panel_2)
+            .flex()
+            .items_center()
+            .rounded(radius_ctl)
+            .bg(panel_2)
             .border_1()
-            .border_color(theme.colors.hairline)
-            .child(
-                div()
-                    .w(px(112.))
-                    .h_full()
-                    .flex_none()
-                    .child(self.inputs.update_source.clone()),
-            )
+            .border_color(hairline)
+            .overflow_hidden()
+            .child(tabs)
             .child(
                 div()
                     .flex_1()
@@ -1763,18 +2025,18 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .border_l_1()
-                    .border_color(theme.colors.hairline)
+                    .border_color(hairline)
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .px(px(10.))
-                            .text_size(px(11.5))
-                            .text_color(theme.colors.dim)
+                            .text_size(px(11.))
+                            .text_color(dim)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(source.repo_url().to_string()),
+                            .child(repo_url(source)),
                     )
                     .child(
                         div()
@@ -1787,289 +2049,1027 @@ impl AppShell {
                             .items_center()
                             .justify_center()
                             .border_l_1()
-                            .border_color(theme.colors.hairline)
+                            .border_color(hairline)
                             .cursor(CursorStyle::PointingHand)
-                            .text_color(theme.colors.dim)
-                            .hover(|style| {
-                                style.bg(theme.colors.hover).text_color(theme.colors.text)
-                            })
+                            .text_color(dim)
+                            .hover(|style| style.bg(hover).text_color(text))
                             .on_click(on_copy)
-                            .child(if self.update_copied {
+                            .child(if copied {
                                 crate::icons::checkmark(16.)
                                     .text_color(rgb(0x16a34a))
+                                    .into_any_element()
                             } else {
-                                crate::icons::copy(16.)
-                                    .text_color(theme.colors.dim)
-                                    .group_hover("update-source-copy", |style| {
-                                        style.text_color(theme.colors.text)
-                                    })
+                                crate::icons::copy(16.) .text_color(dim).into_any_element()
                             })
-                            .hint(if self.update_copied {
-                                "已复制"
-                            } else {
-                                "复制更新源地址"
-                            }),
+                            .hint(if copied { "已复制" } else { "复制仓库地址" }),
                     ),
             );
         let source_row = div()
             .flex()
-            .flex_row()
+            .flex_col()
+            .gap(px(5.))
+            .px(px(18.))
+            .pb(px(12.))
+            .child(div().text_size(px(11.)).text_color(dim).child("更新源"))
+            .child(source_box);
+
+        // ── 主体 ──
+        let mut body = div().flex().flex_col().gap(px(10.)).w_full();
+        let mut actions = div()
+            .flex()
             .items_center()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(13.))
-                    .text_color(theme.colors.text)
-                    .child("更新源"),
-            )
-            .child(source_field.flex_1().min_w(px(0.)));
-        let mut body = div().flex().flex_col().gap(px(10.));
-        let mut actions = div().flex().justify_end().gap(px(8.)).p(px(2.)).min_h(px(28.));
+            .gap(px(8.))
+            .px(px(18.))
+            .pt(px(8.))
+            .pb(px(16.))
+            .min_h(px(58.));
+        let mut note = String::new();
+
+        // 小工具：生成打开 Release 按钮（每次调用独立闭包）
+        let m_open_btn = |url: String| -> StButton {
+            StButton::new("update-open-release")
+                .small()
+                .ghost()
+                .label("打开下载页")
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        };
 
         match phase {
             UpdatePhase::Idle => {
+                let overview_card = |k: &str, v: String, sub: String| -> AnyElement {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .p(px(11.))
+                        .rounded(radius_ctl)
+                        .bg(panel_2)
+                        .border_1()
+                        .border_color(hairline)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(10.5)).text_color(dim).child(k.to_string()))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text)
+                                .child(v),
+                        )
+                        .child(div().text_size(px(11.)).text_color(dim).child(sub))
+                        .into_any_element()
+                };
+                let m_auto = self.model.clone();
+                let auto_row = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(9.))
+                    .rounded(radius_ctl)
+                    .border_1()
+                    .border_color(hairline)
+                    .child(switch_row_cfg_end(
+                        SwitchRow {
+                            id: ElementId::Name("update-auto-check".into()),
+                            label: "启动时自动检查更新".into(),
+                            checked: auto_check,
+                            disabled: false,
+                            label_width: None,
+                            tip: None,
+                        },
+                        cx,
+                        move |_v, _window, cx| {
+                            m_auto.update(cx, |m, cx| m.toggle_auto_check_update(cx));
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(dim)
+                            .child("发现新版本时在标题栏显示红点，不打扰当前工作"),
+                    );
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .child(overview_card(
+                                "当前版本",
+                                format!("v{current_ver}"),
+                                "稳定版 · Windows x64 · GPUI 原生版".into(),
+                            ))
+                            .child(overview_card(
+                                "上次检查",
+                                AppShell::update_relative_text(last_checked),
+                                if auto_check {
+                                    "启动时将自动检查".into()
+                                } else {
+                                    "已关闭自动检查".into()
+                                },
+                            )),
+                    )
+                    .child(auto_row)
+                    .child(hint_line("下载前不会占用网络，真正的下载由你手动确认。".into()));
+
                 let m_check = self.model.clone();
                 actions = actions
+                    .child(div().flex_1())
+                    .child(m_open_btn(open_url.clone()))
                     .child(
                         StButton::new("update-check")
+                            .small()
                             .primary()
                             .label("检查更新")
                             .on_click(move |_, _, cx| {
                                 m_check.update(cx, |m, cx| m.check_update_now(cx));
                             }),
-                    )
-                    .child(open_release());
+                    );
             }
-            UpdatePhase::Checking => {
-                description = format!("正在从 {source_label} 检查最新版本…");
-                body = body.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.colors.dim)
-                        .child(format!("正在连接 {source_label}…")),
-                );
+            UpdatePhase::Checking { .. } => {
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .pt(px(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .text_size(px(12.5))
+                                    .text_color(dim)
+                                    .child(crate::icons::refresh(16.).text_color(accent))
+                                    .child(format!(
+                                        "正在连接 {source_label}，获取最新 Release 信息…"
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w(px(360.))
+                                    .h(px(11.))
+                                    .rounded(px(6.))
+                                    .bg(ctl),
+                            )
+                            .child(
+                                div()
+                                    .w(px(440.))
+                                    .h(px(11.))
+                                    .rounded(px(6.))
+                                    .bg(ctl),
+                            )
+                            .child(
+                                div()
+                                    .w(px(270.))
+                                    .h(px(11.))
+                                    .rounded(px(6.))
+                                    .bg(ctl),
+                            )
+                            .child(hint_line("通常几秒内完成，检查期间可以关闭窗口。".into())),
+                    );
                 actions = actions
+                    .child(div().flex_1())
+                    .child(m_open_btn(open_url.clone()))
                     .child(
                         StButton::new("update-check")
+                            .small()
                             .primary()
                             .disabled(true)
                             .label("检查中…"),
-                    )
-                    .child(open_release());
+                    );
             }
             UpdatePhase::Available(info) => {
-                description = format!("当前版本 v{}，发现新版本 v{}。", info.current, info.latest);
-                let notes = if info.notes.trim().is_empty() {
-                    "暂无更新说明".to_string()
-                } else {
-                    info.notes.trim().to_string()
+                let has_asset = info.has_asset();
+                let ver_box = |k: &str, v: String, is_new: bool| -> AnyElement {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(radius_ctl)
+                        .bg(if is_new { panel } else { panel_2 })
+                        .border_1()
+                        .border_color(if is_new { accent.opacity(0.45) } else { hairline })
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(10.5)).text_color(dim).child(k.to_string()))
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if is_new { accent } else { text })
+                                .child(v),
+                        )
+                        .into_any_element()
                 };
+                let notes_text = info.notes.trim();
                 let mut notes_box = div()
                     .id("update-notes")
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .max_h(px(240.))
+                    .max_h(px(170.))
                     .overflow_y_scroll()
-                    .p(px(8.))
-                    .rounded(theme.metrics.radius_ctl)
-                    .bg(theme.colors.ctl)
+                    .p(px(10.))
+                    .rounded(radius_ctl)
+                    .bg(panel_2)
+                    .border_1()
+                    .border_color(hairline)
                     .text_size(px(12.))
-                    .text_color(theme.colors.dim);
-                for line in notes.lines() {
-                    notes_box = notes_box.child(div().child(line.to_string()));
+                    .text_color(dim);
+                if notes_text.is_empty() {
+                    notes_box = notes_box.child("暂无更新说明");
+                } else {
+                    for raw in notes_text.lines() {
+                        let line = raw.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if let Some(h) = line.strip_prefix("## ") {
+                            notes_box = notes_box.child(
+                                div()
+                                    .mt(px(3.))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child(h.to_string()),
+                            );
+                        } else if let Some(h) = line.strip_prefix("### ") {
+                            notes_box = notes_box.child(
+                                div()
+                                    .mt(px(2.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child(h.to_string()),
+                            );
+                        } else if let Some(item) = line.strip_prefix("- ") {
+                            notes_box = notes_box.child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.))
+                                    .child(div().text_color(dim_2).child("•"))
+                                    .child(div().flex_1().min_w(px(0.)).child(item.to_string())),
+                            );
+                        } else {
+                            notes_box = notes_box.child(div().child(line.to_string()));
+                        }
+                    }
                 }
-                body = body.child(notes_box);
-                let m_check = self.model.clone();
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(ver_box("当前版本", format!("v{}", info.current), false))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(16.))
+                                    .text_color(dim_2)
+                                    .child("→"),
+                            )
+                            .child(ver_box("最新版本", format!("v{}", info.latest), true)),
+                    )
+                    .child(notes_box);
+                if !has_asset {
+                    let card = div()
+                        .flex()
+                        .gap(px(10.))
+                        .p(px(12.))
+                        .rounded(radius_ctl)
+                        .bg(warn_soft)
+                        .border_1()
+                        .border_color(warn.opacity(0.35))
+                        .child(
+                            div()
+                                .w(px(32.))
+                                .h(px(32.))
+                                .flex_none()
+                                .rounded(px(9.))
+                                .bg(panel)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::alert(17.).text_color(warn)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(text)
+                                        .child(format!("v{} 暂无可下载安装包", info.latest)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(dim)
+                                        .child("该 Release 未提供当前外壳（Windows x64）对应的安装包，可前往 Release 页面查看其他版本或手动下载。"),
+                                ),
+                        );
+                    body = body.child(card);
+                }
+                let published = AppShell::update_date_text(&info.published_at);
+                let mut meta = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .flex_wrap()
+                    .text_size(px(11.5))
+                    .text_color(dim);
+                if has_asset {
+                    meta = meta.child(badge(
+                        format!("{:.1} MB", info.size as f64 / 1048576.0),
+                        accent,
+                        accent_soft,
+                        Some(crate::icons::arrow_download(12.)),
+                    ));
+                }
+                if !published.is_empty() {
+                    meta = meta.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(crate::icons::shield_check(13.).text_color(dim_2))
+                            .child(format!("{published} 发布")),
+                    );
+                }
+                meta = meta
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(crate::icons::shield_check(13.).text_color(dim_2))
+                            .child("SHA-256 校验"),
+                    )
+                    .child(badge(
+                        route_for(Some(info)).to_string(),
+                        ok,
+                        ok_soft,
+                        Some(crate::icons::checkmark(12.)),
+                    ));
+                body = body.child(meta);
+
+                note = if has_asset {
+                    "替换采用同目录暂存 + 原子替换，失败不破坏当前版本".to_string()
+                } else {
+                    String::new()
+                };
+                let m_ignore = self.model.clone();
                 let m_download = self.model.clone();
                 actions = actions
                     .child(
-                        StButton::new("update-check")
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.))
+                            .text_color(dim)
+                            .child(note.clone()),
+                    )
+                    .child(
+                        StButton::new("update-ignore")
+                            .small()
                             .ghost()
-                            .label("检查更新")
+                            .label("跳过此版本")
                             .on_click(move |_, _, cx| {
-                                m_check.update(cx, |m, cx| m.check_update_now(cx));
+                                m_ignore.update(cx, |m, cx| m.ignore_update(cx));
                             }),
                     )
-                    .child(open_release())
+                    .child(m_open_btn(open_url.clone()))
                     .child(
                         StButton::new("update-download")
+                            .small()
                             .primary()
-                            .label("下载并更新")
+                            .disabled(!has_asset)
+                            .label("下载更新")
                             .on_click(move |_, _, cx| {
                                 m_download.update(cx, |m, cx| m.start_update_download(cx));
                             }),
                     );
-            }
-            UpdatePhase::Latest(info) => {
-                description = format!("当前版本 v{}，已是最新版本。", info.current);
-                let m_check = self.model.clone();
-                actions = actions
-                    .child(
-                        StButton::new("update-check")
-                            .primary()
-                            .label("检查更新")
-                            .on_click(move |_, _, cx| {
-                                m_check.update(cx, |m, cx| m.check_update_now(cx));
-                            }),
-                    )
-                    .child(open_release());
             }
             UpdatePhase::Downloading {
                 info,
                 downloaded,
                 total,
             } => {
-                description = format!(
-                    "正在下载 v{}，下载完成后可选择立即重启应用更新。",
-                    info.latest
-                );
                 let total = if *total > 0 { *total } else { info.size };
                 let pct = if total > 0 {
-                    (*downloaded * 100 / total).min(100) as f32
+                    ((*downloaded as f64 / total as f64) * 100.0).min(100.0)
                 } else {
                     0.0
                 };
-                let bar_w = (446.0 * pct / 100.0).max(0.0);
-                let progress_text = if total > 0 {
-                    format!(
-                        "{:.0}%（{:.1} / {:.1} MB）",
-                        pct,
-                        *downloaded as f64 / 1048576.0,
-                        total as f64 / 1048576.0
-                    )
+                let elapsed = self
+                    .model
+                    .read(cx)
+                    .update_started_at
+                    .map(|t| t.elapsed().as_secs_f32())
+                    .unwrap_or(0.2)
+                    .max(0.2);
+                let speed = *downloaded as f64 / elapsed as f64;
+                let eta = if speed > 0.0 && total > 0 {
+                    ((total.saturating_sub(*downloaded)) as f64 / speed).ceil() as u64
                 } else {
-                    format!("已下载 {:.1} MB", *downloaded as f64 / 1048576.0)
+                    0
                 };
-                body = body
+                let bar_w = (556.0_f64 * pct / 100.0).max(0.0) as f32;
+                let cancelling = self.model.read(cx).update_cancelling();
+                let progress_card = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(14.))
+                    .rounded(radius_ctl)
+                    .bg(panel_2)
+                    .border_1()
+                    .border_color(hairline)
                     .child(
                         div()
-                            .h(px(6.))
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(dim)
+                                            .child(format!("正在下载 v{}", info.latest)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(dim)
+                                            .child(format!(
+                                                "{:.1} MB / {:.1} MB",
+                                                *downloaded as f64 / 1048576.0,
+                                                total as f64 / 1048576.0
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child(format!("{pct:.0}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(7.))
                             .w_full()
                             .rounded(px(999.))
-                            .bg(theme.colors.ctl)
+                            .bg(ctl)
                             .overflow_hidden()
                             .child(
                                 div()
                                     .h_full()
                                     .w(px(bar_w))
                                     .rounded(px(999.))
-                                    .bg(theme.accent),
+                                    .bg(accent),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(theme.colors.dim)
-                            .child(progress_text),
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .flex_wrap()
+                            .text_size(px(11.5))
+                            .text_color(dim)
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .child("速度")
+                                    .child(
+                                        div()
+                                            .text_color(text)
+                                            .child(format!("{:.2} MB/s", speed / 1048576.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .child("剩余")
+                                    .child(
+                                        div()
+                                            .text_color(text)
+                                            .child(format!("{eta} 秒")),
+                                    ),
+                            )
+                            .child(badge(
+                                route_for(Some(info)).to_string(),
+                                ok,
+                                ok_soft,
+                                None,
+                            )),
+                    );
+                body = body
+                    .child(progress_card)
+                    .child(hint_line(
+                        "关闭窗口后下载会在后台继续，图标上会显示进度环。".into(),
+                    ))
+                    .child(hint_line(
+                        "下载完成后会自动校验 SHA-256，再允许重启安装。".into(),
+                    ));
+                let m_cancel = self.model.clone();
+                let m_bg = self.model.clone();
+                actions = actions
+                    .child(div().flex_1())
+                    .child(
+                        StButton::new("update-cancel-download")
+                            .small()
+                            .ghost()
+                            .disabled(cancelling)
+                            .label(if cancelling { "正在取消…" } else { "取消下载" })
+                            .on_click(move |_, _, cx| {
+                                m_cancel.update(cx, |m, cx| m.cancel_update_download(cx));
+                            }),
+                    )
+                    .child(
+                        StButton::new("update-bg-continue")
+                            .small()
+                            .primary()
+                            .label("后台继续")
+                            .on_click(move |_, _, cx| {
+                                m_bg.update(cx, |m, cx| m.close_update_dialog(cx));
+                            }),
                     );
             }
-            UpdatePhase::Ready { info, .. } => {
-                description = format!("新版本 v{} 已下载完成，重启应用后生效。", info.latest);
-                body = body.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.colors.dim)
-                        .child(format!("当前版本 v{} → v{}", info.current, info.latest)),
-                );
-                let on_restart = cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.restart_for_update(window, cx)
-                });
+            UpdatePhase::Verifying { info } => {
+                let cancelling = self.model.read(cx).update_cancelling();
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .p(px(14.))
+                            .rounded(radius_ctl)
+                            .bg(panel_2)
+                            .border_1()
+                            .border_color(hairline)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .justify_between()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(dim)
+                                                    .child("下载完成，正在校验完整性"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(dim)
+                                                    .child(format!(
+                                                        "v{} · {:.1} MB",
+                                                        info.latest,
+                                                        info.size as f64 / 1048576.0
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text)
+                                            .child("SHA-256"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .h(px(7.))
+                                    .w_full()
+                                    .rounded(px(999.))
+                                    .bg(ctl)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(px(356.))
+                                            .rounded(px(999.))
+                                            .bg(accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(14.))
+                                    .flex_wrap()
+                                    .text_size(px(11.5))
+                                    .text_color(dim)
+                                    .child("正在比对发布页提供的校验值…")
+                                    .child(badge("校验中".into(), ok, ok_soft, None)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .text_size(px(12.5))
+                            .text_color(dim)
+                            .child(crate::icons::refresh(16.).text_color(accent))
+                            .child("通常只需要 1 秒，校验通过后即可重启安装。"),
+                    );
+                let m_cancel = self.model.clone();
                 actions = actions
-                    .child(open_release())
+                    .child(div().flex_1())
+                    .child(
+                        StButton::new("update-cancel-verify")
+                            .small()
+                            .ghost()
+                            .disabled(cancelling)
+                            .label(if cancelling { "正在取消…" } else { "取消" })
+                            .on_click(move |_, _, cx| {
+                                m_cancel.update(cx, |m, cx| m.cancel_update_download(cx));
+                            }),
+                    )
+                    .child(
+                        StButton::new("update-verifying")
+                            .small()
+                            .primary()
+                            .disabled(true)
+                            .label("校验中…"),
+                    );
+            }
+            UpdatePhase::Ready { info, sha256, .. } => {
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .p(px(12.))
+                            .rounded(radius_ctl)
+                            .bg(ok_soft)
+                            .border_1()
+                            .border_color(ok.opacity(0.28))
+                            .child(
+                                div()
+                                    .w(px(38.))
+                                    .h(px(38.))
+                                    .flex_none()
+                                    .rounded(px(10.))
+                                    .bg(panel)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::icons::checkmark(20.).text_color(ok)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text)
+                                            .child(format!("v{} 已下载并通过校验", info.latest)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(dim)
+                                            .child(format!(
+                                                "当前版本 v{} → v{} · 重启后自动生效",
+                                                info.current, info.latest
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(9.))
+                            .bg(panel_2)
+                            .border_1()
+                            .border_color(hairline)
+                            .text_size(px(11.))
+                            .text_color(dim)
+                            .child(crate::icons::checkmark(14.).text_color(ok))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(format!(
+                                        "SHA-256 {} 与发布页一致",
+                                        AppShell::update_short_sha(sha256)
+                                    )),
+                            ),
+                    )
+                    .child(hint_line(
+                        "重启前会保存配置并刷写日志；替换采用同目录暂存 + 原子替换。".into(),
+                    ));
+                note = "安装包已缓存在应用数据目录".to_string();
+                let m_restart = self.model.clone();
+                let m_later = self.model.clone();
+                actions = actions
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.))
+                            .text_color(dim)
+                            .child(note.clone()),
+                    )
+                    .child(m_open_btn(open_url.clone()))
+                    .child(
+                        StButton::new("update-later")
+                            .small()
+                            .ghost()
+                            .label("稍后再说")
+                            .on_click(move |_, _, cx| {
+                                m_later.update(cx, |m, cx| m.close_update_dialog(cx));
+                            }),
+                    )
                     .child(
                         StButton::new("update-restart")
+                            .small()
                             .primary()
-                            .label("立即重启")
-                            .on_click(on_restart),
+                            .label("立即重启更新")
+                            .on_click(move |_, _, cx| {
+                                m_restart.update(cx, |m, cx| m.request_update_restart(cx));
+                            }),
                     );
             }
-            UpdatePhase::Error(_message) => {
-                // 失败时不显示错误文字，保留说明区的空白间隙
+            UpdatePhase::Latest(info) => {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .py(px(10.))
+                        .child(
+                            div()
+                                .w(px(52.))
+                                .h(px(52.))
+                                .rounded(px(999.))
+                                .bg(ok_soft)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::checkmark(24.).text_color(ok)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text)
+                                .child("当前已是最新版本"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(430.))
+                                .text_center()
+                                .text_size(px(12.))
+                                .text_color(dim)
+                                .child(format!(
+                                    "你正在使用 v{}。启动时会自动检查新版本，也可以随时手动检查。",
+                                    info.current
+                                )),
+                        )
+                        .child(badge(
+                            route_for(Some(info)).to_string(),
+                            ok,
+                            ok_soft,
+                            Some(crate::icons::checkmark(12.)),
+                        )),
+                );
                 let m_check = self.model.clone();
                 actions = actions
+                    .child(div().flex_1())
+                    .child(m_open_btn(open_url.clone()))
                     .child(
                         StButton::new("update-check")
+                            .small()
                             .primary()
-                            .label("检查更新")
+                            .label("重新检查")
                             .on_click(move |_, _, cx| {
                                 m_check.update(cx, |m, cx| m.check_update_now(cx));
                             }),
+                    );
+            }
+            UpdatePhase::Ignored(info) => {
+                let m_restore = self.model.clone();
+                let m_restore_body = self.model.clone();
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .py(px(10.))
+                        .child(
+                            div()
+                                .w(px(52.))
+                                .h(px(52.))
+                                .rounded(px(999.))
+                                .bg(warn_soft)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::alert(24.).text_color(warn)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text)
+                                .child(format!("已跳过 v{}", info.latest)),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(430.))
+                                .text_center()
+                                .text_size(px(12.))
+                                .text_color(dim)
+                                .child("在该版本之后的新版本发布前，启动检查不会再提示这次更新。随时可以在这里恢复提醒。"),
+                        )
+                        .child(
+                            StButton::new("update-restore-inline")
+                                .small()
+                                .label("恢复提醒")
+                                .on_click(move |_, _, cx| {
+                                    m_restore_body.update(cx, |m, cx| m.restore_ignored_update(cx));
+                                }),
+                        ),
+                );
+                actions = actions
+                    .child(div().flex_1())
+                    .child(m_open_btn(open_url.clone()))
+                    .child(
+                        StButton::new("update-restore")
+                            .small()
+                            .primary()
+                            .label("查看此版本")
+                            .on_click(move |_, _, cx| {
+                                m_restore.update(cx, |m, cx| m.restore_ignored_update(cx));
+                            }),
+                    );
+            }
+            UpdatePhase::Error { message, from } => {
+                let m_retry = self.model.clone();
+                let switch_target = if source == UpdateSource::GitHub {
+                    UpdateSource::AtomGit
+                } else {
+                    UpdateSource::GitHub
+                };
+                let m_switch = self.model.clone();
+                let switch_label = format!("改用 {}", switch_target.label());
+                let tips = ["检查网络连接", "尝试切换更新源", "稍后重试"];
+                let mut tip_row = div().flex().gap(px(6.)).flex_wrap().mt(px(2.));
+                for tip in tips {
+                    tip_row = tip_row.child(
+                        div()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .bg(panel)
+                            .border_1()
+                            .border_color(hairline)
+                            .text_size(px(10.5))
+                            .text_color(dim)
+                            .child(tip),
+                    );
+                }
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .p(px(12.))
+                            .rounded(radius_ctl)
+                            .bg(err_soft)
+                            .border_1()
+                            .border_color(err.opacity(0.3))
+                            .child(
+                                div()
+                                    .w(px(32.))
+                                    .h(px(32.))
+                                    .flex_none()
+                                    .rounded(px(9.))
+                                    .bg(panel)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::icons::alert(17.).text_color(err)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text)
+                                            .child(match from {
+                                                UpdateErrorFrom::Check => "检查更新失败",
+                                                UpdateErrorFrom::Download => "下载更新失败",
+                                                UpdateErrorFrom::Install => "安装更新失败",
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(dim)
+                                            .child(if message.is_empty() {
+                                                "获取最新版本失败：连接超时".to_string()
+                                            } else {
+                                                message.clone()
+                                            }),
+                                    )
+                                    .child(tip_row),
+                            ),
                     )
-                    .child(open_release());
+                    .child(hint_line(format!(
+                        "当前选中的是 {source_label}；也可以手动改用 {} 后重试。",
+                        switch_target.label()
+                    )));
+                actions = actions
+                    .child(div().flex_1())
+                    .child(m_open_btn(open_url.clone()))
+                    .child(
+                        StButton::new("update-switch-source")
+                            .small()
+                            .label(switch_label)
+                            .on_click(move |_, _, cx| {
+                                m_switch.update(cx, |m, cx| m.set_update_source(switch_target, cx));
+                            }),
+                    )
+                    .child(
+                        StButton::new("update-retry")
+                            .small()
+                            .primary()
+                            .label("重试")
+                            .on_click(move |_, _, cx| {
+                                m_retry.update(cx, |m, cx| m.check_update_now(cx));
+                            }),
+                    );
             }
         }
+        let _ = &mut note;
 
-        let close_enabled = !matches!(phase, UpdatePhase::Downloading { .. });
-        let m_close_x = self.model.clone();
-        let on_close_x = cx.listener(move |_this, _: &ClickEvent, _window, cx| {
-            m_close_x.update(cx, |m, cx| m.close_update_dialog(cx));
-        });
         let card = div()
             .id("update-card")
             .occlude()
-            .w(px(580.))
-            .h(px(420.))
+            .w(px(620.))
+            .h(px(500.))
+            .max_h(px(560.))
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .rounded(theme.metrics.radius)
-            .bg(theme.colors.panel)
+            .rounded(radius)
+            .bg(panel)
             .border_1()
-            .border_color(theme.colors.hairline)
+            .border_color(hairline)
             .shadow(theme.pop_shadows())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.colors.text)
-                            .child("更新中心"),
-                    )
-                    .child(
-                        div()
-                            .id("update-close-x")
-                            .group("update-close-x")
-                            .w(px(24.))
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.metrics.radius_sm)
-                            .text_color(theme.colors.dim)
-                            .when(close_enabled, |this| {
-                                this.cursor(CursorStyle::PointingHand)
-                                    .hover(|style| {
-                                        style.bg(theme.colors.hover).text_color(theme.colors.text)
-                                    })
-                                    .on_click(on_close_x)
-                            })
-                            .when(!close_enabled, |this| this.opacity(0.4))
-                            .child(
-                                crate::icons::close(14.)
-                                    .text_color(theme.colors.dim)
-                                    .when(close_enabled, |this| {
-                                        this.group_hover("update-close-x", |style| {
-                                            style.text_color(theme.colors.text)
-                                        })
-                                    }),
-                            )
-                            .hint("关闭"),
-                    ),
-            )
-            .child(
-                div()
-                    .min_h(px(21.))
-                    .text_size(px(12.))
-                    .text_color(theme.colors.dim)
-                    .child(description),
-            )
+            .child(head)
             .child(source_row)
             .child(
                 div()
@@ -2077,6 +3077,8 @@ impl AppShell {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .px(px(18.))
+                    .pb(px(8.))
                     .child(body),
             )
             .child(actions);
@@ -2094,21 +3096,387 @@ impl AppShell {
             .into_any_element()
     }
 
-    /// 保存配置后启动替换助手，并退出当前进程。
-    fn restart_for_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.model.read(cx).update_ready_path() else {
-            return;
-        };
-        self.model.update(cx, |m, _| m.save_config_now());
-        match serialtools_core::update::apply_update_and_restart(std::path::Path::new(&path)) {
-            Ok(()) => {
-                window.remove_window();
-                cx.quit();
-            }
-            Err(e) => self.model.update(cx, |m, cx| {
-                m.update_restart_failed(format!("重启更新失败：{e}"), cx)
-            }),
+    /// 重启前确认：列出活动连接与录制任务，确认后先保存再替换。
+    fn render_update_confirm(&self, cx: &mut Context<AppShell>) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        if !model.update_confirm_open {
+            return None;
         }
+        let UpdatePhase::Ready { info, .. } = model.update_phase().clone() else {
+            return None;
+        };
+        /* 活动工作统一来自 Core，不再由 UI 会话列表自行推导 */
+        let work = model.active_work();
+        let mut items: Vec<(String, String, String, bool)> = Vec::new();
+        for c in &work.connections {
+            let kind = match c.kind.as_str() {
+                "serial" => "串口连接",
+                "tcp-client" => "TCP 客户端",
+                "tcp-server" => "TCP 服务端",
+                "udp" => "UDP 会话",
+                _ => "连接",
+            };
+            items.push((
+                kind.to_string(),
+                c.label.clone(),
+                if c.waiting { "监听中".to_string() } else { String::new() },
+                false,
+            ));
+        }
+        for r in &work.recordings {
+            let name = std::path::Path::new(&r.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| r.path.clone());
+            items.push((
+                "录制任务".to_string(),
+                name,
+                if r.paused { "已暂停".to_string() } else { "录制中".to_string() },
+                true,
+            ));
+        }
+        let theme = cx.design();
+        let text = theme.colors.text;
+        let dim = theme.colors.dim;
+        let hairline = theme.colors.hairline;
+        let panel = theme.colors.panel;
+        let panel_2 = theme.colors.panel_2;
+        let warn = theme.colors.warn;
+        let warn_soft = warn.opacity(0.12);
+        let radius = theme.metrics.radius;
+
+        let m_dismiss = self.model.clone();
+        let on_x = cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+            m_dismiss.update(cx, |m, cx| m.dismiss_update_confirm(cx));
+        });
+        let mut conns = div().id("update-conn-list").flex().flex_col().gap(px(6.)).max_h(px(150.)).overflow_y_scroll();
+        for (kind, label, state, recording) in items {
+            conns = conns.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(9.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(panel_2)
+                    .border_1()
+                    .border_color(hairline)
+                    .text_size(px(11.5))
+                    .text_color(dim)
+                    .child(div().w(px(7.)).h(px(7.)).rounded(px(3.5)).bg(if recording { warn } else { theme.colors.ok }).flex_none())
+                    .child(div().child(kind).child(" "))
+                    .child(div().text_color(text).child(label))
+                    .when(!state.is_empty(), |d| {
+                        d.child(div().text_color(if recording { warn } else { dim }).child(format!("· {state}")))
+                    }),
+            );
+        }
+        let m_cancel = self.model.clone();
+        let on_cancel = cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+            m_cancel.update(cx, |m, cx| m.dismiss_update_confirm(cx));
+        });
+        let m_ok = self.model.clone();
+        let on_ok = cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+            m_ok.update(cx, |m, cx| m.confirm_update_restart(cx));
+        });
+
+        let card = div()
+            .id("update-confirm-card")
+            .occlude()
+            .w(px(440.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .rounded(radius)
+            .bg(panel)
+            .border_1()
+            .border_color(hairline)
+            .shadow(theme.pop_shadows())
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(11.))
+                    .px(px(18.))
+                    .pt(px(16.))
+                    .pb(px(8.))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(36.))
+                            .flex_none()
+                            .rounded(px(11.))
+                            .bg(warn_soft)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::icons::alert(20.).text_color(warn)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child("重启前确认"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(dim)
+                                    .child("检测到仍在进行的会话，确认后将先安全保存数据"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("update-confirm-x")
+                            .w(px(28.))
+                            .h(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(theme.colors.hover).text_color(text))
+                            .on_click(on_x)
+                            .child(crate::icons::close(15.).text_color(dim)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .px(px(18.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .p(px(11.))
+                            .rounded(px(11.))
+                            .bg(warn_soft)
+                            .border_1()
+                            .border_color(warn.opacity(0.35))
+                            .child(crate::icons::info(18.).text_color(warn))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text)
+                                            .child("重启会断开当前连接并结束录制"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(dim)
+                                            .child(format!(
+                                                "SerialTools 会先保存配置、刷写原始日志与录制文件，再替换程序并重启为 v{}。已接收的数据不会丢失。",
+                                                info.latest
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(conns),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .px(px(18.))
+                    .pt(px(8.))
+                    .pb(px(16.))
+                    .child(
+                        StButton::new("update-confirm-cancel")
+                            .small()
+                            .ghost()
+                            .label("返回")
+                            .on_click(on_cancel),
+                    )
+                    .child(
+                        StButton::new("update-confirm-ok")
+                            .small()
+                            .primary()
+                            .label("保存并重启更新")
+                            .on_click(on_ok),
+                    ),
+            );
+
+        Some(
+            div()
+                .id("update-confirm-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.colors.overlay)
+                .occlude()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// 安装进度浮层：五步进度（预检 → 收口数据 → 暂存 → 原子替换 → 启动新版本）。
+    fn render_update_busy(&self, cx: &mut Context<AppShell>) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        if !model.update_busy {
+            return None;
+        }
+        let theme = cx.design();
+        let text = theme.colors.text;
+        let dim = theme.colors.dim;
+        let hairline = theme.colors.hairline;
+        let panel = theme.colors.panel;
+        let accent = theme.accent;
+        let ok = theme.colors.ok;
+        let radius = theme.metrics.radius;
+
+        let step = model.update_install_step;
+        let labels = [
+            "预检更新文件与目标目录权限".to_string(),
+            "保存配置、刷写原始日志与录制文件".to_string(),
+            "把新版本暂存到程序同目录".to_string(),
+            "原子替换程序文件".to_string(),
+            format!("启动新版本 v{}", model.update_install_to),
+        ];
+        let mut steps = div().flex().flex_col().gap(px(1.));
+        for (i, label) in labels.iter().enumerate() {
+            let done = i < step;
+            let active = i == step;
+            let fg = if done || active { text } else { dim };
+            let dot = if done {
+                div()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .flex_none()
+                    .rounded(px(999.))
+                    .bg(ok.opacity(0.12))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::checkmark(12.).text_color(ok))
+                    .into_any_element()
+            } else if active {
+                div()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .flex_none()
+                    .rounded(px(999.))
+                    .border_1()
+                    .border_color(accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::refresh(12.).text_color(accent))
+                    .into_any_element()
+            } else {
+                div()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .flex_none()
+                    .rounded(px(999.))
+                    .border_1()
+                    .border_color(hairline)
+                    .into_any_element()
+            };
+            steps = steps.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(4.))
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .text_color(fg)
+                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(dot)
+                    .child(label.clone()),
+            );
+        }
+
+        let card = div()
+            .id("update-busy-card")
+            .occlude()
+            .w(px(440.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .rounded(radius)
+            .bg(panel)
+            .border_1()
+            .border_color(hairline)
+            .shadow(theme.pop_shadows())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(36.))
+                            .flex_none()
+                            .rounded(px(11.))
+                            .bg(accent.opacity(0.13))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::icons::refresh(18.).text_color(accent)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child(format!("正在安装 v{}…", model.update_install_to)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(dim)
+                                    .child("请勿关闭应用，通常只需要几秒钟"),
+                            ),
+                    ),
+            )
+            .child(steps);
+
+        Some(
+            div()
+                .id("update-busy-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.colors.overlay)
+                .occlude()
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// 「自定义断帧」配置弹窗：起始 / 结束标记与边界字节。
@@ -2559,6 +3927,14 @@ impl TitleBarHost for AppShell {
     fn update_available(&self) -> bool {
         self.update_available
     }
+
+    fn update_background_progress(&self) -> Option<f32> {
+        self.update_bg_progress
+    }
+
+    fn update_hint(&self) -> String {
+        self.update_hint.clone()
+    }
 }
 
 impl Render for AppShell {
@@ -2583,10 +3959,7 @@ impl Render for AppShell {
         let framing_open = self.model.read(cx).custom_framing_open;
         let (update_open, update_dialog) = {
             let m = self.model.read(cx);
-            (
-                m.update_open,
-                m.update_dialog.clone().unwrap_or(UpdatePhase::Idle),
-            )
+            (m.update_open(), m.update_phase().clone())
         };
         let preset_open = self.model.read(cx).preset_form.open;
         let confirm_el = confirm
@@ -2598,6 +3971,8 @@ impl Render for AppShell {
         let framing_el = framing_open.then(|| self.render_custom_framing_dialog(cx));
         let update_el = update_open
             .then(|| self.render_update_dialog(&update_dialog, cx));
+        let update_confirm_el = self.render_update_confirm(cx);
+        let update_busy_el = self.render_update_busy(cx);
         let preset_el =
             preset_open.then(|| right_panel::preset_dialog(&self.model, &self.inputs, cx));
 
@@ -2645,6 +4020,8 @@ impl Render for AppShell {
             .when_some(framing_el, |this, el| this.child(el))
             .when_some(preset_el, |this, el| this.child(el))
             .when_some(update_el, |this, el| this.child(el))
+            .when_some(update_confirm_el, |this, el| this.child(el))
+            .when_some(update_busy_el, |this, el| this.child(el))
             .when_some(shortcuts, |this, rows| {
                 this.child(modal::shortcuts_overlay(&rows, cx, close_shortcuts))
             })

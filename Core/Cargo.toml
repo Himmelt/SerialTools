@@ -18,6 +18,8 @@ if-addrs.workspace = true
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # 检查更新 / 下载 Release 附件
 reqwest.workspace = true
+# 通用自更新库（Release 检查 / 校验下载 / 缓存 / 状态机 / 安全替换），与应用业务解耦
+serialtools-update = { path = "../UpdateKit" }
 
 [target.'cfg(windows)'.dependencies]
 # 查串口设备的友好名称（SetupAPI）：只在 Windows 上用

@@ -17,6 +17,7 @@
 
 pub mod event;
 pub mod hex;
+pub mod lifecycle;
 pub mod rawlog;
 pub mod registry;
 pub mod search;
@@ -39,6 +40,7 @@ mod win_ports;
 mod tests;
 
 pub use event::{ConnInfo, CoreEvent, ExitHook, Notifier, RxBatch};
+pub use lifecycle::{ActiveConnection, ActiveRecording, ActiveWork, ExitReport};
 pub use local_ip::local_ips;
 pub use rawlog::{
     export_raw_db, export_raw_db_range, read_meta, AutoLogDb, ExportFormat, ExportOptions,

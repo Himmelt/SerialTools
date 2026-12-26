@@ -1,0 +1,11 @@
+﻿[package]
+name = "serialtools-update"
+description = "Generic self-update library: release check, verified download, cache, state machine and safe replace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true

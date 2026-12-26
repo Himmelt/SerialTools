@@ -78,11 +78,72 @@ export interface UpdateInfo {
   assetName?: string | null;
   downloadUrl?: string | null;
   size: number;
+  /** 该版本对应的 Release 页面（直达具体 tag） */
+  releaseUrl?: string;
+  /** 发布时间（ISO-8601 原文） */
+  publishedAt?: string;
+  /** 实际命中的更新源（自动源回退后为回退成功的那个） */
+  source?: UpdateSource;
+  /** 同一 Release 的 SHA256SUMS.txt 地址 */
+  checksumUrl?: string | null;
+  /** 期望的 SHA-256 */
+  sha256?: string | null;
 }
 
-export interface UpdateProgress {
-  downloaded: number;
-  total: number;
+export interface ActiveConnection {
+  id: string;
+  /** serial / tcp-client / tcp-server / udp */
+  kind: string;
+  label: string;
+  waiting: boolean;
+}
+
+export interface ActiveRecording {
+  session: string;
+  path: string;
+  paused: boolean;
+}
+
+/** 退出 / 更新重启前需要确认的活动工作（Core 统一判定） */
+export interface ActiveWork {
+  connections: ActiveConnection[];
+  recordings: ActiveRecording[];
+}
+
+export interface ExitReport {
+  configSaved: boolean;
+  flushedSessions: number;
+  endedRecordings: number;
+  errors: string[];
+}
+
+export type UpdateErrorFrom = 'check' | 'download' | 'install';
+
+/** 后端状态机返回的阶段（与 Rust PhaseDto 对应） */
+export type UpdatePhase =
+  | { kind: 'idle' }
+  | { kind: 'checking'; source: UpdateSource }
+  | { kind: 'available'; info: UpdateInfo }
+  | { kind: 'downloading'; info: UpdateInfo; downloaded: number; total: number }
+  | { kind: 'verifying'; info: UpdateInfo }
+  | { kind: 'ready'; info: UpdateInfo; path: string; sha256: string }
+  | { kind: 'latest'; info: UpdateInfo }
+  | { kind: 'ignored'; info: UpdateInfo }
+  | { kind: 'error'; message: string; from: UpdateErrorFrom };
+
+export interface UpdatePrefs {
+  source: UpdateSource;
+  autoCheck: boolean;
+  ignoredVersion: string;
+  lastCheckedAt: number;
+}
+
+export interface UpdateSnapshot {
+  phase: UpdatePhase;
+  prefs: UpdatePrefs;
+  dialogOpen: boolean;
+  cancelling: boolean;
+  downloadStartedAt: number | null;
 }
 
 export const api = {
@@ -128,11 +189,23 @@ export const api = {
   winMinimize: () => invoke<void>('win_minimize'),
   winToggleMaximize: () => invoke<boolean>('win_toggle_maximize'),
   winClose: () => invoke<void>('win_close'),
-  forceExit: () => invoke<void>('force_exit'),
-  checkUpdate: (source: UpdateSource) => invoke<UpdateInfo>('check_update', { source }),
-  downloadUpdate: (info: UpdateInfo) => invoke<string>('download_update', { info }),
-  applyUpdate: (path: string) => invoke<void>('apply_update', { path }),
-  onCloseConfirm: (fn: (count: number) => void) => listen<number>('close-confirm', (e) => fn(e.payload)),
+  activeWork: () => invoke<ActiveWork>('active_work'),
+  gracefulExit: (config: AppConfig | null) => invoke<void>('graceful_exit', { config }),
+  updateInit: () => invoke<UpdateSnapshot>('update_init'),
+  updateSnapshot: () => invoke<UpdateSnapshot>('update_snapshot'),
+  updateOpen: () => invoke<UpdateSnapshot>('update_open'),
+  updateClose: () => invoke<UpdateSnapshot>('update_close'),
+  updateCheck: () => invoke<UpdateSnapshot>('update_check'),
+  updateSetSource: (source: UpdateSource) =>
+    invoke<UpdateSnapshot>('update_set_source', { source }),
+  updateToggleAutoCheck: () => invoke<UpdateSnapshot>('update_toggle_auto_check'),
+  updateStartDownload: () => invoke<UpdateSnapshot>('update_start_download'),
+  updateCancelDownload: () => invoke<UpdateSnapshot>('update_cancel_download'),
+  updateIgnore: () => invoke<UpdateSnapshot>('update_ignore'),
+  updateRestore: () => invoke<UpdateSnapshot>('update_restore'),
+  applyUpdate: (path: string, config: AppConfig | null) => invoke<void>('apply_update', { path, config }),
+  onExitRequested: (fn: (work: ActiveWork) => void) =>
+    listen<ActiveWork>('exit-requested', (e) => fn(e.payload)),
 };
 
 export function onRx(fn: (p: RxPayload) => void): Promise<UnlistenFn> {
@@ -150,6 +223,6 @@ export function onConnClosed(fn: (p: ClosedPayload) => void): Promise<UnlistenFn
 export function onToast(fn: (msg: string) => void): Promise<UnlistenFn> {
   return listen<string>('toast-msg', (e) => fn(e.payload));
 }
-export function onUpdateProgress(fn: (p: UpdateProgress) => void): Promise<UnlistenFn> {
-  return listen<UpdateProgress>('update-progress', (e) => fn(e.payload));
+export function onUpdateState(fn: (snap: UpdateSnapshot) => void): Promise<UnlistenFn> {
+  return listen<UpdateSnapshot>('update-state', (e) => fn(e.payload));
 }

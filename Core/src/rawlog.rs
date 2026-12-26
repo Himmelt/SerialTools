@@ -20,6 +20,7 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::codec::{decode_bytes, is_known_encoding};
+use crate::lifecycle::{ActiveRecording as ActiveRecordingInfo, RawExitReport};
 use crate::lines::to_hex;
 
 /// 当前原始日志库的 schema 版本；写入 `meta.schema_version`。
@@ -823,6 +824,57 @@ impl RawLogStore {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// 重启 / 退出前收口：刷掉所有缓冲，并为仍在录制的会话写入结束水位线。
+    ///
+    /// 不关闭句柄（进程随后退出，SQLite 会自行收口 WAL）；关键是保证已接收的数据
+    /// 全部落入数据库，录制区间有明确的结束位置。
+    ///
+    /// 幂等：已暂停 / 已结束的录制不会再次写区间。尽力而为：单个会话失败不影响
+    /// 其它会话，错误全部汇总到 [`RawExitReport::errors`]。
+    pub(crate) fn prepare_exit(&mut self, ts_ms: u64) -> RawExitReport {
+        let mut report = RawExitReport::default();
+        let sids: Vec<String> = self.auto.keys().cloned().collect();
+        for sid in &sids {
+            match self.flush_sid(sid) {
+                Ok(()) => report.flushed_sessions += 1,
+                Err(e) => report.errors.push(format!("会话 {sid} 原始日志刷盘失败：{e}")),
+            }
+            let watermark = self.auto.get(sid).map(AutoLogDb::watermark);
+            if let (Some(wm), Some(rec)) = (watermark, self.recordings.get_mut(sid)) {
+                if rec.active {
+                    match rec.db.pause(wm, ts_ms) {
+                        Ok(_) => {
+                            // 标记已暂停：再次调用 prepare_exit 不会重复写区间
+                            rec.active = false;
+                            report.ended_recordings += 1;
+                        }
+                        Err(e) => report.errors.push(format!("会话 {sid} 录制区间收口失败：{e}")),
+                    }
+                }
+            }
+        }
+        // 没有自动库但仍有 pending 的会话（理论上很少）：统一再刷一次兜底
+        if let Err(e) = self.flush_pending() {
+            report.errors.push(format!("原始日志缓冲刷盘失败：{e}"));
+        }
+        report
+    }
+
+    /// 退出前需要告知用户的录制任务快照（含已暂停但尚未停止的录制）。
+    pub(crate) fn active_recordings(&self) -> Vec<ActiveRecordingInfo> {
+        let mut list: Vec<ActiveRecordingInfo> = self
+            .recordings
+            .iter()
+            .map(|(sid, rec)| ActiveRecordingInfo {
+                session: sid.clone(),
+                path: rec.db.path().to_string_lossy().into_owned(),
+                paused: !rec.active,
+            })
+            .collect();
+        list.sort_by(|a, b| a.session.cmp(&b.session));
+        list
     }
 
     /// 当前（或最近一次连接）的自动日志库路径。

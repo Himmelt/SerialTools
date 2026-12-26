@@ -9,6 +9,7 @@
 mod config;
 mod conn;
 mod event;
+mod lifecycle;
 mod log;
 mod state;
 mod update;
@@ -29,12 +30,15 @@ fn main() {
 
     let registry = Arc::new(Registry::new());
     /* 启动时装载一次配置：填充 cache（日志/录制目录、编码等依赖它） */
-    let _ = registry.load_config();
+    let initial_config = registry.load_config();
+    let update_prefs = serialtools_core::update::prefs_from_settings(&initial_config.settings);
+    let update_manager = Arc::new(update::UpdateManager::new(update_prefs));
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(window::on_window_event)
         .manage(registry)
+        .manage(update_manager)
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
                 window::fit_and_center(&w);
@@ -75,9 +79,19 @@ fn main() {
             window::win_minimize,
             window::win_toggle_maximize,
             window::win_close,
-            window::force_exit,
-            update::check_update,
-            update::download_update,
+            lifecycle::active_work,
+            lifecycle::graceful_exit,
+            update::update_init,
+            update::update_snapshot,
+            update::update_open,
+            update::update_close,
+            update::update_check,
+            update::update_set_source,
+            update::update_toggle_auto_check,
+            update::update_start_download,
+            update::update_cancel_download,
+            update::update_ignore,
+            update::update_restore,
             update::apply_update
         ])
         .run(tauri::generate_context!());

@@ -6,7 +6,9 @@
 //! 路径与格式与 Tauri2 版完全一致，两个外壳共用 `%APPDATA%\SerialTools\serialtools.json`。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
+use crate::state::LockExt;
 use crate::types::{default_shortcuts, AppConfig};
 
 const CONFIG_FILE: &str = "serialtools.json";
@@ -89,18 +91,6 @@ fn migrate_legacy(path: &Path) {
     }
 }
 
-/// 从磁盘读配置；文件不存在或损坏时回退默认值。
-pub(crate) fn read_config() -> AppConfig {
-    let Ok(path) = config_path() else {
-        return AppConfig::default();
-    };
-    migrate_legacy(&path);
-    std::fs::read_to_string(&path)
-        .ok()
-        .map(|s| parse_config(&s))
-        .unwrap_or_default()
-}
-
 /// 原子写：先写临时文件再 rename。
 pub(crate) fn write_atomic(path: &Path, json: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -115,9 +105,85 @@ pub(crate) fn write_atomic(path: &Path, json: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 写配置到默认路径。
-pub(crate) fn write_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_path()?;
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    write_atomic(&path, &json)
+/// 配置的权威存储：内存快照 + 原子落盘。
+///
+/// 所有外壳共用同一个 `%APPDATA%\SerialTools\serialtools.json`；`ConfigStore`
+/// 负责记住最近一次加载/提交的配置，使退出收口时无需外壳再单独执行保存。
+pub(crate) struct ConfigStore {
+    path: Option<PathBuf>,
+    cached: Mutex<Option<AppConfig>>,
+}
+
+impl Default for ConfigStore {
+    fn default() -> Self {
+        Self::production()
+    }
+}
+
+impl ConfigStore {
+    pub(crate) fn production() -> Self {
+        Self {
+            path: config_path().ok(),
+            cached: Mutex::new(None),
+        }
+    }
+
+    /// 指定路径（单元测试用，避免读写真实用户配置）。
+    #[cfg(test)]
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            cached: Mutex::new(None),
+        }
+    }
+
+    fn path(&self) -> Result<&Path, String> {
+        self.path
+            .as_deref()
+            .ok_or_else(|| "无法确定应用配置目录（缺少 APPDATA / HOME 环境变量）".to_string())
+    }
+
+    /// 从磁盘读取并刷新缓存；文件缺失或损坏时回退默认值。
+    pub(crate) fn load(&self) -> AppConfig {
+        let Ok(path) = self.path() else {
+            return AppConfig::default();
+        };
+        migrate_legacy(path);
+        let cfg = std::fs::read_to_string(path)
+            .ok()
+            .map(|s| parse_config(&s))
+            .unwrap_or_default();
+        *self.cached.lock_ok() = Some(cfg.clone());
+        cfg
+    }
+
+    /// 当前权威配置快照；尚未加载时先读一次盘。
+    pub(crate) fn snapshot(&self) -> AppConfig {
+        let guard = self.cached.lock_ok();
+        if let Some(cfg) = guard.as_ref() {
+            return cfg.clone();
+        }
+        drop(guard);
+        self.load()
+    }
+
+    /// 提交新配置：原子写盘成功后更新内存快照。
+    pub(crate) fn replace(&self, cfg: &AppConfig) -> Result<(), String> {
+        let path = self.path()?;
+        let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+        write_atomic(path, &json)?;
+        *self.cached.lock_ok() = Some(cfg.clone());
+        Ok(())
+    }
+
+    /// 把当前缓存的配置落盘（不接收新值）；缓存为空时返回 `Ok(false)`。
+    pub(crate) fn flush(&self) -> Result<bool, String> {
+        let Some(cfg) = self.cached.lock_ok().clone() else {
+            return Ok(false);
+        };
+        let path = self.path()?;
+        let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+        write_atomic(path, &json)?;
+        Ok(true)
+    }
 }

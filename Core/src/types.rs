@@ -885,8 +885,14 @@ pub struct Settings {
     pub record_direct_shortcut: bool,
     /// 可自定义快捷键
     pub shortcuts: Shortcuts,
-    /// 在线更新源：GitHub 或 AtomGit
+    /// 在线更新源：GitHub（默认）或 AtomGit（国内可选），不自动切换
     pub update_source: UpdateSource,
+    /// 启动时自动检查更新（发现新版本只在标题栏显示红点，不打扰当前工作）
+    pub auto_check_update: bool,
+    /// 已跳过的版本号（空表示未忽略）；该版本不再提示，新版本发布后恢复
+    pub ignored_update_version: String,
+    /// 上次成功完成检查更新的时间（Unix 毫秒，0 表示从未检查）
+    pub last_update_check_at: i64,
     /// 日志缓冲行数上限，超出丢弃最早的行
     pub log_max_lines: usize,
     /// 日志区字号（px）
@@ -936,6 +942,9 @@ impl Default for Settings {
             record_direct_shortcut: true,
             shortcuts: default_shortcuts(),
             update_source: UpdateSource::GitHub,
+            auto_check_update: true,
+            ignored_update_version: String::new(),
+            last_update_check_at: 0,
             log_max_lines: 3000,
             log_font_size: 12.5,
             invis: false,
@@ -1020,6 +1029,9 @@ mod tests {
         for key in [
             "sideCollapsed",
             "updateSource",
+            "autoCheckUpdate",
+            "ignoredUpdateVersion",
+            "lastUpdateCheckAt",
             "rightCollapsed",
             "sideW",
             "leftW",

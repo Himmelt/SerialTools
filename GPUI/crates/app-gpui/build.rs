@@ -11,6 +11,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // GPUI 的视图树在 debug 构建下栈帧非常大（未优化内联的布局/元素构建），
+    // Windows 默认 1MB 主线程栈在打开更新中心这类复杂弹窗时会触发 STATUS_STACK_OVERFLOW；
+    // 显式把主线程栈扩大到 8MB。
+    println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     if let Err(e) = embed_icon() {
         println!("cargo:warning=跳过 exe 图标：{e}");
     }

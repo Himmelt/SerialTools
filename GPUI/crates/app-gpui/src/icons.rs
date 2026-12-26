@@ -300,3 +300,22 @@ pub fn stop(size: f32) -> Svg {
 pub fn clear(size: f32) -> Svg {
     glyph(CLEAR, size)
 }
+
+const ALERT: &[u8] = include_bytes!("../assets/fluent/alert.svg");
+const SHIELD_CHECK: &[u8] = include_bytes!("../assets/fluent/shield-check.svg");
+const ARROW_DOWNLOAD: &[u8] = include_bytes!("../assets/fluent/arrow-download.svg");
+
+/// 警告 / 错误提示三角。
+pub fn alert(size: f32) -> Svg {
+    glyph(ALERT, size)
+}
+
+/// 完整性校验盾牌。
+pub fn shield_check(size: f32) -> Svg {
+    glyph(SHIELD_CHECK, size)
+}
+
+/// 下载箭头。
+pub fn arrow_download(size: f32) -> Svg {
+    glyph(ARROW_DOWNLOAD, size)
+}

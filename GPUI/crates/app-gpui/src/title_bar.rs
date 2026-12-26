@@ -100,6 +100,16 @@ pub trait TitleBarHost: Sized + 'static {
     fn update_available(&self) -> bool {
         false
     }
+
+    /// 后台下载进度（0~1）；关闭更新弹窗且正在下载 / 校验时显示进度圈。
+    fn update_background_progress(&self) -> Option<f32> {
+        None
+    }
+
+    /// 更新按钮的悬浮提示（发现新版本 / 后台下载进度 / 更新中心）。
+    fn update_hint(&self) -> String {
+        "更新中心".to_string()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +155,8 @@ pub fn render_title_bar<H: TitleBarHost>(
     let show_theme = host.show_theme_toggle();
     let theme_mode = host.theme_mode();
     let has_update = host.update_available();
+    let bg_progress = host.update_background_progress();
+    let update_hint = host.update_hint();
 
     let on_toggle_side = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_side(cx));
     let on_toggle_right = cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_right(cx));
@@ -199,6 +211,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             colors,
             icons::panel_left(18.),
             false,
+            None,
             on_toggle_side,
         ))
         // 中间空白：拖拽区（拖动窗口、双击最大化、Snap Layouts）
@@ -217,6 +230,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             colors,
             icons::keyboard(18.),
             false,
+            None,
             on_shortcuts,
         ))
         .when(show_theme, |this| {
@@ -227,6 +241,7 @@ pub fn render_title_bar<H: TitleBarHost>(
                 colors,
                 theme_icon(theme_mode),
                 false,
+                None,
                 on_toggle_theme,
             ))
         })
@@ -234,10 +249,11 @@ pub fn render_title_bar<H: TitleBarHost>(
         .child(tool_button(
             "title-bar-update",
             false,
-            "更新中心",
+            update_hint,
             colors,
             icons::cloud_download(18.),
-            has_update,
+            has_update && bg_progress.is_none(),
+            bg_progress,
             on_update,
         ))
         .child(tool_button(
@@ -247,6 +263,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             colors,
             icons::github(18.),
             false,
+            None,
             on_github,
         ))
         .child(tool_button(
@@ -256,6 +273,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             colors,
             icons::info(18.),
             false,
+            None,
             on_about,
         ))
         .child(tool_button(
@@ -265,6 +283,7 @@ pub fn render_title_bar<H: TitleBarHost>(
             colors,
             icons::panel_right(18.),
             false,
+            None,
             on_toggle_right,
         ))
         // 分隔线（Tauri2 `.tb-sep`）
@@ -442,11 +461,12 @@ fn button_icon(svg: Svg, group: &'static str, base: Hsla, hover: Hsla) -> AnyEle
 fn tool_button<F>(
     id: &'static str,
     on: bool,
-    hint: &'static str,
+    hint: impl Into<SharedString>,
 
     colors: BarColors,
     icon: Svg,
     dot: bool,
+    ring: Option<f32>,
     on_click: F,
 ) -> impl IntoElement
 where
@@ -491,6 +511,17 @@ where
                 .into_any_element()
         } else {
             button_icon(icon, id, base, hover_text)
+        })
+        // 后台下载进度圈：用强调色圆环的透明度表示进度（GPUI 不支持 conic-gradient）
+        .when_some(ring, |this, p| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset(px(3.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(colors.accent.opacity(0.25 + 0.75 * p.clamp(0.0, 1.0))),
+            )
         })
         .hint(hint)
 }

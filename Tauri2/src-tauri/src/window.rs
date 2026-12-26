@@ -5,18 +5,19 @@ use std::sync::Arc;
 use serialtools_core::Registry;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// CloseRequested 拦截：还有接口在连接/监听时阻止关闭，交给前端弹确认框。
-/// 标题栏 ✕、Alt+F4、任务栏关闭都会走到这里。
+/// CloseRequested 拦截：标题栏 ✕、Alt+F4、任务栏关闭都会走到这里。
+///
+/// 无论是否有活动会话都先阻止默认关闭，把活动工作摘要交给前端：
+/// - 空：前端直接保存配置快照并调用 `graceful_exit`（Core 统一收口后退出）
+/// - 非空：前端弹确认框，确认后走同一个 `graceful_exit`
 pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        let open = window
+        api.prevent_close();
+        let active = window
             .app_handle()
             .state::<Arc<Registry>>()
-            .open_count();
-        if open > 0 {
-            api.prevent_close();
-            let _ = window.emit("close-confirm", open);
-        }
+            .active_work();
+        let _ = window.emit("exit-requested", active);
     }
 }
 
@@ -49,11 +50,6 @@ pub(crate) fn fit_and_center(w: &tauri::WebviewWindow) {
     let x = origin.x + (screen.width.saturating_sub(size.width) / 2) as i32;
     let y = origin.y + (screen.height.saturating_sub(size.height) / 2) as i32;
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
-}
-
-#[tauri::command]
-pub fn force_exit(app: AppHandle) {
-    app.exit(0);
 }
 
 #[tauri::command]

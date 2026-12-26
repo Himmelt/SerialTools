@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 
 use crate::codec::{encode_text_bytes, is_known_encoding};
-use crate::config;
+use crate::config::{self, ConfigStore};
 use crate::event::{ConnInfo, CoreEvent, Notifier, RxBatch};
+use crate::lifecycle::{ActiveConnection, ActiveWork, ExitReport};
 use crate::frame::FrameSource;
 use crate::io::send_core;
 use crate::logfile::{self, SessionLog};
@@ -70,8 +71,8 @@ pub struct Registry {
     sessions: Mutex<HashMap<String, SharedSession>>,
     /// 每会话的落盘句柄；外层锁只用于查 / 建条目，写盘各自持有内层锁
     logs: Mutex<HashMap<String, Arc<Mutex<SessionLog>>>>,
-    /// 最近一次读到的配置（`None` 表示还没读过盘）
-    config: Mutex<Option<AppConfig>>,
+    /// 权威配置存储（内存快照 + 原子落盘；退出收口时由 `prepare_exit` 统一刷盘）
+    config: ConfigStore,
     /// 原始日志仓库（SQLite：自动日志/录制/区间水位线，全部在此串行化）
     raw: Arc<Mutex<RawLogStore>>,
 }
@@ -82,6 +83,17 @@ const RAW_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis
 impl Registry {
     pub fn new() -> Self {
         let reg = Self::default();
+        Self::spawn_raw_flusher(&reg.raw);
+        reg
+    }
+
+    /// 使用独立配置文件路径的注册表（仅单元测试，避免读写真实用户配置）。
+    #[cfg(test)]
+    pub(crate) fn with_config_path(path: PathBuf) -> Self {
+        let reg = Self {
+            config: ConfigStore::at(path),
+            ..Self::default()
+        };
         Self::spawn_raw_flusher(&reg.raw);
         reg
     }
@@ -170,13 +182,40 @@ impl Registry {
             .and_then(|s| s.lock_ok().info.clone())
     }
 
-    /// 正在连接 / 监听中的会话数，用于退出前确认。
+    /// 正在连接 / 监听中的会话数。
     pub fn open_count(&self) -> usize {
         self.sessions
             .lock_ok()
             .values()
             .filter(|s| s.lock_ok().info.is_some())
             .count()
+    }
+
+    /// 退出 / 更新重启前需要确认的活动工作：活动连接 + 未停止的录制任务。
+    ///
+    /// 这是两个外壳共用的唯一判定口径，不再由 UI 状态各自推导。
+    pub fn active_work(&self) -> ActiveWork {
+        let mut connections: Vec<ActiveConnection> = {
+            let sessions = self.sessions.lock_ok();
+            sessions
+                .iter()
+                .filter_map(|(id, session)| {
+                    let guard = session.lock_ok();
+                    guard.info.as_ref().map(|info| ActiveConnection {
+                        id: id.clone(),
+                        kind: info.kind.clone(),
+                        label: info.label.clone(),
+                        waiting: info.waiting,
+                    })
+                })
+                .collect()
+        };
+        connections.sort_by(|a, b| a.id.cmp(&b.id));
+        let recordings = self.raw.lock_ok().active_recordings();
+        ActiveWork {
+            connections,
+            recordings,
+        }
     }
 
     /// 发送数据。写不进去（对端不收）时最多等 5 秒，避免界面无限期挂起。
@@ -283,6 +322,31 @@ impl Registry {
         if let Err(e) = self.raw.lock_ok().flush_sid(id) {
             eprintln!("[serialtools] 原始日志刷盘失败：{e}");
         }
+    }
+
+    /// 退出 / 更新重启前的统一收口（纯逻辑，与 UI 无关）：
+    ///
+    /// 1. 保存配置：`config = Some(snapshot)` 时提交快照；`None` 时把权威缓存落盘
+    /// 2. 刷写所有原始日志缓冲
+    /// 3. 为仍在录制的会话写入结束水位线
+    ///
+    /// 幂等、尽力而为：任一步失败不阻止其它步骤，错误汇总在 [`ExitReport::errors`]。
+    /// 外壳只需调用一次，再决定「退出」还是「替换 exe 后退出」。
+    pub fn prepare_exit(&self, config: Option<&AppConfig>, ts_ms: u64) -> ExitReport {
+        let mut report = ExitReport::default();
+        let config_result = match config {
+            Some(cfg) => self.config.replace(cfg).map(|_| true),
+            None => self.config.flush(),
+        };
+        match config_result {
+            Ok(saved) => report.config_saved = saved,
+            Err(e) => report.errors.push(format!("保存配置失败：{e}")),
+        }
+        let raw = self.raw.lock_ok().prepare_exit(ts_ms);
+        report.flushed_sessions = raw.flushed_sessions;
+        report.ended_recordings = raw.ended_recordings;
+        report.errors.extend(raw.errors);
+        report
     }
 
     /// 丢弃连接失败/被取消时创建的自动日志库（关闭并删除文件）。
@@ -523,16 +587,22 @@ impl Registry {
 
     /// 读取配置；文件不存在或损坏时回退到默认值。
     pub fn load_config(&self) -> AppConfig {
-        let cfg = config::read_config();
-        *self.config.lock_ok() = Some(cfg.clone());
-        cfg
+        self.config.load()
     }
 
-    /// 写入配置。格式与 Tauri2 版完全一致，两个外壳共用同一份文件。
+    /// 提交配置：原子写盘并更新权威快照。格式与 Tauri2 版完全一致，两个外壳共用同一份文件。
     pub fn save_config(&self, cfg: &AppConfig) -> Result<(), String> {
-        config::write_config(cfg)?;
-        *self.config.lock_ok() = Some(cfg.clone());
-        Ok(())
+        self.config.replace(cfg)
+    }
+
+    /// 当前权威配置快照（尚未加载时先读一次盘）。
+    pub fn config_snapshot(&self) -> AppConfig {
+        self.config.snapshot()
+    }
+
+    /// 把权威快照落盘（不接收新值）；返回是否确实写入。
+    pub fn flush_config(&self) -> Result<bool, String> {
+        self.config.flush()
     }
 
     /// 日志与录制目录：设置里留空时回退到应用数据目录下的 `logs` / `records`。
@@ -625,11 +695,7 @@ impl Registry {
 
     /// 缓存的配置；还没读过盘时先读一次。
     fn cached_config(&self) -> AppConfig {
-        let mut guard = self.config.lock_ok();
-        if guard.is_none() {
-            *guard = Some(config::read_config());
-        }
-        guard.clone().unwrap_or_default()
+        self.config.snapshot()
     }
 
     fn log_dir(&self) -> Result<PathBuf, String> {

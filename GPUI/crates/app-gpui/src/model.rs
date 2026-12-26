@@ -11,9 +11,9 @@
 //! 日志面板每个会话一个：各自的虚拟列表、各自的收件箱与合并定时器。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::async_util::{unbounded, Receiver, Sender};
 use gpui_kit::*;
@@ -23,10 +23,13 @@ use serialtools_core::types::{
     AppConfig, ConnStatus, NetMode, NetParams, Preset, RecvOptions, SendItem, SendOptions,
     SerialParams, Session, SessionSnapshot, Settings, ShortcutId, StyleId, Tab, ThemeMode,
 };
-use serialtools_core::update::{self, ShellVariant, UpdateInfo, UpdateSource};
+use serialtools_core::update::{
+    self, DownloadError, DownloadedUpdate, ShellVariant, UpdateErrorFrom, UpdateMachine,
+    UpdatePhase, UpdateSource,
+};
 use serialtools_core::{
-    next_line_id, ExportFormat, ExportOptions, HistoryFile, PortItem, RawRecord, RecordKind,
-    RecordingDb, Registry,
+    next_line_id, ActiveWork, ExitReport, ExportFormat, ExportOptions, HistoryFile, PortItem,
+    RawRecord, RecordKind, RecordingDb, Registry,
 };
 
 use crate::dlog;
@@ -83,8 +86,8 @@ impl SettingsTab {
 /// 需要用户确认的操作。
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfirmRequest {
-    /// 退出应用：仍有接口在连接 / 监听
-    ExitApp { open_count: usize },
+    /// 退出应用：仍有活动连接或录制任务（由 Core 的 active_work 统一判定）
+    ExitApp { active: ActiveWork },
     /// 关闭选项卡：该会话仍在连接 / 监听
     CloseSession {
         id: String,
@@ -106,11 +109,16 @@ pub enum ConfirmRequest {
 impl ConfirmRequest {
     pub fn title(&self) -> String {
         match self {
-            Self::ExitApp { open_count } => {
-                if *open_count == 1 {
-                    "有 1 个接口仍在连接中".into()
-                } else {
-                    format!("有 {open_count} 个接口仍在连接/监听中")
+            Self::ExitApp { active } => {
+                let c = active.connection_count();
+                let r = active.recording_count();
+                match (c, r) {
+                    (1, 0) => "有 1 个接口仍在连接中".into(),
+                    (0, 1) => "有 1 个录制任务仍在进行中".into(),
+                    (0, r) => format!("有 {r} 个录制任务仍在进行中"),
+                    (c, 0) => format!("有 {c} 个接口仍在连接/监听中"),
+                    (1, 1) => "有 1 个接口仍在连接中，1 个录制任务进行中".into(),
+                    (c, r) => format!("有 {c} 个接口仍在连接/监听中，{r} 个录制任务进行中"),
                 }
             }
             Self::CloseSession { open: true, .. } => "强制关闭选项卡？".into(),
@@ -130,7 +138,7 @@ impl ConfirmRequest {
 
     pub fn description(&self) -> String {
         match self {
-            Self::ExitApp { .. } => "退出会断开所有连接；正在录制的会话会停止，已写入的部分不会丢失。\n\n确定关闭并退出吗？".into(),
+            Self::ExitApp { .. } => "退出会断开所有连接并结束录制；会先保存配置、刷写原始日志与录制文件。\n\n确定关闭并退出吗？".into(),
             Self::CloseSession {
                 name,
                 waiting,
@@ -168,28 +176,10 @@ impl ConfirmRequest {
     }
 }
 
-/// 在线更新对话框阶段。
-#[derive(Clone, Debug)]
-pub enum UpdatePhase {
-    Idle,
-    Checking,
-    Available(UpdateInfo),
-    Latest(UpdateInfo),
-    Downloading {
-        info: UpdateInfo,
-        downloaded: u64,
-        total: u64,
-    },
-    Ready {
-        info: UpdateInfo,
-        path: String,
-    },
-    Error(String),
-}
-
 enum UpdateDownloadMsg {
-    Progress(u64, u64),
-    Done(Result<std::path::PathBuf, String>),
+    Progress(u64, u64, u64),
+    Verifying(u64),
+    Done(u64, Result<DownloadedUpdate, DownloadError>),
 }
 
 /// 导出对象：当前会话的自动日志，或历史页里的某个原始日志库文件。
@@ -407,14 +397,21 @@ pub struct AppModel {
     pub export_dialog: Option<ExportDialogState>,
     /// 「自定义断帧」配置弹窗是否打开
     pub custom_framing_open: bool,
-    /// 更新中心弹窗是否打开
-    pub update_open: bool,
-    /// 更新中心当前阶段（关闭后仍保留，重新打开直接展示）
-    pub update_dialog: Option<UpdatePhase>,
-    /// 后台检查到的新版本（标题栏红点；切换更新源时清空）
-    update_available: Option<UpdateInfo>,
-    /// 检查更新请求序号：切换更新源 / 手动重试时丢弃过期结果
-    update_check_seq: u64,
+    /// 更新状态机（UI 无关逻辑全部在 Core / UpdateKit 里；外壳只渲染与转发）
+    updater: UpdateMachine,
+    /// 当前下载任务的取消标记
+    update_cancel: Option<Arc<AtomicBool>>,
+    /// 本次下载开始时间（算速度 / 剩余时间）
+    pub update_started_at: Option<Instant>,
+    /// 重启前确认浮层是否打开（存在活动连接或正在录制时）
+    pub update_confirm_open: bool,
+    /// 安装进度浮层是否打开
+    pub update_busy: bool,
+    /// 安装步骤进度（已完成的步骤数）
+    pub update_install_step: usize,
+    /// 安装步骤文案里展示的当前版本 / 目标版本
+    pub update_install_from: String,
+    pub update_install_to: String,
     /// 处于「暂停录制」状态的会话 id 集合
     recording_paused: HashSet<String>,
     /// 正在拖动排序的侧栏会话
@@ -579,6 +576,7 @@ impl AppModel {
         // 首次启动把第一个可用串口填进去
         apply_first_serial_port(&mut sessions, &ports);
         let default_dirs = registry.default_dirs();
+        let update_prefs = update::prefs_from_settings(&settings);
         let next_session_no = sessions.len() + 1;
 
         Self {
@@ -618,10 +616,14 @@ impl AppModel {
             history_files: Vec::new(),
             export_dialog: None,
             custom_framing_open: false,
-            update_open: false,
-            update_dialog: Some(UpdatePhase::Idle),
-            update_available: None,
-            update_check_seq: 0,
+            updater: UpdateMachine::new(update_prefs),
+            update_cancel: None,
+            update_started_at: None,
+            update_confirm_open: false,
+            update_busy: false,
+            update_install_step: 0,
+            update_install_from: String::new(),
+            update_install_to: String::new(),
             recording_paused: HashSet::new(),
             session_drag: None,
             suppress_session_click: false,
@@ -689,11 +691,9 @@ impl AppModel {
     }
 
     /// 仍在连接 / 监听中的会话数。
-    pub fn open_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|s| s.status != ConnStatus::Idle)
-            .count()
+    /// 退出 / 更新重启前需要确认的活动工作（Core 统一口径：活动连接 + 未停止的录制）。
+    pub fn active_work(&self) -> ActiveWork {
+        self.registry.active_work()
     }
 
     /// 侧栏显示的会话名。
@@ -2253,85 +2253,90 @@ impl AppModel {
         cx.notify();
     }
 
-    // ── 在线更新 ────────────────────────────────────────────────────────
+    // ── 在线更新（状态机在 Core / UpdateKit；这里只做线程桥与持久化） ──
 
-    /// 启动后台自动检查更新（不打开弹窗）；有新版本时标题栏图标显示红点。
+    fn sync_update_prefs(&mut self, cx: &mut Context<Self>) {
+        if self.updater.take_prefs_dirty() {
+            let prefs = self.updater.prefs().clone();
+            update::apply_prefs_to_settings(&mut self.settings, &prefs);
+            self.schedule_persist(cx);
+        }
+    }
+
+    pub fn update_phase(&self) -> &UpdatePhase {
+        self.updater.phase()
+    }
+
+    pub fn update_open(&self) -> bool {
+        self.updater.dialog_open()
+    }
+
+    pub fn update_cancelling(&self) -> bool {
+        self.updater.cancelling()
+    }
+
+    /// 启动时初始化：先恢复已校验缓存；否则按偏好自动检查一次。
     pub fn auto_check_update(&mut self, cx: &mut Context<Self>) {
-        let source = self.settings.update_source;
-        self.spawn_update_check(source, cx);
+        let cached = update::restore_cached_update(ShellVariant::Gpui, update::CURRENT_VERSION);
+        if let Some(req) = self.updater.bootstrap(cached, update::CURRENT_VERSION) {
+            self.launch_update_check(req, cx);
+        }
+        self.sync_update_prefs(cx);
+        cx.notify();
     }
 
-    /// 标题栏更新按钮：打开「更新中心」并展示当前状态，不自动检查。
+    /// 标题栏更新按钮：打开更新中心；由状态机决定是否自动重查。
     pub fn request_update(&mut self, cx: &mut Context<Self>) {
-        self.update_open = true;
-        if self.update_dialog.is_none() {
-            self.update_dialog = Some(UpdatePhase::Idle);
+        let req = self.updater.open(util::now_ms() as i64);
+        dlog!(
+            "update: open phase={} recheck={}",
+            self.updater.phase().name(),
+            req.is_some()
+        );
+        if let Some(req) = req {
+            self.launch_update_check(req, cx);
         }
         cx.notify();
     }
 
-    /// 更新中心切换更新源：保存到设置并重置为空闲状态（不立即检查）。
-    pub fn set_update_source(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_dialog.as_ref(),
-            Some(UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. })
-        ) {
-            return;
-        }
-        if self.settings.update_source == source {
-            return;
-        }
-        self.settings.update_source = source;
-        self.update_available = None;
-        self.update_check_seq = self.update_check_seq.wrapping_add(1);
-        self.update_dialog = Some(UpdatePhase::Idle);
-        self.schedule_persist(cx);
-        cx.notify();
-    }
-
-    /// 点击「检查更新」按钮：立即按当前更新源检查。
-    pub fn check_update_now(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_dialog.as_ref(),
-            Some(UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. })
-        ) {
-            return;
-        }
-        let source = self.settings.update_source;
-        self.spawn_update_check(source, cx);
-    }
-
-    /// 标题栏红点：后台检查发现可用更新时保持显示。
-    pub fn has_update_available(&self) -> bool {
-        self.update_available.is_some()
-    }
-
-    fn spawn_update_check(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
-        self.update_check_seq = self.update_check_seq.wrapping_add(1);
-        let seq = self.update_check_seq;
-        self.update_dialog = Some(UpdatePhase::Checking);
-        cx.notify();
+    fn launch_update_check(&mut self, req: update::CheckRequest, cx: &mut Context<Self>) {
+        dlog!("update: spawn check token={} source={}", req.token, req.source.id());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { update::check_update(ShellVariant::Gpui, source) })
+                .spawn(async move { update::check_update(ShellVariant::Gpui, req.source) })
                 .await;
+            dlog!("update: check done token={} ok={}", req.token, result.is_ok());
             this.update(cx, |model, cx| {
-                if model.update_check_seq != seq {
-                    return;
-                }
-                match result {
-                    Ok(info) if info.available => {
-                        model.update_available = Some(info.clone());
-                        model.update_dialog = Some(UpdatePhase::Available(info));
+                let cached = if result.as_ref().is_ok_and(|i| i.available) {
+                    update::restore_cached_update(ShellVariant::Gpui, update::CURRENT_VERSION)
+                } else {
+                    None
+                };
+                let was_open = model.updater.dialog_open();
+                model.updater.on_check_finished(
+                    req.token,
+                    util::now_ms() as i64,
+                    result,
+                    cached,
+                    update::CURRENT_VERSION,
+                );
+                model.sync_update_prefs(cx);
+                let toast_msg = if !was_open {
+                    match model.updater.phase() {
+                        UpdatePhase::Available(info) => {
+                            Some(format!("发现新版本 v{}", info.latest))
+                        }
+                        UpdatePhase::Ready { info, .. } => {
+                            Some(format!("新版本 v{} 已就绪，重启即可更新", info.latest))
+                        }
+                        _ => None,
                     }
-                    Ok(info) => {
-                        model.update_available = None;
-                        model.update_dialog = Some(UpdatePhase::Latest(info));
-                    }
-                    Err(e) => {
-                        model.update_dialog = Some(UpdatePhase::Error(format!("检查更新失败：{e}")));
-                    }
+                } else {
+                    None
+                };
+                if let Some(msg) = toast_msg {
+                    model.toast(&msg, cx);
                 }
                 cx.notify();
             })
@@ -2340,113 +2345,368 @@ impl AppModel {
         .detach();
     }
 
-    /// 下载当前可用更新；进度通过 mpsc 通道回传，每 100ms 刷新一次界面。
-    pub fn start_update_download(&mut self, cx: &mut Context<Self>) {
-        let Some(UpdatePhase::Available(info)) = self.update_dialog.clone() else {
+    /// 切换更新源：保存选择并立即按新源重新检查（下载 / 校验 / 就绪阶段锁定）。
+    pub fn set_update_source(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
+        let Some(req) = self.updater.set_source(source) else {
+            cx.notify();
             return;
         };
-        let total = info.size;
-        self.update_dialog = Some(UpdatePhase::Downloading {
-            info: info.clone(),
-            downloaded: 0,
-            total,
-        });
+        self.sync_update_prefs(cx);
+        self.toast(
+            &format!("已切换更新源：{}，正在重新检查…", source.label()),
+            cx,
+        );
+        self.launch_update_check(req, cx);
         cx.notify();
+    }
 
-        let (tx, rx) = std::sync::mpsc::channel::<UpdateDownloadMsg>();
-        let info_thread = info.clone();
-        std::thread::spawn(move || {
-            let result = {
-                let mut progress = |downloaded: u64, total: u64| {
-                    let _ = tx.send(UpdateDownloadMsg::Progress(downloaded, total));
-                };
-                update::download_update(&info_thread, ShellVariant::Gpui, &mut progress)
-            };
-            let _ = tx.send(UpdateDownloadMsg::Done(result));
-        });
+    /// 手动检查 / 重试 / 重新检查：清除已跳过版本后按当前源检查。
+    pub fn check_update_now(&mut self, cx: &mut Context<Self>) {
+        let Some(req) = self.updater.check_now() else {
+            return;
+        };
+        self.sync_update_prefs(cx);
+        self.launch_update_check(req, cx);
+        cx.notify();
+    }
 
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
-            let mut latest_progress: Option<(u64, u64)> = None;
-            let mut finished: Option<Result<std::path::PathBuf, String>> = None;
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    UpdateDownloadMsg::Progress(downloaded, total) => {
-                        latest_progress = Some((downloaded, total));
-                    }
-                    UpdateDownloadMsg::Done(result) => finished = Some(result),
+    /// 标题栏红点：发现可用更新 / 后台下载 / 已就绪（已跳过不算）。
+    pub fn has_update_available(&self) -> bool {
+        self.updater.has_update_signal()
+    }
+
+    /// 标题栏更新按钮悬浮提示。
+    pub fn update_button_hint(&self) -> String {
+        match self.updater.phase() {
+            UpdatePhase::Available(info) => format!("发现新版本 v{}", info.latest),
+            UpdatePhase::Ready { info, .. } => format!("新版本 v{} 已就绪", info.latest),
+            UpdatePhase::Downloading { .. } | UpdatePhase::Verifying { .. }
+                if !self.updater.dialog_open() =>
+            {
+                "正在后台下载更新".to_string()
+            }
+            _ => "更新中心".to_string(),
+        }
+    }
+
+    /// 标题栏后台下载进度（关闭弹窗且正在下载 / 校验时显示进度圈）。
+    pub fn update_background_progress(&self) -> Option<f32> {
+        if self.updater.dialog_open() {
+            return None;
+        }
+        match self.updater.phase() {
+            UpdatePhase::Verifying { .. } => Some(1.0),
+            UpdatePhase::Downloading {
+                info,
+                downloaded,
+                total,
+            } => {
+                let total = if *total > 0 { *total } else { info.size };
+                if total > 0 {
+                    Some((*downloaded as f32 / total as f32).clamp(0.0, 1.0))
+                } else {
+                    Some(0.0)
                 }
             }
-            let is_done = finished.is_some();
-            let alive = this.update(cx, |model, cx| {
-                if let Some((downloaded, total)) = latest_progress {
-                    if let Some(UpdatePhase::Downloading {
-                        downloaded: cur,
-                        total: cur_total,
-                        ..
-                    }) = model.update_dialog.as_mut()
-                    {
-                        *cur = downloaded;
-                        if total > 0 {
-                            *cur_total = total;
+            _ => None,
+        }
+    }
+
+    /// 下载当前可用更新：状态由状态机决定，进度 / 结果通过 mpsc 回传主线程。
+    pub fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        let Some(req) = self.updater.start_download() else {
+            return;
+        };
+        let attempt = req.attempt;
+        let info = req.info;
+        let token = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(token.clone());
+        self.update_started_at = Some(Instant::now());
+        dlog!("update: download start attempt={attempt} v{}", info.latest);
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel::<UpdateDownloadMsg>();
+        let info_thread = info.clone();
+        std::thread::spawn(move || {
+            let mut verifying_sent = false;
+            let result = {
+                let mut progress = |downloaded: u64, total: u64| {
+                    let _ = tx.send(UpdateDownloadMsg::Progress(attempt, downloaded, total));
+                    if !verifying_sent && total > 0 && downloaded >= total {
+                        verifying_sent = true;
+                        let _ = tx.send(UpdateDownloadMsg::Verifying(attempt));
+                    }
+                };
+                update::download_update(&info_thread, ShellVariant::Gpui, &token, &mut progress)
+            };
+            let _ = tx.send(UpdateDownloadMsg::Done(attempt, result));
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let mut progress = None;
+                let mut verifying = None;
+                let mut done = None;
+                while let Ok(msg) = rx.try_recv() {
+                    match msg {
+                        UpdateDownloadMsg::Progress(a, d, t) => progress = Some((a, d, t)),
+                        UpdateDownloadMsg::Verifying(a) => verifying = Some(a),
+                        UpdateDownloadMsg::Done(a, r) => done = Some((a, r)),
+                    }
+                }
+                let is_done = done.is_some();
+                let alive = this.update(cx, |model, cx| {
+                    let mut changed = false;
+                    if let Some((a, d, t)) = progress {
+                        let was_downloading =
+                            matches!(model.updater.phase(), UpdatePhase::Downloading { .. });
+                        model.updater.on_download_progress(a, d, t);
+                        if was_downloading
+                            && matches!(model.updater.phase(), UpdatePhase::Verifying { .. })
+                        {
+                            dlog!("update: verifying");
                         }
+                        changed = true;
+                    }
+                    if let Some(a) = verifying {
+                        model.updater.mark_verifying(a);
+                        changed = true;
+                    }
+                    if let Some((a, result)) = done {
+                        let cancelled = matches!(&result, Err(DownloadError::Cancelled));
+                        let was_open = model.updater.dialog_open();
+                        model.updater.on_download_finished(a, result);
+                        model.update_cancel = None;
+                        model.update_started_at = None;
+                        let toast_msg = match model.updater.phase() {
+                            UpdatePhase::Ready { info, .. } => {
+                                dlog!("update: download ready v{}", info.latest);
+                                if !was_open {
+                                    Some(format!(
+                                        "v{} 已下载并通过 SHA-256 校验",
+                                        info.latest
+                                    ))
+                                } else {
+                                    None
+                                }
+                            }
+                            UpdatePhase::Available(_) if cancelled => {
+                                dlog!("update: download cancelled");
+                                Some("已取消下载，临时文件已清理".to_string())
+                            }
+                            UpdatePhase::Error { message, .. } => {
+                                dlog!("update: download failed: {message}");
+                                None
+                            }
+                            _ => None,
+                        };
+                        if let Some(msg) = toast_msg {
+                            model.toast(&msg, cx);
+                        }
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
+                });
+                if is_done || alive.is_err() {
+                    break;
                 }
-                if let Some(result) = finished {
-                    let info = match model.update_dialog.take() {
-                        Some(UpdatePhase::Downloading { info, .. }) => Some(info),
-                        other => {
-                            model.update_dialog = other;
-                            None
-                        }
-                    };
-                    match (result, info) {
-                        (Ok(path), Some(info)) => {
-                            model.update_dialog = Some(UpdatePhase::Ready {
-                                info,
-                                path: path.to_string_lossy().into_owned(),
-                            });
-                        }
-                        (Err(e), _) => {
-                            model.update_dialog =
-                                Some(UpdatePhase::Error(format!("下载更新失败：{e}")));
-                        }
-                        (Ok(_), None) => {}
-                    }
-                    cx.notify();
-                }
-            });
-            if is_done || alive.is_err() {
-                break;
             }
         })
         .detach();
     }
 
-    /// 关闭更新中心；下载进行中不允许关闭，检查可关闭（结果仍会回到后台红点）。
+    /// 取消正在进行的下载（下载线程发现取消标记后清理临时文件）。
+    pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        if self.updater.request_cancel_download() {
+            if let Some(flag) = &self.update_cancel {
+                flag.store(true, Ordering::Relaxed);
+            }
+            dlog!("update: cancel requested");
+            cx.notify();
+        }
+    }
+
+    /// 关闭更新中心；下载进行中也可以关闭（后台继续，标题栏显示进度圈）。
     pub fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.update_dialog.as_ref(), Some(UpdatePhase::Downloading { .. })) {
+        if self.update_busy || self.update_confirm_open {
             return;
         }
-        self.update_open = false;
+        let background = self.updater.close_dialog();
+        if background {
+            self.toast("下载将在后台继续，完成时会提示", cx);
+        }
         cx.notify();
     }
 
-    /// 已下载完成的新 exe 路径（用于重启替换）。
-    pub fn update_ready_path(&self) -> Option<String> {
-        match &self.update_dialog {
-            Some(UpdatePhase::Ready { path, .. }) => Some(path.clone()),
-            _ => None,
+    /// 跳过此版本：由状态机写入忽略版本并关闭弹窗。
+    pub fn ignore_update(&mut self, cx: &mut Context<Self>) {
+        let latest = match self.updater.phase() {
+            UpdatePhase::Available(info) => info.latest.clone(),
+            _ => return,
+        };
+        if self.updater.ignore_current() {
+            self.sync_update_prefs(cx);
+            self.toast(
+                &format!("已跳过 v{latest}，可在更新中心恢复提醒"),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// 恢复被跳过的版本提醒，回到「发现更新」或直接恢复已就绪缓存。
+    pub fn restore_ignored_update(&mut self, cx: &mut Context<Self>) {
+        let latest = match self.updater.phase() {
+            UpdatePhase::Ignored(info) => info.latest.clone(),
+            _ => return,
+        };
+        let cached = update::restore_cached_update(ShellVariant::Gpui, update::CURRENT_VERSION);
+        if self.updater.restore_ignored(cached, update::CURRENT_VERSION) {
+            self.sync_update_prefs(cx);
+            self.toast(&format!("已恢复 v{latest} 的更新提醒"), cx);
+        }
+        cx.notify();
+    }
+
+    /// 启动时自动检查开关（更新中心空闲页）。
+    pub fn toggle_auto_check_update(&mut self, cx: &mut Context<Self>) {
+        let on = self.updater.toggle_auto_check();
+        self.sync_update_prefs(cx);
+        let msg = if on {
+            "已开启启动时自动检查"
+        } else {
+            "已关闭启动时自动检查"
+        };
+        self.toast(msg, cx);
+    }
+
+    /// 是否存在活动连接或录制任务（重启前确认用；Core 统一口径）。
+    pub fn has_active_update_sessions(&self) -> bool {
+        !self.registry.active_work().is_empty()
+    }
+
+    /// 点击「立即重启更新」：有活动工作时先弹确认，否则直接进入安装进度。
+    pub fn request_update_restart(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.updater.phase(), UpdatePhase::Ready { .. }) {
+            return;
+        }
+        if self.has_active_update_sessions() {
+            self.update_confirm_open = true;
+            cx.notify();
+        } else {
+            self.begin_update_install(cx);
         }
     }
 
-    /// 重启替换失败时把错误显示回更新弹窗。
-    pub fn update_restart_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        self.update_dialog = Some(UpdatePhase::Error(message));
+    pub fn dismiss_update_confirm(&mut self, cx: &mut Context<Self>) {
+        self.update_confirm_open = false;
         cx.notify();
+    }
+
+    pub fn confirm_update_restart(&mut self, cx: &mut Context<Self>) {
+        self.update_confirm_open = false;
+        self.begin_update_install(cx);
+    }
+
+    /// 安装进度：预检 → Core 统一安全收口（配置 / 原始日志 / 录制区间）→ 启动替换助手并退出。
+    pub fn begin_update_install(&mut self, cx: &mut Context<Self>) {
+        let UpdatePhase::Ready { info, path, .. } = self.updater.phase().clone() else {
+            return;
+        };
+        dlog!(
+            "update: install start v{} -> v{} path={path}",
+            info.current,
+            info.latest
+        );
+        self.update_confirm_open = false;
+        let _ = self.updater.close_dialog();
+        self.update_busy = true;
+        self.update_install_step = 0;
+        self.update_install_from = info.current.clone();
+        self.update_install_to = info.latest.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            // 步骤 1 + 2：预检 + Core 统一安全收口
+            cx.background_executor()
+                .timer(Duration::from_millis(420))
+                .await;
+            let prepared = this.update(cx, |model, cx| {
+                let error = match update::preflight_replace(std::path::Path::new(&path)) {
+                    Err(e) => Some(e),
+                    Ok(()) => {
+                        let report = model.prepare_exit_now();
+                        if report.ok() {
+                            None
+                        } else {
+                            Some(format!(
+                                "保存配置或刷写数据失败，已取消更新：{}",
+                                report.errors.join("；")
+                            ))
+                        }
+                    }
+                };
+                if let Some(message) = error {
+                    dlog!("update: preflight/prepare failed, install aborted: {message}");
+                    model.update_busy = false;
+                    model.updater.show_dialog();
+                    model
+                        .updater
+                        .set_error(UpdateErrorFrom::Install, message);
+                    cx.notify();
+                    false
+                } else {
+                    model.update_install_step = 2;
+                    cx.notify();
+                    true
+                }
+            });
+            if !matches!(prepared, Ok(true)) {
+                return;
+            }
+            // 步骤 3 / 4：由极简替换助手完成暂存、原子替换与启动
+            for step in 3..=4 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(420))
+                    .await;
+                let alive = this
+                    .update(cx, |model, cx| {
+                        model.update_install_step = step;
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(420))
+                .await;
+            let _ = this.update(cx, |model, cx| {
+                match update::apply_update_and_restart(std::path::Path::new(&path)) {
+                    Ok(()) => {
+                        dlog!("update: replace helper spawned, quitting");
+                        cx.quit();
+                    }
+                    Err(e) => {
+                        dlog!("update: apply failed: {e}");
+                        model.update_busy = false;
+                        model.updater.show_dialog();
+                        model.updater.set_error(
+                            UpdateErrorFrom::Install,
+                            format!("重启更新失败：{e}"),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn set_export_hex(&mut self, hex: bool, cx: &mut Context<Self>) {
@@ -2953,18 +3213,46 @@ impl AppModel {
         self.persist_task = Some(task);
     }
 
-    /// 立即写盘（退出前调用，绕过防抖）。
-    pub fn save_config_now(&mut self) {
+    /// 组装当前完整配置快照（含从 UI 会话列表刷新后的 sessions / activeIndex）。
+    pub fn config_snapshot(&mut self) -> AppConfig {
         let (sessions, active_index) = self.snapshot_sessions();
         self.settings.sessions = sessions;
         self.settings.active_index = active_index;
-        let cfg = AppConfig {
+        AppConfig {
             commands: self.legacy_commands.clone(),
             settings: self.settings.clone(),
-        };
+        }
+    }
+
+    /// 立即写盘（绕过防抖）。
+    pub fn save_config_now(&mut self) {
+        let cfg = self.config_snapshot();
         if let Err(e) = self.registry.save_config(&cfg) {
+            dlog!("config: save failed: {e}");
             eprintln!("[serialtools] 保存配置失败：{e}");
         }
+    }
+
+    /// 统一安全退出收口（普通关闭窗口 / 更新重启共用）：
+    /// 保存配置 + 刷写原始日志 + 结束录制区间，全部交给 Core。
+    ///
+    /// 幂等、尽力而为；返回报告由调用方记录或决定是否中止更新。
+    pub fn prepare_exit_now(&mut self) -> ExitReport {
+        /* 取消尚未触发的防抖落盘任务，避免退出过程中再启动一次保存 */
+        self.persist_task = None;
+        let cfg = self.config_snapshot();
+        let report = self.registry.prepare_exit(Some(&cfg), util::now_ms());
+        if !report.ok() {
+            dlog!("exit: prepare_exit errors: {:?}", report.errors);
+        } else {
+            dlog!(
+                "exit: prepared config_saved={} flushed_sessions={} ended_recordings={}",
+                report.config_saved,
+                report.flushed_sessions,
+                report.ended_recordings
+            );
+        }
+        report
     }
 
     // ── 提示与确认 ──────────────────────────────────────────────────────
@@ -3046,7 +3334,7 @@ mod tests {
         resolve_dir, ConfirmRequest, PresetFormState, RenamePressState,
     };
     use serialtools_core::types::{SendItem, Session, Tab};
-    use serialtools_core::PortItem;
+    use serialtools_core::{ActiveConnection, ActiveRecording, ActiveWork, PortItem};
 
     #[test]
     fn rename_press_drag_outside_does_not_commit() {
@@ -3208,9 +3496,32 @@ mod tests {
 
     #[test]
     fn confirm_texts_match_reference_wording() {
-        let c = ConfirmRequest::ExitApp { open_count: 1 };
+        let active = ActiveWork {
+            connections: vec![ActiveConnection {
+                id: "s1".into(),
+                kind: "serial".into(),
+                label: "COM3 @ 115200".into(),
+                waiting: false,
+            }],
+            recordings: vec![],
+        };
+        let c = ConfirmRequest::ExitApp {
+            active: active.clone(),
+        };
         assert_eq!(c.title(), "有 1 个接口仍在连接中");
         assert_eq!(c.confirm_text(), "关闭并退出");
+        let with_rec = ConfirmRequest::ExitApp {
+            active: ActiveWork {
+                connections: active.connections.clone(),
+                recordings: vec![ActiveRecording {
+                    session: "s1".into(),
+                    path: "C:/records/r.db".into(),
+                    paused: false,
+                }],
+            },
+        };
+        assert_eq!(with_rec.title(), "有 1 个接口仍在连接中，1 个录制任务进行中");
+        assert!(with_rec.description().contains("刷写原始日志与录制文件"));
         let c = ConfirmRequest::CloseSession {
             id: "s".into(),
             name: "COM3".into(),

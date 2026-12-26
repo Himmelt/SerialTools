@@ -7337,6 +7337,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "serialtools-update",
  "socket2",
  "windows 0.62.2",
 ]
@@ -7350,6 +7351,15 @@ dependencies = [
  "regex",
  "serde_json",
  "serialtools-core",
+]
+
+[[package]]
+name = "serialtools-update"
+version = "0.0.2"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

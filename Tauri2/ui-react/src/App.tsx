@@ -7,7 +7,7 @@ import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { EmptyDrawerIcon } from './components/icons';
 import { ConfirmDialog } from './components/ui';
-import { api } from './ipc';
+import { api, type ActiveWork } from './ipc';
 import { StoreProvider, useStore } from './store';
 import { PANE } from './types';
 import { comboMatches } from './utils';
@@ -15,6 +15,37 @@ import { comboMatches } from './utils';
 type ResizeKind = 'side' | 'left' | 'right';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+function connectionKindLabel(kind: string): string {
+  if (kind === 'serial') return '串口连接';
+  if (kind === 'tcp-server') return 'TCP 服务端';
+  if (kind === 'udp') return 'UDP 会话';
+  if (kind === 'tcp-client') return 'TCP 客户端';
+  return '连接';
+}
+
+function exitWorkTitle(work: ActiveWork): string {
+  const c = work.connections.length;
+  const r = work.recordings.length;
+  if (c === 1 && r === 0) return '有 1 个接口仍在连接中';
+  if (c === 0 && r === 1) return '有 1 个录制任务仍在进行中';
+  if (c === 0) return `有 ${r} 个录制任务仍在进行中`;
+  if (r === 0) return `有 ${c} 个接口仍在连接/监听中`;
+  return `有 ${c} 个接口仍在连接/监听中，${r} 个录制任务进行中`;
+}
+
+function exitWorkDescription(work: ActiveWork): string {
+  const lines = [
+    ...work.connections.map(
+      (c) => `• ${connectionKindLabel(c.kind)}：${c.label}${c.waiting ? '（监听中）' : ''}`
+    ),
+    ...work.recordings.map((r) => {
+      const name = r.path.split(/[\\/]/).pop() || r.path;
+      return `• 录制任务：${name}（${r.paused ? '已暂停' : '录制中'}）`;
+    }),
+  ];
+  return `${lines.join('\n')}\n\n退出会断开所有连接并结束录制；会先保存配置、刷写原始日志与录制文件。\n\n确定关闭并退出吗？`;
+}
 
 /** 各栏拖动下限 */
 const limit: Record<ResizeKind, number> = {
@@ -36,19 +67,30 @@ function Shell() {
     toggleRecord,
     setPage,
     stopLoops,
-    flushPersist,
+    buildConfig,
   } = useStore();
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<{ side: number; left: number; right: number } | null>(null);
-  /* 关闭拦截：有接口在连接/监听时，后端拦下关闭请求并通知这里弹确认框 */
-  const [closeAsk, setCloseAsk] = useState<number | null>(null);
+  /* 关闭拦截：后端拦下所有关闭请求并推送 Core 的活动工作摘要；
+     无活动工作直接走统一安全退出，有活动工作时弹确认 */
+  const [exitAsk, setExitAsk] = useState<ActiveWork | null>(null);
 
   useEffect(() => {
-    const p = api.onCloseConfirm((count) => setCloseAsk(count));
+    const runExit = () => {
+      /* 未加载完成时不覆盖磁盘配置，交给 Core 把权威缓存落盘 */
+      void api.gracefulExit(ready ? buildConfig() : null).catch(() => undefined);
+    };
+    const p = api.onExitRequested((work) => {
+      if (work.connections.length === 0 && work.recordings.length === 0) {
+        runExit();
+      } else {
+        setExitAsk(work);
+      }
+    });
     return () => {
       void p.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [ready, buildConfig]);
 
   /* 全局快捷键（Ctrl+P 在 LogPanel 内处理，Ctrl+Enter 在发送框内处理） */
   useEffect(() => {
@@ -223,20 +265,17 @@ function Shell() {
       {!ready && <div className="toast">正在加载配置…</div>}
       {toastMsg && <div className="toast">{toastMsg}</div>}
       <ConfirmDialog
-        open={closeAsk !== null}
-        title={closeAsk === 1 ? '有 1 个接口仍在连接中' : `有 ${closeAsk ?? 0} 个接口仍在连接/监听中`}
-        description={
-          '退出会断开所有连接；正在录制的会话会停止，已写入的部分不会丢失。\n\n确定关闭并退出吗？'
-        }
+        open={exitAsk !== null}
+        title={exitAsk ? exitWorkTitle(exitAsk) : ''}
+        description={exitAsk ? exitWorkDescription(exitAsk) : ''}
         confirmText="关闭并退出"
         cancelText="取消"
         danger
-        onCancel={() => setCloseAsk(null)}
+        onCancel={() => setExitAsk(null)}
         onConfirm={() => {
-          setCloseAsk(null);
-          /* 先把各实例的最新状态落盘，再退出，避免最后的输入丢失 */
-          flushPersist();
-          void api.forceExit();
+          setExitAsk(null);
+          /* 统一安全退出：前端提交配置快照，Core 保存配置 + 刷写原始日志 + 结束录制区间后退出 */
+          void api.gracefulExit(ready ? buildConfig() : null).catch(() => undefined);
         }}
       />
     </div>

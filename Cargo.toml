@@ -1,5 +1,5 @@
-[workspace]
-members = ["Core", "GPUI/crates/app-gpui", "Tauri2/src-tauri"]
+﻿[workspace]
+members = ["UpdateKit", "Core", "GPUI/crates/app-gpui", "Tauri2/src-tauri"]
 default-members = ["Core", "GPUI/crates/app-gpui"]
 resolver = "2"
 
@@ -27,3 +27,4 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+

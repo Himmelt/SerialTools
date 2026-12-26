@@ -14,6 +14,7 @@ import {
   onConnWaiting,
   onRx,
   onToast,
+  type AppConfig,
   type PortItem,
 } from './ipc';
 import {
@@ -81,6 +82,8 @@ export interface Store {
   clearHistory: () => void;
   /** 立即把当前配置与会话状态写盘（退出前调用，绕过防抖） */
   flushPersist: () => Promise<void>;
+  /** 组装当前完整配置快照（退出 / 更新安装时交给 Core 统一收口） */
+  buildConfig: () => AppConfig;
   addPreset: (p: Omit<Preset, 'id'>) => void;
   removePreset: (id: string) => void;
   /** 改一条预设（编辑弹窗里「保存」） */
@@ -658,13 +661,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [persist]
   );
 
+  /* 当前完整配置快照：退出 / 更新安装时交给 Core（保存配置 + 刷写原始日志 + 结束录制统一收口） */
+  const buildConfig = useCallback((): AppConfig => {
+    const { snap, idx } = snapshotSessions(sessionsRef.current, activeIdRef.current);
+    const next = { ...settingsRef.current, sessions: snap, activeIndex: idx };
+    return { commands: legacyCommands.current, settings: next };
+  }, []);
+
   /* 立即落盘：退出 / 切到后台时绕过防抖，保证最后的输入不丢 */
   const flushPersist = useCallback(() => {
     window.clearTimeout(persistTimer.current);
-    const { snap, idx } = snapshotSessions(sessionsRef.current, activeIdRef.current);
-    const next = { ...settingsRef.current, sessions: snap, activeIndex: idx };
-    return api.saveConfig({ commands: legacyCommands.current, settings: next }).catch(() => undefined);
-  }, []);
+    return api.saveConfig(buildConfig()).catch(() => undefined);
+  }, [buildConfig]);
 
   /* 选项卡变化后写回配置（防抖） */
   useEffect(() => {
@@ -877,6 +885,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     /* 历史与预设都挂在当前实例上，随会话一起持久化 */
     history: active?.history ?? [],
     flushPersist,
+    buildConfig,
     clearHistory: () => {
       const sid = activeIdRef.current;
       setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, history: [] } : s)));
